@@ -15,6 +15,15 @@ Content-Type: application/json
   }
 }
 
+### Register image asset with multipart relay
+# Use an HTTP client that supports file variables, then bind `file` to a jpg/png/webp.
+POST {{baseUrl}}/api/v1/assets/images
+Content-Type: multipart/form-data
+
+variantType=compressed_recognition
+sourceType=demo
+file=<attach image/jpeg file>
+
 ### Create query session
 # Replace assetId with data.assetId from the previous response.
 POST {{baseUrl}}/api/v1/sessions
