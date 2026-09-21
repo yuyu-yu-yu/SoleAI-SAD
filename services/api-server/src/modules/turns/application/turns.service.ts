@@ -6,6 +6,8 @@ import { MockModelAdapterService } from '../../../adapters/model/mock-model-adap
 import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
 import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
+import { CandidatesService } from '../../candidates/application/candidates.service';
+import { SuggestionsService } from '../../suggestions/application/suggestions.service';
 import { CreateTurnDto } from '../dto/create-turn.dto';
 
 interface SearchResult {
@@ -20,6 +22,8 @@ export class TurnsService {
     private readonly model: MockModelAdapterService,
     private readonly searchProvider: MockSearchProviderService,
     private readonly fallbackService: FallbackService,
+    private readonly candidatesService: CandidatesService,
+    private readonly suggestionsService: SuggestionsService,
   ) {}
 
   async createTurn(sessionId: string, dto: CreateTurnDto) {
@@ -33,6 +37,7 @@ export class TurnsService {
 
     const parsedFilter = await this.model.parseRefineMessage({ message: dto.message });
     const nextTurnIndex = session.currentTurnIndex + 1;
+    const turnId = createId('turn');
     const keywords = session.profileSnapshot
       ? fromJson<string[]>(session.profileSnapshot.keywordsJson, [])
       : ['shoe'];
@@ -45,7 +50,7 @@ export class TurnsService {
     await this.prisma.$transaction(async (tx) => {
       await tx.sessionTurn.create({
         data: {
-          id: createId('turn'),
+          id: turnId,
           sessionId,
           turnIndex: nextTurnIndex,
           message: dto.message,
@@ -124,9 +129,12 @@ export class TurnsService {
       }
     });
 
+    const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
+    const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
+
     return {
       turn: {
-        turnId: createId('turn_ack'),
+        turnId,
         turnIndex: nextTurnIndex,
         message: dto.message,
         parsedFilter,
@@ -137,6 +145,8 @@ export class TurnsService {
         stage: 'candidate_ready',
         degraded: fallback !== null,
       },
+      candidates: updatedCandidates,
+      suggestions: updatedSuggestions,
       fallback,
     };
   }

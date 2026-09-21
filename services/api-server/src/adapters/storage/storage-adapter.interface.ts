@@ -14,5 +14,6 @@ export interface StorageAdapter {
     variantType: string;
     content?: Buffer;
     contentType?: string;
+    originalFilename?: string;
   }): Promise<StoredImageRef>;
 }
