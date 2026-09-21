@@ -1,6 +1,10 @@
 export interface StoredImageRef {
+  provider: string;
   bucketGroup: string;
+  bucketName?: string | null;
+  region?: string | null;
   objectKey: string;
+  publicUrl?: string | null;
 }
 
 export interface StorageAdapter {
@@ -8,5 +12,7 @@ export interface StorageAdapter {
     assetId: string;
     assetGroupId: string;
     variantType: string;
+    content?: Buffer;
+    contentType?: string;
   }): Promise<StoredImageRef>;
 }

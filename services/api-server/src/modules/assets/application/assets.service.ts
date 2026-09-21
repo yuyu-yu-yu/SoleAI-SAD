@@ -1,14 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { CreateImageAssetDto } from '../dto/create-image-asset.dto';
-import { MockStorageAdapterService } from '../../../adapters/storage/mock-storage-adapter.service';
+import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
+import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 
 @Injectable()
 export class AssetsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly storage: MockStorageAdapterService,
+    @Inject(OBJECT_STORAGE_ADAPTER)
+    private readonly storage: StorageAdapter,
   ) {}
 
   async createImageAsset(dto: CreateImageAssetDto) {
@@ -38,8 +40,12 @@ export class AssetsService {
       uploadStatus: asset.uploadStatus,
       imageRef: {
         assetId: asset.id,
+        provider: storedRef.provider,
         bucketGroup: asset.bucketGroup,
+        bucketName: storedRef.bucketName,
+        region: storedRef.region,
         objectKey: asset.objectKey,
+        publicUrl: storedRef.publicUrl,
       },
     };
   }
