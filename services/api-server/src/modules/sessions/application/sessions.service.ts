@@ -4,7 +4,14 @@ import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
 import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
 import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
+import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
+import { FallbackService } from '../../fallback/application/fallback.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
+
+interface SearchResult {
+  candidates: CandidateSeed[];
+  fallback: ReturnType<FallbackService['buildFallbackReason']> | null;
+}
 
 @Injectable()
 export class SessionsService {
@@ -12,6 +19,7 @@ export class SessionsService {
     private readonly prisma: PrismaService,
     private readonly model: MockModelAdapterService,
     private readonly searchProvider: MockSearchProviderService,
+    private readonly fallbackService: FallbackService,
   ) {}
 
   async createSession(dto: CreateSessionDto) {
@@ -22,7 +30,8 @@ export class SessionsService {
 
     const sessionId = createId('sess');
     const profile = await this.model.identifyShoe({ assetId: dto.assetId });
-    const candidates = await this.searchProvider.searchShoes({ keywords: profile.keywords });
+    const searchResult = await this.searchShoesWithFallback({ keywords: profile.keywords });
+    const { candidates, fallback } = searchResult;
     const candidateSnapshotId = createId('cand_snap');
 
     await this.prisma.querySession.create({
@@ -62,8 +71,11 @@ export class SessionsService {
           create: {
             id: candidateSnapshotId,
             turnIndex: 0,
-            degraded: false,
-            appliedFilterJson: toJsonString({ sortRule: 'price_asc' }),
+            degraded: fallback !== null,
+            appliedFilterJson: toJsonString({
+              sortRule: 'price_asc',
+              fallbackReason: fallback?.reason ?? null,
+            }),
             items: {
               create: candidates.map((item) => ({
                 id: createId('item'),
@@ -84,6 +96,15 @@ export class SessionsService {
             },
           },
         },
+        fallbackSnapshots: fallback
+          ? {
+              create: {
+                id: createId('fallback_snap'),
+                reason: fallback.reason,
+                payloadJson: toJsonString(fallback),
+              },
+            }
+          : undefined,
       },
     });
 
@@ -162,6 +183,30 @@ export class SessionsService {
 
     if (dto.categoryHint && dto.categoryHint !== 'shoe') {
       throw new BadRequestException('ONLY_SHOE_CATEGORY_SUPPORTED_IN_MVP');
+    }
+  }
+
+  private async searchShoesWithFallback(input: {
+    keywords: string[];
+    filters?: Record<string, unknown>;
+  }): Promise<SearchResult> {
+    try {
+      const candidates = await this.searchProvider.searchShoes(input);
+      if (candidates.length > 0) {
+        return { candidates, fallback: null };
+      }
+
+      const fallback = this.fallbackService.buildFallbackReason('NO_CANDIDATES_AFTER_FILTER');
+      return {
+        candidates: this.fallbackService.getStableCandidateSeeds(fallback.reason),
+        fallback,
+      };
+    } catch {
+      const fallback = this.fallbackService.buildFallbackReason('SEARCH_PROVIDER_UNAVAILABLE');
+      return {
+        candidates: this.fallbackService.getStableCandidateSeeds(fallback.reason),
+        fallback,
+      };
     }
   }
 }
