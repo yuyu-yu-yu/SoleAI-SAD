@@ -34,6 +34,32 @@ GET {{baseUrl}}/api/v1/sessions/sess_replace_me
 # Replace sessionId with data.session.sessionId from the create-session response.
 GET {{baseUrl}}/api/v1/sessions/sess_replace_me/candidates
 
+### Read candidate detail
+# Replace candidateItemId with data.items[0].candidateItemId from the candidates response.
+GET {{baseUrl}}/api/v1/candidates/item_replace_me
+
+### Read session suggestions
+# Replace sessionId with data.session.sessionId from the create-session response.
+GET {{baseUrl}}/api/v1/sessions/sess_replace_me/suggestions
+
+### Refine session with natural language
+# Replace sessionId with data.session.sessionId from the create-session response.
+POST {{baseUrl}}/api/v1/sessions/sess_replace_me/turns
+Content-Type: application/json
+
+{
+  "message": "只看500以内有货的结果"
+}
+
+### Trigger fallback with strict budget
+# Replace sessionId with data.session.sessionId from the create-session response.
+POST {{baseUrl}}/api/v1/sessions/sess_replace_me/turns
+Content-Type: application/json
+
+{
+  "message": "只看100以内有货的结果"
+}
+
 ### Error contract: missing asset
 POST {{baseUrl}}/api/v1/sessions
 Content-Type: application/json
