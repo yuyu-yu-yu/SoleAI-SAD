@@ -1,0 +1,142 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model ImageAsset {
+  id                        String         @id
+  assetGroupId              String
+  variantType               String
+  isPrimaryRecognitionAsset Boolean        @default(false)
+  sourceType                String?
+  bucketGroup               String
+  objectKey                 String
+  uploadStatus              String
+  createdAt                 DateTime       @default(now())
+  sessions                  QuerySession[]
+}
+
+model QuerySession {
+  id                 String                   @id
+  assetId            String
+  status             String
+  stage              String
+  entrySource        String
+  categoryHint       String?
+  currentTurnIndex   Int                      @default(0)
+  degraded           Boolean                  @default(false)
+  startedAt          DateTime                 @default(now())
+  lastActiveAt       DateTime                 @updatedAt
+  imageAsset         ImageAsset               @relation(fields: [assetId], references: [id])
+  profileSnapshot    ProductProfileSnapshot?
+  turns              SessionTurn[]
+  filterSnapshots    FilterSnapshot[]
+  candidateSnapshots CandidateSnapshot[]
+  fallbackSnapshots  FallbackSnapshot[]
+}
+
+model ProductProfileSnapshot {
+  id          String       @id
+  sessionId   String       @unique
+  category    String
+  brand       String?
+  size        String?
+  color       String?
+  keywordsJson String      @default("[]")
+  styleTagsJson String     @default("[]")
+  sceneTagsJson String     @default("[]")
+  confidence  Float?
+  rawJson     String       @default("{}")
+  createdAt   DateTime     @default(now())
+  session     QuerySession @relation(fields: [sessionId], references: [id])
+}
+
+model SessionTurn {
+  id               String       @id
+  sessionId        String
+  turnIndex        Int
+  message          String
+  parsedFilterJson String       @default("{}")
+  createdAt        DateTime     @default(now())
+  session          QuerySession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, turnIndex])
+}
+
+model FilterSnapshot {
+  id                       String       @id
+  sessionId                String
+  turnIndex                Int
+  priceMin                 String?
+  priceMax                 String?
+  timeConstraintDays       Int?
+  urgentDeliveryPreferred  Boolean      @default(false)
+  stockOnly                Boolean      @default(false)
+  shopType                 String?
+  color                    String?
+  brand                    String?
+  platform                 String?
+  sortRule                 String       @default("price_asc")
+  rawJson                  String       @default("{}")
+  createdAt                DateTime     @default(now())
+  session                  QuerySession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, turnIndex])
+}
+
+model CandidateSnapshot {
+  id                String          @id
+  sessionId         String
+  turnIndex         Int
+  degraded          Boolean         @default(false)
+  appliedFilterJson String          @default("{}")
+  createdAt         DateTime        @default(now())
+  session           QuerySession    @relation(fields: [sessionId], references: [id])
+  items             CandidateItem[]
+
+  @@index([sessionId, turnIndex])
+}
+
+model CandidateItem {
+  id                       String            @id
+  snapshotId               String
+  title                    String
+  platformName             String
+  amount                   String
+  currency                 String            @default("CNY")
+  shopName                 String?
+  shopType                 String?
+  stockStatus              String
+  coverImageUrl            String?
+  productUrl               String?
+  matchSummaryJson         String            @default("{}")
+  normalizedAttributesJson String            @default("{}")
+  rawPayloadJson           String            @default("{}")
+  recommendationReasonJson String            @default("[]")
+  createdAt                DateTime          @default(now())
+  snapshot                 CandidateSnapshot @relation(fields: [snapshotId], references: [id])
+
+  @@index([snapshotId])
+}
+
+model ExternalSnapshot {
+  id           String   @id
+  provider    String
+  requestJson  String   @default("{}")
+  responseJson String   @default("{}")
+  status       String
+  createdAt    DateTime @default(now())
+}
+
+model FallbackSnapshot {
+  id          String       @id
+  sessionId   String
+  reason      String
+  payloadJson String       @default("{}")
+  createdAt   DateTime     @default(now())
+  session     QuerySession @relation(fields: [sessionId], references: [id])
+}
