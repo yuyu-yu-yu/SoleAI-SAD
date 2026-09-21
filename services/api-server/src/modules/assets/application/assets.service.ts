@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { CreateImageAssetDto } from '../dto/create-image-asset.dto';
@@ -14,6 +14,8 @@ export class AssetsService {
   ) {}
 
   async createImageAsset(dto: CreateImageAssetDto) {
+    this.validateCreateImageAssetDto(dto);
+
     const assetId = createId('asset');
     const assetGroupId = dto.assetGroupId ?? createId('asset_group');
     const variantType = dto.variantType ?? 'compressed_recognition';
@@ -48,5 +50,22 @@ export class AssetsService {
         publicUrl: storedRef.publicUrl,
       },
     };
+  }
+
+  private validateCreateImageAssetDto(dto: CreateImageAssetDto) {
+    if (!dto || typeof dto !== 'object') {
+      throw new BadRequestException('IMAGE_ASSET_BODY_REQUIRED');
+    }
+
+    const allowedVariantTypes = ['compressed_recognition', 'original_source', 'demo_asset'];
+    const allowedSourceTypes = ['camera', 'album', 'demo'];
+
+    if (dto.variantType && !allowedVariantTypes.includes(dto.variantType)) {
+      throw new BadRequestException('INVALID_IMAGE_VARIANT_TYPE');
+    }
+
+    if (dto.sourceType && !allowedSourceTypes.includes(dto.sourceType)) {
+      throw new BadRequestException('INVALID_IMAGE_SOURCE_TYPE');
+    }
   }
 }

@@ -32,6 +32,9 @@ export class CandidatesService {
         coverImageUrl: item.coverImageUrl,
         productUrl: item.productUrl,
         matchSummary: fromJson<Record<string, boolean>>(item.matchSummaryJson, {}),
+        normalizedAttributes: fromJson<Record<string, unknown>>(item.normalizedAttributesJson, {}),
+        rawPayload: fromJson<Record<string, unknown>>(item.rawPayloadJson, {}),
+        recommendationReason: fromJson<string[]>(item.recommendationReasonJson, []),
       })),
     };
   }

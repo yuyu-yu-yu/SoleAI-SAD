@@ -11,6 +11,7 @@ import { TurnsModule } from './modules/turns/turns.module';
 import { SuggestionsModule } from './modules/suggestions/suggestions.module';
 import { DetailsModule } from './modules/details/details.module';
 import { FallbackModule } from './modules/fallback/fallback.module';
+import { HealthModule } from './modules/health/health.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { FallbackModule } from './modules/fallback/fallback.module';
     SuggestionsModule,
     DetailsModule,
     FallbackModule,
+    HealthModule,
   ],
 })
 export class AppModule {}

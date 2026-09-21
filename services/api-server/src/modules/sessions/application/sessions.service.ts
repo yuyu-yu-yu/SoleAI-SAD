@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
@@ -15,6 +15,8 @@ export class SessionsService {
   ) {}
 
   async createSession(dto: CreateSessionDto) {
+    this.validateCreateSessionDto(dto);
+
     const asset = await this.prisma.imageAsset.findUnique({ where: { id: dto.assetId } });
     if (!asset) throw new NotFoundException('IMAGE_ASSET_NOT_FOUND');
 
@@ -147,5 +149,19 @@ export class SessionsService {
           }
         : null,
     };
+  }
+
+  private validateCreateSessionDto(dto: CreateSessionDto) {
+    if (!dto || typeof dto !== 'object') {
+      throw new BadRequestException('SESSION_BODY_REQUIRED');
+    }
+
+    if (!dto.assetId) {
+      throw new BadRequestException('ASSET_ID_REQUIRED');
+    }
+
+    if (dto.categoryHint && dto.categoryHint !== 'shoe') {
+      throw new BadRequestException('ONLY_SHOE_CATEGORY_SUPPORTED_IN_MVP');
+    }
   }
 }
