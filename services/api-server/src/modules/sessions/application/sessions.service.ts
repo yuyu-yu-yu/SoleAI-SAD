@@ -1,0 +1,151 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../../../persistence/prisma/prisma.service';
+import { createId } from '../../../common/utils/id';
+import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
+import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
+import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
+import { CreateSessionDto } from '../dto/create-session.dto';
+
+@Injectable()
+export class SessionsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly model: MockModelAdapterService,
+    private readonly searchProvider: MockSearchProviderService,
+  ) {}
+
+  async createSession(dto: CreateSessionDto) {
+    const asset = await this.prisma.imageAsset.findUnique({ where: { id: dto.assetId } });
+    if (!asset) throw new NotFoundException('IMAGE_ASSET_NOT_FOUND');
+
+    const sessionId = createId('sess');
+    const profile = await this.model.identifyShoe({ assetId: dto.assetId });
+    const candidates = await this.searchProvider.searchShoes({ keywords: profile.keywords });
+    const candidateSnapshotId = createId('cand_snap');
+
+    await this.prisma.querySession.create({
+      data: {
+        id: sessionId,
+        assetId: asset.id,
+        status: 'ready',
+        stage: 'candidate_ready',
+        entrySource: dto.entrySource ?? 'android_app',
+        categoryHint: dto.categoryHint ?? 'shoe',
+        degraded: false,
+        currentTurnIndex: 0,
+        profileSnapshot: {
+          create: {
+            id: createId('profile_snap'),
+            category: profile.category,
+            brand: profile.brand,
+            size: profile.size,
+            color: profile.color,
+            keywordsJson: toJsonArrayString(profile.keywords),
+            styleTagsJson: toJsonArrayString(profile.styleTags),
+            sceneTagsJson: toJsonArrayString(profile.sceneTags),
+            confidence: profile.confidence,
+            rawJson: toJsonString(profile.raw),
+          },
+        },
+        filterSnapshots: {
+          create: {
+            id: createId('filter_snap'),
+            turnIndex: 0,
+            stockOnly: false,
+            sortRule: 'price_asc',
+            rawJson: toJsonString({}),
+          },
+        },
+        candidateSnapshots: {
+          create: {
+            id: candidateSnapshotId,
+            turnIndex: 0,
+            degraded: false,
+            appliedFilterJson: toJsonString({ sortRule: 'price_asc' }),
+            items: {
+              create: candidates.map((item) => ({
+                id: createId('item'),
+                title: item.title,
+                platformName: item.platformName,
+                amount: item.amount,
+                currency: item.currency,
+                shopName: item.shopName,
+                shopType: item.shopType,
+                stockStatus: item.stockStatus,
+                coverImageUrl: item.coverImageUrl,
+                productUrl: item.productUrl,
+                matchSummaryJson: toJsonString(item.matchSummary),
+                normalizedAttributesJson: toJsonString(item.normalizedAttributes),
+                rawPayloadJson: toJsonString(item.rawPayload),
+                recommendationReasonJson: toJsonArrayString(item.recommendationReason),
+              })),
+            },
+          },
+        },
+      },
+    });
+
+    return this.getSession(sessionId);
+  }
+
+  async getSession(sessionId: string) {
+    const session = await this.prisma.querySession.findUnique({
+      where: { id: sessionId },
+      include: {
+        profileSnapshot: true,
+        filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+        candidateSnapshots: { orderBy: { createdAt: 'desc' }, take: 1, include: { items: true } },
+      },
+    });
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const profile = session.profileSnapshot;
+    const activeFilter = session.filterSnapshots[0] ?? null;
+    const candidateSnapshot = session.candidateSnapshots[0] ?? null;
+
+    return {
+      session: {
+        sessionId: session.id,
+        status: session.status,
+        stage: session.stage,
+        currentTurnIndex: session.currentTurnIndex,
+        entrySource: session.entrySource,
+        startedAt: session.startedAt.toISOString(),
+        lastActiveAt: session.lastActiveAt.toISOString(),
+        degraded: session.degraded,
+      },
+      productProfile: profile
+        ? {
+            category: profile.category,
+            brand: profile.brand,
+            size: profile.size,
+            color: profile.color,
+            styleTags: fromJson<string[]>(profile.styleTagsJson, []),
+            sceneTags: fromJson<string[]>(profile.sceneTagsJson, []),
+            keywords: fromJson<string[]>(profile.keywordsJson, []),
+            confidence: profile.confidence,
+          }
+        : null,
+      activeFilter: activeFilter
+        ? {
+            priceMin: activeFilter.priceMin,
+            priceMax: activeFilter.priceMax,
+            timeConstraintDays: activeFilter.timeConstraintDays,
+            urgentDeliveryPreferred: activeFilter.urgentDeliveryPreferred,
+            stockOnly: activeFilter.stockOnly,
+            shopType: activeFilter.shopType,
+            color: activeFilter.color,
+            brand: activeFilter.brand,
+            platform: activeFilter.platform,
+            sortRule: activeFilter.sortRule,
+          }
+        : null,
+      candidateSummary: candidateSnapshot
+        ? {
+            candidateSnapshotId: candidateSnapshot.id,
+            candidateCount: candidateSnapshot.items.length,
+          }
+        : null,
+    };
+  }
+}

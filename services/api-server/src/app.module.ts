@@ -1,0 +1,33 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import configuration from './common/config/configuration';
+import { PersistenceModule } from './persistence/prisma/persistence.module';
+import { AssetsModule } from './modules/assets/assets.module';
+import { SessionsModule } from './modules/sessions/sessions.module';
+import { ProductProfileModule } from './modules/product-profile/product-profile.module';
+import { SearchModule } from './modules/search/search.module';
+import { CandidatesModule } from './modules/candidates/candidates.module';
+import { TurnsModule } from './modules/turns/turns.module';
+import { SuggestionsModule } from './modules/suggestions/suggestions.module';
+import { DetailsModule } from './modules/details/details.module';
+import { FallbackModule } from './modules/fallback/fallback.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      load: [configuration],
+    }),
+    PersistenceModule,
+    SearchModule,
+    AssetsModule,
+    SessionsModule,
+    ProductProfileModule,
+    CandidatesModule,
+    TurnsModule,
+    SuggestionsModule,
+    DetailsModule,
+    FallbackModule,
+  ],
+})
+export class AppModule {}

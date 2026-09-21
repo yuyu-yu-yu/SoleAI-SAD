@@ -1,0 +1,19 @@
+{
+  "name": "shopping-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Intelligent shopping assistant MVP workspace.",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "services/api-server",
+    "apps/judge-entry-web"
+  ],
+  "scripts": {
+    "api:dev": "npm --workspace services/api-server run start:dev",
+    "api:build": "npm --workspace services/api-server run build",
+    "web:dev": "npm --workspace apps/judge-entry-web run dev",
+    "web:build": "npm --workspace apps/judge-entry-web run build"
+  }
+}
