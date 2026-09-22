@@ -1,9 +1,18 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
   defaultValue: 'http://10.0.2.2:3000',
 );
+
+const voiceChannel = MethodChannel('shopping_assistant/voice');
 
 void main() {
   runApp(const ShoppingAssistantApp());
@@ -18,46 +27,2527 @@ class ShoppingAssistantApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: '智能比价助手',
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF11A683)),
+        brightness: Brightness.dark,
+        fontFamily: 'sans',
         useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF56E8D6),
+          brightness: Brightness.dark,
+        ),
       ),
-      home: const CapturePage(),
+      home: const AuroraHomePage(),
     );
   }
 }
 
-class CapturePage extends StatelessWidget {
-  const CapturePage({super.key});
+class AuroraHomePage extends StatefulWidget {
+  const AuroraHomePage({super.key});
+
+  @override
+  State<AuroraHomePage> createState() => _AuroraHomePageState();
+}
+
+class _AuroraHomePageState extends State<AuroraHomePage> {
+  final _picker = ImagePicker();
+  final _promptController = TextEditingController();
+  final _promptFocusNode = FocusNode();
+  final _tips = const [
+    '想找同款鞋？先拍一张。',
+    '预算、颜色、平台都可以一起说。',
+    '结果会一条条出现，继续补充要求即可。',
+    '首版先帮你看价格、平台和货源。',
+  ];
+
+  Timer? _tipTimer;
+  int _tipIndex = 0;
+  bool _isPicking = false;
+  bool _isListening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tipTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (!mounted) return;
+      setState(() => _tipIndex = (_tipIndex + 1) % _tips.length);
+    });
+  }
+
+  @override
+  void dispose() {
+    _tipTimer?.cancel();
+    _promptController.dispose();
+    _promptFocusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _startVoiceInput() async {
+    _promptFocusNode.requestFocus();
+    if (_isListening) return;
+
+    setState(() => _isListening = true);
+    try {
+      final spokenText = await voiceChannel.invokeMethod<String>('listen');
+      if (!mounted) return;
+      final text = spokenText?.trim();
+      if (text == null || text.isEmpty) {
+        _showVoiceMessage('没有听到内容，可以直接输入。');
+        return;
+      }
+
+      final current = _promptController.text.trim();
+      _promptController.text = current.isEmpty ? text : '$current，$text';
+      _promptController.selection = TextSelection.collapsed(
+        offset: _promptController.text.length,
+      );
+      _showVoiceMessage('已填入语音内容。');
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      _showVoiceMessage(error.message ?? '暂时无法使用语音输入。');
+    } on MissingPluginException {
+      if (!mounted) return;
+      _showVoiceMessage('当前平台暂不支持语音输入，可以先手动输入。');
+    } finally {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
+  void _showVoiceMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    if (_isPicking) return;
+    setState(() => _isPicking = true);
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 78,
+      );
+      if (!mounted || picked == null) return;
+
+      await Navigator.of(context).push(
+        PageRouteBuilder<void>(
+          transitionDuration: const Duration(milliseconds: 620),
+          pageBuilder: (_, animation, __) => FadeTransition(
+            opacity: animation,
+            child: ResultsPage(
+              imageFile: File(picked.path),
+              initialPrompt: _promptController.text.trim(),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isPicking = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Just say the word')),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      resizeToAvoidBottomInset: true,
+      body: Stack(
+        children: [
+          const Positioned.fill(child: AnimatedAuroraBackdrop()),
+          SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
+              children: [
+                const _HeaderBar(),
+                const SizedBox(height: 16),
+                CaptureLaunchPanel(
+                  isLoading: _isPicking,
+                  onCameraPressed: () => _pickImage(ImageSource.camera),
+                  onGalleryPressed: () => _pickImage(ImageSource.gallery),
+                ),
+                const SizedBox(height: 14),
+                PromptDock(
+                  controller: _promptController,
+                  hintText: '先写要求：500以内，只看有货',
+                  focusNode: _promptFocusNode,
+                  isListening: _isListening,
+                  onVoicePressed: _startVoiceInput,
+                  prominent: true,
+                ),
+                const SizedBox(height: 12),
+                QuickPromptRow(
+                  onSelected: (prompt) => _promptController.text = prompt,
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            right: 16,
+            bottom: 18,
+            child: SafeArea(
+              top: false,
+              child: AssistantBubble(message: _tips[_tipIndex]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ResultsPage extends StatefulWidget {
+  const ResultsPage({
+    required this.imageFile,
+    required this.initialPrompt,
+    super.key,
+  });
+
+  final File imageFile;
+  final String initialPrompt;
+
+  @override
+  State<ResultsPage> createState() => _ResultsPageState();
+}
+
+class _ResultsPageState extends State<ResultsPage>
+    with TickerProviderStateMixin {
+  late final TextEditingController _promptController;
+  late final AnimationController _streamController;
+  late final AnimationController _skyController;
+  late final String _sessionId;
+  int _visibleCount = 0;
+  int _streamRunId = 0;
+  bool _isStreaming = true;
+  bool _isListening = false;
+  MvpFilterSpec _filterSpec = const MvpFilterSpec();
+
+  List<DemoCandidate> get _filteredCandidates {
+    final candidates =
+        demoCandidates.where(_filterSpec.matches).toList(growable: false);
+    final sorted = candidates.toList();
+    if (_filterSpec.cheapestFirst) {
+      sorted.sort((a, b) => a.amount.compareTo(b.amount));
+    } else {
+      sorted.sort((a, b) => b.matchScore.compareTo(a.matchScore));
+    }
+    return sorted;
+  }
+
+  List<DemoSuggestion> get _suggestions {
+    final suggestions = <DemoSuggestion>[];
+    if (_filteredCandidates.isEmpty && _filterSpec.priceMax != null) {
+      final nextPrice = (_filterSpec.priceMax! + 100).clamp(400, 900).round();
+      suggestions.add(
+        DemoSuggestion(
+          title: '放宽到 $nextPrice 以内',
+          reason: '当前条件太紧',
+          prompt: '$nextPrice以内',
+          icon: Icons.tune_rounded,
+          color: const Color(0xFFFFD37B),
+        ),
+      );
+    }
+    if (!_filterSpec.stockOnly) {
+      suggestions.add(
+        const DemoSuggestion(
+          title: '只看有货',
+          reason: '减少无效候选',
+          prompt: '只看有货',
+          icon: Icons.inventory_2_rounded,
+          color: Color(0xFF8BFFD9),
+        ),
+      );
+    }
+    if (_filterSpec.priceMax == null || _filterSpec.priceMax! > 500) {
+      suggestions.add(
+        const DemoSuggestion(
+          title: '500 以内',
+          reason: '预算收敛',
+          prompt: '500以内',
+          icon: Icons.currency_yen_rounded,
+          color: Color(0xFF93B8FF),
+        ),
+      );
+    }
+    if (!_filterSpec.cheapestFirst) {
+      suggestions.add(
+        const DemoSuggestion(
+          title: '先看最低价',
+          reason: '按价格排序',
+          prompt: '先看最低价',
+          icon: Icons.south_rounded,
+          color: Color(0xFFFFA4D3),
+        ),
+      );
+    }
+    if (_filterSpec.platform == null) {
+      suggestions.add(
+        const DemoSuggestion(
+          title: '平台 A',
+          reason: '锁定来源',
+          prompt: '平台 A',
+          icon: Icons.storefront_rounded,
+          color: Color(0xFFFFE08A),
+        ),
+      );
+    }
+    return suggestions.take(3).toList(growable: false);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sessionId =
+        'LOCAL-${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+    if (widget.initialPrompt.isNotEmpty) {
+      _filterSpec = _filterSpec.mergePrompt(widget.initialPrompt);
+    }
+    _promptController = TextEditingController();
+    _streamController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    )..repeat();
+    _skyController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 9),
+    )..repeat();
+    unawaited(_streamCards());
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _streamController.dispose();
+    _skyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _streamCards() async {
+    final runId = ++_streamRunId;
+    final count = _filteredCandidates.length;
+    setState(() {
+      _visibleCount = count == 0 ? 0 : 1;
+      _isStreaming = true;
+    });
+
+    for (var index = _visibleCount; index < count; index += 1) {
+      await Future<void>.delayed(const Duration(milliseconds: 360));
+      if (!mounted || runId != _streamRunId) return;
+      setState(() => _visibleCount = index + 1);
+    }
+
+    if (!mounted || runId != _streamRunId) return;
+    setState(() => _isStreaming = false);
+  }
+
+  void _submitPrompt([String? quickPrompt]) {
+    final prompt = quickPrompt ?? _promptController.text.trim();
+    if (prompt.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _filterSpec = _filterSpec.mergePrompt(prompt);
+      _promptController.clear();
+    });
+    unawaited(_streamCards());
+  }
+
+  Future<void> _startVoiceInput() async {
+    if (_isListening) return;
+
+    setState(() => _isListening = true);
+    try {
+      final spokenText = await voiceChannel.invokeMethod<String>('listen');
+      if (!mounted) return;
+      final text = spokenText?.trim();
+      if (text == null || text.isEmpty) {
+        _showResultMessage('没有听到内容，可以直接输入。');
+        return;
+      }
+      final current = _promptController.text.trim();
+      _promptController.text = current.isEmpty ? text : '$current，$text';
+      _promptController.selection = TextSelection.collapsed(
+        offset: _promptController.text.length,
+      );
+      _showResultMessage('已填入语音内容。');
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      _showResultMessage(error.message ?? '暂时无法使用语音输入。');
+    } on MissingPluginException {
+      if (!mounted) return;
+      _showResultMessage('当前平台暂不支持语音输入，可以先手动输入。');
+    } finally {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
+  void _showResultMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  void _openCandidate(DemoCandidate candidate) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => CandidateDetailSheet(
+        candidate: candidate,
+        sessionId: _sessionId,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visibleCandidates = _filteredCandidates.take(_visibleCount).toList();
+    final suggestions = _suggestions;
+    return Scaffold(
+      resizeToAvoidBottomInset: true,
+      body: Stack(
+        children: [
+          const Positioned.fill(child: WarmResultBackdrop()),
+          SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+              children: [
+                _ResultTopBar(onBack: () => Navigator.of(context).pop()),
+                const SizedBox(height: 10),
+                PromptDock(
+                  controller: _promptController,
+                  hintText: '继续收敛：500以内，只看有货',
+                  onSubmit: () => _submitPrompt(),
+                  onVoicePressed: _startVoiceInput,
+                  isListening: _isListening,
+                ),
+                const SizedBox(height: 8),
+                QuickPromptRow(onSelected: _submitPrompt),
+                const SizedBox(height: 10),
+                ResultAssistantRecommendations(
+                  imageFile: widget.imageFile,
+                  onPromptSelected: _submitPrompt,
+                ),
+                const SizedBox(height: 12),
+                AnimatedBuilder(
+                  animation: _streamController,
+                  builder: (context, _) {
+                    return Column(
+                      children: [
+                        for (var index = 0;
+                            index < visibleCandidates.length;
+                            index += 1)
+                          AnimatedProductCard(
+                            candidate: visibleCandidates[index],
+                            index: index,
+                            shimmer: _streamController.value,
+                            onTap: () =>
+                                _openCandidate(visibleCandidates[index]),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                if (!_isStreaming && visibleCandidates.isEmpty)
+                  EmptyResultsCard(
+                    onLoosen: () => _submitPrompt('放宽到600以内'),
+                  ),
+                if (suggestions.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  MvpSuggestionStrip(
+                    suggestions: suggestions,
+                    onSelected: (suggestion) =>
+                        _submitPrompt(suggestion.prompt),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _skyController,
+                builder: (context, _) => CustomPaint(
+                  painter: WarmSparkPainter(progress: _skyController.value),
+                  size: Size.infinite,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class WarmResultBackdrop extends StatefulWidget {
+  const WarmResultBackdrop({super.key});
+
+  @override
+  State<WarmResultBackdrop> createState() => _WarmResultBackdropState();
+}
+
+class _WarmResultBackdropState extends State<WarmResultBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 14),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: WarmResultPainter(progress: _controller.value),
+          child: Container(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF37283E),
+                  Color(0xFF80615F),
+                  Color(0xFFE4A24D),
+                  Color(0xFFFFB139),
+                ],
+                stops: [0, 0.38, 0.72, 1],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class WarmResultPainter extends CustomPainter {
+  WarmResultPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    _drawSoftGlow(
+      canvas,
+      rect,
+      const Alignment(-0.82, -0.92),
+      const Color(0xFFB7A2B6),
+      0.58,
+      0.30,
+    );
+    _drawSoftGlow(
+      canvas,
+      rect,
+      const Alignment(0.82, -0.28),
+      const Color(0xFFFFCF7A),
+      0.78,
+      0.38,
+    );
+    _drawSoftGlow(
+      canvas,
+      rect,
+      const Alignment(-0.38, 0.72),
+      const Color(0xFF3E2747),
+      0.88,
+      0.34,
+    );
+
+    final wave = sin(progress * 2 * pi);
+    final bandPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = Colors.white.withValues(alpha: 0.18)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.7);
+    final path = Path()
+      ..moveTo(size.width * 0.06, size.height * (0.14 + wave * 0.012))
+      ..quadraticBezierTo(
+        size.width * 0.48,
+        size.height * (0.09 - wave * 0.018),
+        size.width * 0.94,
+        size.height * (0.15 + wave * 0.014),
+      )
+      ..quadraticBezierTo(
+        size.width * 0.98,
+        size.height * 0.48,
+        size.width * 0.86,
+        size.height * 0.92,
+      );
+    canvas.drawPath(path, bandPaint);
+
+    final vignette = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Colors.black.withValues(alpha: 0.06),
+          Colors.black.withValues(alpha: 0.22),
+        ],
+      ).createShader(rect);
+    canvas.drawRect(rect, vignette);
+  }
+
+  void _drawSoftGlow(
+    Canvas canvas,
+    Rect rect,
+    Alignment center,
+    Color color,
+    double radius,
+    double alpha,
+  ) {
+    final paint = Paint()
+      ..shader = RadialGradient(
+        center: center,
+        radius: radius,
+        colors: [color.withValues(alpha: alpha), color.withValues(alpha: 0)],
+      ).createShader(rect);
+    canvas.drawRect(rect, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant WarmResultPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class WarmSparkPainter extends CustomPainter {
+  WarmSparkPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const colors = [
+      Color(0xFFFFF2D1),
+      Color(0xFFFFC76E),
+      Color(0xFFE9D4FF),
+    ];
+    for (var i = 0; i < 5; i += 1) {
+      final local = (progress * 0.82 + i * 0.19) % 1;
+      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
+      final start = Offset(
+        size.width * (1.08 - local * 1.26),
+        size.height * (0.08 + i * 0.16 + local * 0.06),
+      );
+      final end = start + Offset(-64 - i * 8, 22 + i * 3);
+      final color = colors[i % colors.length];
+      final paint = Paint()
+        ..shader = LinearGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0),
+            color.withValues(alpha: 0.46 * fade),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromPoints(start, end))
+        ..strokeWidth = 1.0 + (i % 2) * 0.35
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(start, end, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant WarmSparkPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class AnimatedAuroraBackdrop extends StatefulWidget {
+  const AnimatedAuroraBackdrop({this.intense = false, super.key});
+
+  final bool intense;
+
+  @override
+  State<AnimatedAuroraBackdrop> createState() => _AnimatedAuroraBackdropState();
+}
+
+class _AnimatedAuroraBackdropState extends State<AnimatedAuroraBackdrop>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 12),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return CustomPaint(
+          painter: AuroraPainter(
+            progress: _controller.value,
+            intense: widget.intense,
+          ),
+          child: Container(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF071735),
+                  Color(0xFF233A7E),
+                  Color(0xFF116B86),
+                  Color(0xFF35245F),
+                  Color(0xFF5C2D55),
+                  Color(0xFF050711),
+                ],
+                stops: [0, 0.22, 0.45, 0.66, 0.84, 1],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class AuroraPainter extends CustomPainter {
+  AuroraPainter({required this.progress, required this.intense});
+
+  final double progress;
+  final bool intense;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    _drawGlow(
+      canvas,
+      size,
+      const Color(0xFF63D7FF),
+      const Alignment(-0.75, -0.28),
+      0.72,
+      intense ? 0.25 : 0.18,
+    );
+    _drawGlow(
+      canvas,
+      size,
+      const Color(0xFFFF7FB2),
+      const Alignment(-0.15, 0.58),
+      0.92,
+      intense ? 0.18 : 0.12,
+    );
+    _drawGlow(
+      canvas,
+      size,
+      const Color(0xFFA8FF76),
+      const Alignment(0.72, -0.05),
+      0.86,
+      intense ? 0.20 : 0.14,
+    );
+
+    final random = Random(22);
+    for (var i = 0; i < 150; i += 1) {
+      final opacity = 0.25 + random.nextDouble() * 0.55;
+      final twinkle = 0.55 + 0.45 * sin((progress * 2 * pi) + i);
+      final paint = Paint()
+        ..color = Colors.white.withValues(alpha: opacity * twinkle);
+      canvas.drawCircle(
+        Offset(
+          random.nextDouble() * size.width,
+          pow(random.nextDouble(), 1.28).toDouble() * size.height * 0.74,
+        ),
+        0.55 + random.nextDouble() * 1.35,
+        paint,
+      );
+    }
+
+    _drawBand(
+      canvas,
+      size,
+      const Color(0xFF4FFFF0),
+      0.06,
+      0.38,
+      62,
+      0,
+      opacity: intense ? 0.30 : 0.24,
+    );
+    _drawBand(
+      canvas,
+      size,
+      const Color(0xFF86A7FF),
+      0.16,
+      0.56,
+      84,
+      0.32,
+      opacity: intense ? 0.27 : 0.20,
+    );
+    _drawBand(
+      canvas,
+      size,
+      const Color(0xFFB86CFF),
+      0.28,
+      0.70,
+      70,
+      0.58,
+      opacity: intense ? 0.22 : 0.17,
+    );
+    _drawBand(
+      canvas,
+      size,
+      const Color(0xFFFFA25D),
+      0.48,
+      0.88,
+      88,
+      0.82,
+      opacity: intense ? 0.16 : 0.10,
+    );
+    _drawMeteors(canvas, size);
+
+    final vignette = Paint()
+      ..shader = RadialGradient(
+        center: Alignment.topCenter,
+        radius: 1.15,
+        colors: [
+          Colors.transparent,
+          Colors.black.withValues(alpha: 0.62),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, vignette);
+  }
+
+  void _drawGlow(
+    Canvas canvas,
+    Size size,
+    Color color,
+    Alignment center,
+    double radius,
+    double opacity,
+  ) {
+    final rect = Offset.zero & size;
+    final paint = Paint()
+      ..shader = RadialGradient(
+        center: center,
+        radius: radius,
+        colors: [
+          color.withValues(alpha: opacity),
+          color.withValues(alpha: 0),
+        ],
+      ).createShader(rect);
+    canvas.drawRect(rect, paint);
+  }
+
+  void _drawBand(
+    Canvas canvas,
+    Size size,
+    Color color,
+    double top,
+    double bottom,
+    double blur,
+    double phase, {
+    double opacity = 0.22,
+  }) {
+    final wave = sin((progress + phase) * 2 * pi);
+    final path = Path()
+      ..moveTo(0, size.height * (top + wave * 0.03))
+      ..cubicTo(
+        size.width * 0.24,
+        size.height * (top + 0.16 - wave * 0.05),
+        size.width * 0.52,
+        size.height * (top - 0.04 + wave * 0.04),
+        size.width,
+        size.height * (top + 0.18 - wave * 0.02),
+      )
+      ..lineTo(size.width, size.height * bottom)
+      ..cubicTo(
+        size.width * 0.72,
+        size.height * (bottom - 0.16 + wave * 0.04),
+        size.width * 0.34,
+        size.height * (bottom + 0.08 - wave * 0.04),
+        0,
+        size.height * (bottom - 0.08 + wave * 0.03),
+      )
+      ..close();
+    final paint = Paint()
+      ..color = color.withValues(alpha: opacity * (intense ? 1.25 : 1))
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blur);
+    canvas.drawPath(path, paint);
+  }
+
+  void _drawMeteors(Canvas canvas, Size size) {
+    const colors = [
+      Color(0xFFEFFFFB),
+      Color(0xFF9DFFF1),
+      Color(0xFFFFC2E1),
+      Color(0xFFFFD789),
+    ];
+
+    for (var i = 0; i < 4; i += 1) {
+      final local = (progress * 0.86 + i * 0.27) % 1;
+      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
+      final color = colors[i % colors.length];
+      final start = Offset(
+        size.width * (1.12 - local * 1.42),
+        size.height * (0.06 + i * 0.16 + local * 0.12),
+      );
+      final end = start + Offset(-96 - i * 13, 38 + i * 7);
+      final paint = Paint()
+        ..shader = LinearGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0),
+            color.withValues(alpha: 0.62 * fade),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromPoints(start, end))
+        ..strokeWidth = 1.1 + i * 0.16
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(start, end, paint);
+      canvas.drawCircle(
+        start,
+        1.4 + i * 0.18,
+        Paint()..color = color.withValues(alpha: 0.60 * fade),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant AuroraPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.intense != intense;
+  }
+}
+
+class MeteorPainter extends CustomPainter {
+  MeteorPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const colors = [
+      Color(0xFFEFFFFB),
+      Color(0xFF8EFFF0),
+      Color(0xFFFFB9DB),
+      Color(0xFFFFD685),
+    ];
+    for (var i = 0; i < 7; i += 1) {
+      final local = (progress + i * 0.137) % 1;
+      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
+      final color = colors[i % colors.length];
+      final start = Offset(
+        size.width * (1.08 - local * 1.42),
+        size.height * (0.06 + i * 0.105 + local * 0.16),
+      );
+      final end = start + Offset(-112 - i * 8, 44 + i * 4);
+      final paint = Paint()
+        ..shader = LinearGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0),
+            color.withValues(alpha: 0.72 * fade),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromPoints(start, end))
+        ..strokeWidth = 1.0 + (i % 3) * 0.35
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(start, end, paint);
+      canvas.drawCircle(
+        start,
+        1.4 + (i % 2) * 0.45,
+        Paint()..color = color.withValues(alpha: 0.70 * fade),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant MeteorPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class _HeaderBar extends StatelessWidget {
+  const _HeaderBar();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const RobotLogo(size: 42),
+        const SizedBox(width: 12),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '智能比价助手',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+              ),
+              SizedBox(height: 2),
+              Text(
+                'Just say the word.',
+                style: TextStyle(color: Color(0xFFB6D8D1), fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        Tooltip(
+          message: '位置入口',
+          child: GlassIconButton(
+            icon: Icons.location_on_rounded,
+            onPressed: () {},
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class RobotLogo extends StatelessWidget {
+  const RobotLogo({this.size = 54, super.key});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: RobotLogoPainter()),
+    );
+  }
+}
+
+class RobotLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final shortSide = min(size.width, size.height);
+
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          const Color(0xFF78FFE6).withValues(alpha: 0.36),
+          const Color(0xFF8D7DFF).withValues(alpha: 0),
+        ],
+      ).createShader(rect.inflate(shortSide * 0.22));
+    canvas.drawCircle(rect.center, shortSide * 0.60, glowPaint);
+
+    final badge = RRect.fromRectAndRadius(
+      rect.deflate(shortSide * 0.04),
+      Radius.circular(shortSide * 0.30),
+    );
+    final badgePaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          Color(0xFFF7FDFF),
+          Color(0xFFB6F5FF),
+          Color(0xFF8F83FF),
+        ],
+      ).createShader(rect);
+    canvas.drawRRect(badge, badgePaint);
+
+    final rimPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = shortSide * 0.025
+      ..color = Colors.white.withValues(alpha: 0.60);
+    canvas.drawRRect(badge, rimPaint);
+
+    final head = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        size.width * 0.20,
+        size.height * 0.30,
+        size.width * 0.60,
+        size.height * 0.42,
+      ),
+      Radius.circular(shortSide * 0.17),
+    );
+    final headPaint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          Color(0xFFFFFFFF),
+          Color(0xFFEAFBFF),
+          Color(0xFFD7E1FF),
+        ],
+      ).createShader(head.outerRect);
+    canvas.drawRRect(head, headPaint);
+
+    final antennaPaint = Paint()
+      ..color = const Color(0xFF226D86)
+      ..strokeWidth = shortSide * 0.035
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+      Offset(size.width * 0.50, size.height * 0.30),
+      Offset(size.width * 0.50, size.height * 0.19),
+      antennaPaint,
+    );
+    canvas.drawCircle(
+      Offset(size.width * 0.50, size.height * 0.17),
+      shortSide * 0.045,
+      Paint()..color = const Color(0xFF78FFE6),
+    );
+
+    final eyePaint = Paint()
+      ..shader = const LinearGradient(
+        colors: [Color(0xFF12BEE8), Color(0xFF1268E8)],
+      ).createShader(head.outerRect);
+    canvas.drawCircle(
+      Offset(size.width * 0.39, size.height * 0.49),
+      shortSide * 0.045,
+      eyePaint,
+    );
+    canvas.drawCircle(
+      Offset(size.width * 0.61, size.height * 0.49),
+      shortSide * 0.045,
+      eyePaint,
+    );
+
+    final smilePaint = Paint()
+      ..color = const Color(0xFF3C4E82).withValues(alpha: 0.64)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = shortSide * 0.025
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+      Offset(size.width * 0.43, size.height * 0.60),
+      Offset(size.width * 0.57, size.height * 0.60),
+      smilePaint,
+    );
+
+    final fold = Path()
+      ..moveTo(size.width * 0.46, size.height * 0.76)
+      ..lineTo(size.width * 0.68, size.height * 0.76)
+      ..lineTo(size.width * 0.54, size.height * 0.88)
+      ..lineTo(size.width * 0.32, size.height * 0.88)
+      ..close();
+    canvas.drawPath(
+      fold,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFF16BFE6), Color(0xFF3348A4)],
+        ).createShader(fold.getBounds()),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class CaptureLaunchPanel extends StatelessWidget {
+  const CaptureLaunchPanel({
+    required this.isLoading,
+    required this.onCameraPressed,
+    required this.onGalleryPressed,
+    super.key,
+  });
+
+  final bool isLoading;
+  final VoidCallback onCameraPressed;
+  final VoidCallback onGalleryPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassPanel(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        children: [
+          const _CameraPreviewPlaceholder(),
+          const SizedBox(height: 12),
+          FlowCaptureButton(
+            isLoading: isLoading,
+            onPressed: onCameraPressed,
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: isLoading ? null : onGalleryPressed,
+            icon: const Icon(Icons.image_rounded),
+            label: const Text('从相册选择'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: const Color(0xFFEAFBF7),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              minimumSize: const Size.fromHeight(46),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CameraPreviewPlaceholder extends StatefulWidget {
+  const _CameraPreviewPlaceholder();
+
+  @override
+  State<_CameraPreviewPlaceholder> createState() =>
+      _CameraPreviewPlaceholderState();
+}
+
+class _CameraPreviewPlaceholderState extends State<_CameraPreviewPlaceholder>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 5),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: SizedBox(
+        height: 196,
+        width: double.infinity,
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        const Color(0xFFBDFBFF).withValues(alpha: 0.18),
+                        const Color(0xFF7F9DFF).withValues(alpha: 0.15),
+                        const Color(0xFFFF8FC8).withValues(alpha: 0.14),
+                        const Color(0xFFA9FF80).withValues(alpha: 0.12),
+                        const Color(0xFF091629).withValues(alpha: 0.18),
+                      ],
+                      stops: const [0, 0.25, 0.52, 0.74, 1],
+                    ),
+                  ),
+                ),
+                CustomPaint(
+                  painter: PhotoPortalPainter(progress: _controller.value),
+                ),
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 102,
+                        height: 72,
+                        child: CameraOutlineMark(progress: _controller.value),
+                      ),
+                      const SizedBox(height: 8),
+                      ShaderMask(
+                        shaderCallback: (rect) => LinearGradient(
+                          begin: Alignment(-1 + _controller.value * 2, -1),
+                          end: Alignment(_controller.value * 2, 1),
+                          colors: const [
+                            Color(0xFFFFFFFF),
+                            Color(0xFF8FFFF0),
+                            Color(0xFFFFC1E1),
+                            Color(0xFFFFE08A),
+                            Color(0xFFFFFFFF),
+                          ],
+                        ).createShader(rect),
+                        child: const Text(
+                          '你想要的都能拍',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            shadows: [
+                              Shadow(
+                                color: Color(0xAA071735),
+                                blurRadius: 16,
+                                offset: Offset(0, 5),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class PhotoPortalPainter extends CustomPainter {
+  PhotoPortalPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+
+    _drawRibbon(
+      canvas,
+      size,
+      const Color(0xFF7EFFF0),
+      0.10,
+      0.46,
+      0,
+      0.22,
+    );
+    _drawRibbon(
+      canvas,
+      size,
+      const Color(0xFFFF8FC8),
+      0.18,
+      0.58,
+      0.36,
+      0.16,
+    );
+    _drawRibbon(
+      canvas,
+      size,
+      const Color(0xFFFFD36C),
+      0.50,
+      0.88,
+      0.68,
+      0.11,
+    );
+
+    final scanRect = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2),
+      width: size.width * 0.74,
+      height: size.height * 0.62,
+    );
+    final framePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..shader = LinearGradient(
+        begin: Alignment(-1 + progress * 2, -1),
+        end: Alignment(progress * 2, 1),
+        colors: [
+          Colors.white.withValues(alpha: 0.14),
+          const Color(0xFF92FFF1).withValues(alpha: 0.72),
+          const Color(0xFFFFBFE3).withValues(alpha: 0.58),
+          Colors.white.withValues(alpha: 0.14),
+        ],
+      ).createShader(scanRect);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(scanRect, const Radius.circular(30)),
+      framePaint,
+    );
+
+    final cornerPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.58)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round;
+    const corner = 28.0;
+    final left = scanRect.left + 12;
+    final right = scanRect.right - 12;
+    final top = scanRect.top + 12;
+    final bottom = scanRect.bottom - 12;
+    canvas.drawLine(Offset(left, top), Offset(left + corner, top), cornerPaint);
+    canvas.drawLine(Offset(left, top), Offset(left, top + corner), cornerPaint);
+    canvas.drawLine(
+        Offset(right, top), Offset(right - corner, top), cornerPaint);
+    canvas.drawLine(
+        Offset(right, top), Offset(right, top + corner), cornerPaint);
+    canvas.drawLine(
+        Offset(left, bottom), Offset(left + corner, bottom), cornerPaint);
+    canvas.drawLine(
+        Offset(left, bottom), Offset(left, bottom - corner), cornerPaint);
+    canvas.drawLine(
+        Offset(right, bottom), Offset(right - corner, bottom), cornerPaint);
+    canvas.drawLine(
+        Offset(right, bottom), Offset(right, bottom - corner), cornerPaint);
+
+    final local = (progress * 1.3) % 1;
+    final start = Offset(size.width * (1.05 - local * 1.3), size.height * 0.18);
+    final end = start + const Offset(-86, 32);
+    final meteorPaint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.white.withValues(alpha: 0),
+          const Color(0xFFFFF2A8).withValues(alpha: 0.58),
+          Colors.white.withValues(alpha: 0),
+        ],
+      ).createShader(Rect.fromPoints(start, end))
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(start, end, meteorPaint);
+
+    final shade = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.bottomCenter,
+        end: Alignment.topCenter,
+        colors: [
+          const Color(0xFF071735).withValues(alpha: 0.24),
+          Colors.transparent,
+        ],
+      ).createShader(rect);
+    canvas.drawRect(rect, shade);
+  }
+
+  void _drawRibbon(
+    Canvas canvas,
+    Size size,
+    Color color,
+    double top,
+    double bottom,
+    double phase,
+    double opacity,
+  ) {
+    final wave = sin((progress + phase) * 2 * pi);
+    final path = Path()
+      ..moveTo(-size.width * 0.06, size.height * (top + wave * 0.04))
+      ..cubicTo(
+        size.width * 0.25,
+        size.height * (top + 0.18),
+        size.width * 0.62,
+        size.height * (top - 0.12 + wave * 0.05),
+        size.width * 1.04,
+        size.height * (top + 0.12),
+      )
+      ..lineTo(size.width * 1.04, size.height * bottom)
+      ..cubicTo(
+        size.width * 0.72,
+        size.height * (bottom - 0.10),
+        size.width * 0.32,
+        size.height * (bottom + 0.08 - wave * 0.04),
+        -size.width * 0.06,
+        size.height * (bottom - 0.07),
+      )
+      ..close();
+    final paint = Paint()
+      ..color = color.withValues(alpha: opacity)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 28);
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant PhotoPortalPainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class CameraOutlineMark extends StatelessWidget {
+  const CameraOutlineMark({required this.progress, super.key});
+
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(painter: CameraOutlinePainter(progress: progress));
+  }
+}
+
+class CameraOutlinePainter extends CustomPainter {
+  CameraOutlinePainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final body = Rect.fromLTWH(
+      size.width * 0.12,
+      size.height * 0.26,
+      size.width * 0.76,
+      size.height * 0.52,
+    );
+    final bodyRRect = RRect.fromRectAndRadius(
+      body,
+      Radius.circular(size.height * 0.16),
+    );
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..shader = LinearGradient(
+        begin: Alignment(-1 + progress * 2, -1),
+        end: Alignment(progress * 2, 1),
+        colors: const [
+          Color(0xFFFFFFFF),
+          Color(0xFF8FFFF0),
+          Color(0xFFFFB8DF),
+          Color(0xFFFFE18A),
+          Color(0xFFFFFFFF),
+        ],
+      ).createShader(body);
+    canvas.drawRRect(bodyRRect, stroke);
+
+    final top = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        size.width * 0.33,
+        size.height * 0.16,
+        size.width * 0.24,
+        size.height * 0.18,
+      ),
+      Radius.circular(size.height * 0.07),
+    );
+    canvas.drawRRect(top, stroke);
+
+    final lensCenter = Offset(size.width * 0.50, size.height * 0.52);
+    final lensPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = const Color(0xFFEFFFFB).withValues(alpha: 0.86);
+    canvas.drawCircle(lensCenter, size.height * 0.16, lensPaint);
+    canvas.drawCircle(
+      lensCenter,
+      size.height * (0.055 + 0.012 * sin(progress * 2 * pi)),
+      Paint()..color = const Color(0xFF8FFFF0).withValues(alpha: 0.82),
+    );
+
+    final flashPaint = Paint()
+      ..color = const Color(0xFFFFD982).withValues(alpha: 0.90);
+    canvas.drawCircle(
+      Offset(size.width * 0.72, size.height * 0.40),
+      size.height * 0.035,
+      flashPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CameraOutlinePainter oldDelegate) {
+    return oldDelegate.progress != progress;
+  }
+}
+
+class FlowCaptureButton extends StatefulWidget {
+  const FlowCaptureButton({
+    required this.isLoading,
+    required this.onPressed,
+    super.key,
+  });
+
+  final bool isLoading;
+  final VoidCallback onPressed;
+
+  @override
+  State<FlowCaptureButton> createState() => _FlowCaptureButtonState();
+}
+
+class _FlowCaptureButtonState extends State<FlowCaptureButton>
+    with TickerProviderStateMixin {
+  late final AnimationController _flow;
+  late final AnimationController _burst;
+
+  @override
+  void initState() {
+    super.initState();
+    _flow = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    )..repeat();
+    _burst = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 520),
+    );
+  }
+
+  @override
+  void dispose() {
+    _flow.dispose();
+    _burst.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    if (widget.isLoading) return;
+    _burst.forward(from: 0);
+    widget.onPressed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 58,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([_flow, _burst]),
+        builder: (context, child) {
+          return CustomPaint(
+            painter: ButtonLightPainter(
+              flow: _flow.value,
+              burst: _burst.value,
+            ),
+            child: child,
+          );
+        },
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(22),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(22),
+            onTap: _handleTap,
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  widget.isLoading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFF031614),
+                          ),
+                        )
+                      : const Icon(
+                          Icons.photo_camera_rounded,
+                          color: Color(0xFF031614),
+                        ),
+                  const SizedBox(width: 10),
+                  Text(
+                    widget.isLoading ? '正在打开相机...' : '拍照检索',
+                    style: const TextStyle(
+                      color: Color(0xFF031614),
+                      fontSize: 19,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ButtonLightPainter extends CustomPainter {
+  ButtonLightPainter({required this.flow, required this.burst});
+
+  final double flow;
+  final double burst;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(22));
+    final paint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment(-1 + flow * 2, -1),
+        end: Alignment(flow * 2, 1),
+        colors: const [
+          Color(0xFF8DFFF1),
+          Color(0xFF87B8FF),
+          Color(0xFFFF8FC8),
+          Color(0xFFFFD36C),
+          Color(0xFFA6FF80),
+          Color(0xFF8DFFF1),
+        ],
+      ).createShader(rect);
+    canvas.drawRRect(rrect, paint);
+
+    final shine = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.white.withValues(alpha: 0),
+          Colors.white.withValues(alpha: 0.46),
+          Colors.white.withValues(alpha: 0),
+        ],
+      ).createShader(
+        Rect.fromLTWH(
+            size.width * (flow - 0.35), 0, size.width * 0.45, size.height),
+      );
+    canvas.save();
+    canvas.clipRRect(rrect);
+    canvas.translate(size.width * (flow * 1.4 - 0.25), 0);
+    canvas.rotate(-0.22);
+    canvas.drawRect(
+      Rect.fromLTWH(-12, -size.height, size.width * 0.22, size.height * 3),
+      shine,
+    );
+    canvas.restore();
+
+    canvas.save();
+    canvas.clipRRect(rrect);
+    for (var i = 0; i < 3; i += 1) {
+      final local = (flow + i * 0.32) % 1;
+      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
+      final start = Offset(
+        size.width * (1.10 - local * 1.34),
+        size.height * (0.20 + i * 0.22),
+      );
+      final end = start + Offset(-44 - i * 5, 13 + i * 4);
+      final cometPaint = Paint()
+        ..shader = LinearGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0),
+            Colors.white.withValues(alpha: 0.54 * fade),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromPoints(start, end))
+        ..strokeWidth = 1.15
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(start, end, cometPaint);
+      canvas.drawCircle(
+        start,
+        1.25,
+        Paint()..color = Colors.white.withValues(alpha: 0.56 * fade),
+      );
+    }
+    canvas.restore();
+
+    if (burst > 0 && burst < 1) {
+      final burstPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = Colors.white.withValues(alpha: (1 - burst) * 0.45);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          rect.inflate(12 * burst),
+          Radius.circular(22 + 12 * burst),
+        ),
+        burstPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant ButtonLightPainter oldDelegate) {
+    return oldDelegate.flow != flow || oldDelegate.burst != burst;
+  }
+}
+
+class _ResultTopBar extends StatelessWidget {
+  const _ResultTopBar({required this.onBack});
+
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        GlassIconButton(icon: Icons.arrow_back_rounded, onPressed: onBack),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Text(
+            '搜索结果',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+          ),
+        ),
+        const RobotLogo(size: 42),
+      ],
+    );
+  }
+}
+
+class PromptDock extends StatelessWidget {
+  const PromptDock({
+    required this.controller,
+    required this.hintText,
+    this.focusNode,
+    this.onSubmit,
+    this.onVoicePressed,
+    this.isListening = false,
+    this.prominent = false,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final String hintText;
+  final FocusNode? focusNode;
+  final VoidCallback? onSubmit;
+  final VoidCallback? onVoicePressed;
+  final bool isListening;
+  final bool prominent;
+
+  @override
+  Widget build(BuildContext context) {
+    final textField = TextField(
+      controller: controller,
+      focusNode: focusNode,
+      minLines: prominent ? 2 : 1,
+      maxLines: prominent ? 4 : 3,
+      textInputAction:
+          onSubmit == null ? TextInputAction.done : TextInputAction.send,
+      onSubmitted: (_) => onSubmit?.call(),
+      style: TextStyle(
+        color: prominent ? const Color(0xFF16253B) : Colors.white,
+        fontSize: prominent ? 16.5 : 15,
+        height: 1.32,
+        fontWeight: FontWeight.w700,
+      ),
+      decoration: InputDecoration(
+        hintText: hintText,
+        hintStyle: TextStyle(
+          color: prominent ? const Color(0xFF68778B) : const Color(0xFFA9C7C1),
+        ),
+        border: InputBorder.none,
+        isDense: true,
+      ),
+    );
+
+    if (prominent) {
+      return Container(
+        constraints: const BoxConstraints(minHeight: 104),
+        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.90),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.65)),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF0A1330).withValues(alpha: 0.20),
+              blurRadius: 30,
+              offset: const Offset(0, 18),
+            ),
+            BoxShadow(
+              color: const Color(0xFF8DFFF1).withValues(alpha: 0.12),
+              blurRadius: 26,
+            ),
+          ],
+        ),
+        child: Row(
           children: [
-            const Text(
-              '拍一双鞋，直接找到已接入平台范围内的低价同款。',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: const Color(0xFFEBF7FF),
+                border: Border.all(color: const Color(0xFFD8ECFF)),
+              ),
+              child: const Icon(
+                Icons.chat_bubble_rounded,
+                color: Color(0xFF34618A),
+                size: 21,
+              ),
             ),
-            const SizedBox(height: 16),
-            const Text('当前 Flutter 工程先落页面骨架，后续接入拍照、压缩、上传和多轮会话接口。'),
-            const SizedBox(height: 24),
-            FilledButton(
-              onPressed: () {},
-              child: const Text('上传鞋图'),
+            const SizedBox(width: 12),
+            Expanded(child: textField),
+            const SizedBox(width: 10),
+            if (onVoicePressed != null)
+              VoiceInputButton(
+                isListening: isListening,
+                onPressed: onVoicePressed!,
+              ),
+            if (onSubmit != null) ...[
+              const SizedBox(width: 8),
+              GlassIconButton(
+                icon: Icons.arrow_upward_rounded,
+                onPressed: onSubmit!,
+                strong: true,
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return GlassPanel(
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+      child: Row(
+        children: [
+          const Icon(Icons.chat_bubble_rounded, color: Color(0xFF95FFE0)),
+          const SizedBox(width: 10),
+          Expanded(child: textField),
+          const SizedBox(width: 8),
+          if (onVoicePressed != null)
+            VoiceInputButton(
+              isListening: isListening,
+              onPressed: onVoicePressed!,
             ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              onPressed: () {},
-              child: const Text('查看 Demo 结果'),
+          if (onSubmit != null)
+            GlassIconButton(
+              icon: Icons.arrow_upward_rounded,
+              onPressed: onSubmit!,
+              strong: true,
             ),
-            const Spacer(),
+        ],
+      ),
+    );
+  }
+}
+
+class VoiceInputButton extends StatefulWidget {
+  const VoiceInputButton({
+    required this.onPressed,
+    this.isListening = false,
+    super.key,
+  });
+
+  final VoidCallback onPressed;
+  final bool isListening;
+
+  @override
+  State<VoiceInputButton> createState() => _VoiceInputButtonState();
+}
+
+class _VoiceInputButtonState extends State<VoiceInputButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 60,
+      height: 60,
+      child: AnimatedBuilder(
+        animation: _pulse,
+        builder: (context, child) {
+          return CustomPaint(
+            painter: VoicePulsePainter(
+              progress: _pulse.value,
+              isListening: widget.isListening,
+            ),
+            child: child,
+          );
+        },
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: widget.onPressed,
+            child: Center(
+              child: Icon(
+                widget.isListening
+                    ? Icons.graphic_eq_rounded
+                    : Icons.mic_rounded,
+                color: const Color(0xFF0E2439),
+                size: widget.isListening ? 32 : 30,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class VoicePulsePainter extends CustomPainter {
+  VoicePulsePainter({required this.progress, required this.isListening});
+
+  final double progress;
+  final bool isListening;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final center = rect.center;
+    final radius = min(size.width, size.height) / 2;
+    final activePulse =
+        isListening ? (0.34 + 0.20 * sin(progress * 2 * pi)) : 0.22;
+
+    final halo = Paint()
+      ..color = const Color(0xFF8DFFF1).withValues(
+        alpha: activePulse * (1 - progress * 0.45),
+      );
+    canvas.drawCircle(center, radius * (0.78 + progress * 0.28), halo);
+
+    final button = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          const Color(0xFFFFF1C7),
+          const Color(0xFF8DFFF1),
+          isListening ? const Color(0xFFFF8FC8) : const Color(0xFFA8B7FF),
+        ],
+      ).createShader(rect);
+    canvas.drawCircle(center, radius * 0.74, button);
+
+    final shine = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(-0.45, -0.55),
+        radius: 0.8,
+        colors: [
+          Colors.white.withValues(alpha: 0.64),
+          Colors.white.withValues(alpha: 0),
+        ],
+      ).createShader(rect);
+    canvas.drawCircle(center, radius * 0.74, shine);
+  }
+
+  @override
+  bool shouldRepaint(covariant VoicePulsePainter oldDelegate) {
+    return oldDelegate.progress != progress ||
+        oldDelegate.isListening != isListening;
+  }
+}
+
+class QuickPromptRow extends StatelessWidget {
+  const QuickPromptRow({required this.onSelected, super.key});
+
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    const prompts = ['500以内', '只看有货', '先看最低价'];
+    return Wrap(
+      spacing: 9,
+      runSpacing: 9,
+      children: [
+        for (final prompt in prompts)
+          ActionChip(
+            avatar: const Icon(Icons.auto_awesome_rounded, size: 16),
+            label: Text(prompt),
+            onPressed: () => onSelected(prompt),
+            backgroundColor: Colors.white.withValues(alpha: 0.10),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.13)),
+            labelStyle: const TextStyle(
+              color: Color(0xFFE9FFF9),
+              fontWeight: FontWeight.w700,
+            ),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          ),
+      ],
+    );
+  }
+}
+
+class ResultAssistantRecommendations extends StatelessWidget {
+  const ResultAssistantRecommendations({
+    required this.imageFile,
+    required this.onPromptSelected,
+    super.key,
+  });
+
+  final File imageFile;
+  final ValueChanged<String> onPromptSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassPanel(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const RobotLogo(size: 40),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '我先给你找同款，也顺手挑了几条穿搭灵感。',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.94),
+                    fontSize: 13.5,
+                    height: 1.28,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 102,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemBuilder: (context, index) => StyleRecommendationCard(
+                recommendation: styleRecommendations[index],
+                imageFile: index == 0 ? imageFile : null,
+                onTap: () =>
+                    onPromptSelected(styleRecommendations[index].prompt),
+              ),
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemCount: styleRecommendations.length,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class StyleRecommendationCard extends StatelessWidget {
+  const StyleRecommendationCard({
+    required this.recommendation,
+    required this.onTap,
+    this.imageFile,
+    super.key,
+  });
+
+  final StyleRecommendation recommendation;
+  final File? imageFile;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 232,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(22),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(22),
+          child: Ink(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
+            ),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(17),
+                  child: SizedBox(
+                    width: 74,
+                    height: 80,
+                    child: imageFile == null
+                        ? RecommendationThumbnail(
+                            colors: recommendation.colors,
+                            icon: recommendation.icon,
+                          )
+                        : Image.file(imageFile!, fit: BoxFit.cover),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        recommendation.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        recommendation.copy,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.82),
+                          fontSize: 11.5,
+                          height: 1.25,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 14,
+                            color: recommendation.colors.last,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              recommendation.action,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: recommendation.colors.last,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class RecommendationThumbnail extends StatelessWidget {
+  const RecommendationThumbnail({
+    required this.colors,
+    required this.icon,
+    super.key,
+  });
+
+  final List<Color> colors;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: colors,
+            ),
+          ),
+        ),
+        CustomPaint(painter: ThumbnailGrainPainter(color: colors.last)),
+        Center(
+          child:
+              Icon(icon, color: Colors.white.withValues(alpha: 0.90), size: 30),
+        ),
+      ],
+    );
+  }
+}
+
+class ThumbnailGrainPainter extends CustomPainter {
+  ThumbnailGrainPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = Colors.white.withValues(alpha: 0.18);
+    for (var i = 0; i < 12; i += 1) {
+      final x = size.width * ((i * 37) % 100) / 100;
+      final y = size.height * ((i * 53) % 100) / 100;
+      canvas.drawCircle(Offset(x, y), 1.0 + (i % 3) * 0.7, paint);
+    }
+    final glow = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.62, -0.48),
+        radius: 0.84,
+        colors: [color.withValues(alpha: 0.30), color.withValues(alpha: 0)],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, glow);
+  }
+
+  @override
+  bool shouldRepaint(covariant ThumbnailGrainPainter oldDelegate) {
+    return oldDelegate.color != color;
+  }
+}
+
+class SessionStatusPanel extends StatelessWidget {
+  const SessionStatusPanel({
+    required this.sessionId,
+    required this.turnCount,
+    required this.filterSpec,
+    required this.candidateCount,
+    required this.lastPrompt,
+    super.key,
+  });
+
+  final String sessionId;
+  final int turnCount;
+  final MvpFilterSpec filterSpec;
+  final int candidateCount;
+  final String lastPrompt;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = filterSpec.labels;
+    return GlassPanel(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF8DFFF1), Color(0xFFA8B7FF)],
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF8DFFF1).withValues(alpha: 0.20),
+                      blurRadius: 22,
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  Icons.hub_rounded,
+                  color: Color(0xFF0E2439),
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      turnCount == 0 ? '本地候选池已建立' : '已收敛 $turnCount 轮',
+                      style: const TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$sessionId · $candidateCount 个候选',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFB7D8D2),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const _SoftChip(
+                icon: Icons.offline_bolt_rounded,
+                label: '演示数据',
+                color: Color(0xFFFFD37B),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final label in labels)
+                _MiniTag(icon: Icons.check_circle_rounded, label: label),
+            ],
+          ),
+          if (lastPrompt.isNotEmpty) ...[
+            const SizedBox(height: 10),
             Text(
-              'API: $apiBaseUrl',
-              style: Theme.of(context).textTheme.bodySmall,
+              '最新要求：$lastPrompt',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFE4FFF9),
+                fontSize: 12.5,
+                height: 1.35,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class DemoSuggestion {
+  const DemoSuggestion({
+    required this.title,
+    required this.reason,
+    required this.prompt,
+    required this.icon,
+    required this.color,
+  });
+
+  final String title;
+  final String reason;
+  final String prompt;
+  final IconData icon;
+  final Color color;
+}
+
+class MvpSuggestionStrip extends StatelessWidget {
+  const MvpSuggestionStrip({
+    required this.suggestions,
+    required this.onSelected,
+    super.key,
+  });
+
+  final List<DemoSuggestion> suggestions;
+  final ValueChanged<DemoSuggestion> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '下一步建议',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+        ),
+        const SizedBox(height: 10),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final suggestion in suggestions) ...[
+                MvpSuggestionCard(
+                  suggestion: suggestion,
+                  onPressed: () => onSelected(suggestion),
+                ),
+                const SizedBox(width: 10),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class MvpSuggestionCard extends StatelessWidget {
+  const MvpSuggestionCard({
+    required this.suggestion,
+    required this.onPressed,
+    super.key,
+  });
+
+  final DemoSuggestion suggestion;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 154,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(22),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(22),
+          onTap: onPressed,
+          child: Ink(
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: suggestion.color.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: suggestion.color.withValues(alpha: 0.28),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(suggestion.icon, color: suggestion.color, size: 22),
+                const SizedBox(height: 10),
+                Text(
+                  suggestion.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFF4FFFD),
+                    fontSize: 14,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  suggestion.reason,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFC5E4DF),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AnimatedProductCard extends StatelessWidget {
+  const AnimatedProductCard({
+    required this.candidate,
+    required this.index,
+    required this.shimmer,
+    required this.onTap,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final int index;
+  final double shimmer;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 520 + index * 80),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) {
+        return Opacity(
+          opacity: value,
+          child: Transform.translate(
+            offset: Offset(0, (1 - value) * 24),
+            child: Transform.scale(
+              scale: 0.96 + value * 0.04,
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Stack(
+          children: [
+            CandidateCard(candidate: candidate, onTap: onTap),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: CardSparkPainter(
+                    progress: (shimmer + index * 0.18) % 1,
+                    color: candidate.accentColor,
+                  ),
+                ),
+              ),
             ),
           ],
         ),
@@ -65,3 +2555,917 @@ class CapturePage extends StatelessWidget {
     );
   }
 }
+
+class CardSparkPainter extends CustomPainter {
+  CardSparkPainter({required this.progress, required this.color});
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final start =
+        Offset(size.width * (1.1 - progress * 1.25), size.height * 0.12);
+    final end = start + const Offset(-70, 32);
+    final paint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.white.withValues(alpha: 0),
+          color.withValues(alpha: 0.62),
+          Colors.white.withValues(alpha: 0),
+        ],
+      ).createShader(Rect.fromPoints(start, end))
+      ..strokeWidth = 2
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(start, end, paint);
+
+    final secondStart = Offset(
+      size.width * (0.95 - progress * 1.10),
+      size.height * 0.52,
+    );
+    final secondEnd = secondStart + const Offset(-48, 22);
+    canvas.drawLine(
+      secondStart,
+      secondEnd,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0),
+            Colors.white.withValues(alpha: 0.42),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromPoints(secondStart, secondEnd))
+        ..strokeWidth = 1.1
+        ..strokeCap = StrokeCap.round,
+    );
+
+    _drawSpark(
+      canvas,
+      Offset(size.width * (0.18 + progress * 0.60), size.height * 0.24),
+      3.0,
+      0.72,
+    );
+    _drawSpark(
+      canvas,
+      Offset(size.width * (0.82 - progress * 0.44), size.height * 0.74),
+      2.4,
+      0.48,
+    );
+  }
+
+  void _drawSpark(Canvas canvas, Offset center, double radius, double alpha) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: alpha)
+      ..strokeWidth = 1
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(
+      Offset(center.dx - radius, center.dy),
+      Offset(center.dx + radius, center.dy),
+      paint,
+    );
+    canvas.drawLine(
+      Offset(center.dx, center.dy - radius),
+      Offset(center.dx, center.dy + radius),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CardSparkPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.color != color;
+  }
+}
+
+class CandidateCard extends StatelessWidget {
+  const CandidateCard(
+      {required this.candidate, required this.onTap, super.key});
+
+  final DemoCandidate candidate;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: GlassPanel(
+        padding: const EdgeInsets.fromLTRB(11, 10, 10, 10),
+        child: Row(
+          children: [
+            Container(
+              width: 64,
+              height: 74,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(17),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    candidate.accentColor.withValues(alpha: 0.36),
+                    Colors.white.withValues(alpha: 0.06),
+                  ],
+                ),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+              ),
+              child: Icon(
+                Icons.directions_run_rounded,
+                color: candidate.accentColor,
+                size: 32,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    candidate.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      height: 1.25,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      RatingStars(rating: candidate.rating),
+                      const SizedBox(width: 5),
+                      Text(
+                        candidate.rating.toStringAsFixed(1),
+                        style: const TextStyle(
+                          color: Color(0xFFFFD77A),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          candidate.reason,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.68),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      Text(
+                        '¥${candidate.amount.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          color: Color(0xFF95FFE0),
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _StockChip(status: candidate.stockStatus),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 7,
+                    runSpacing: 7,
+                    children: [
+                      _MiniTag(
+                          icon: Icons.storefront_rounded,
+                          label: candidate.platform),
+                      _MiniTag(
+                          icon: Icons.verified_rounded,
+                          label: '匹配 ${(candidate.matchScore * 100).round()}%'),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: Colors.white.withValues(alpha: 0.58),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class RatingStars extends StatelessWidget {
+  const RatingStars({required this.rating, super.key});
+
+  final double rating;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var index = 0; index < 5; index += 1)
+          Icon(
+            rating >= index + 0.75
+                ? Icons.star_rounded
+                : rating >= index + 0.25
+                    ? Icons.star_half_rounded
+                    : Icons.star_border_rounded,
+            color: const Color(0xFFFFD77A),
+            size: 13,
+          ),
+      ],
+    );
+  }
+}
+
+class EmptyResultsCard extends StatelessWidget {
+  const EmptyResultsCard({this.onLoosen, super.key});
+
+  final VoidCallback? onLoosen;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassPanel(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '当前条件下没有候选，可以放宽价格或先保留未知货源。',
+            style: TextStyle(color: Color(0xFFD9F4EF), height: 1.45),
+          ),
+          if (onLoosen != null) ...[
+            const SizedBox(height: 12),
+            TextButton.icon(
+              onPressed: onLoosen,
+              icon: const Icon(Icons.tune_rounded),
+              label: const Text('放宽条件'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class CandidateDetailSheet extends StatelessWidget {
+  const CandidateDetailSheet({
+    required this.candidate,
+    required this.sessionId,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final String sessionId;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(18, 12, 18, 18 + bottomPadding),
+          decoration: BoxDecoration(
+            color: const Color(0xFF081A2D).withValues(alpha: 0.94),
+            border: Border(
+              top: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.32),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 86,
+                        height: 106,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(22),
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              candidate.accentColor.withValues(alpha: 0.42),
+                              Colors.white.withValues(alpha: 0.07),
+                            ],
+                          ),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.directions_run_rounded,
+                          color: candidate.accentColor,
+                          size: 42,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              candidate.title,
+                              style: const TextStyle(
+                                fontSize: 19,
+                                height: 1.22,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                _StockChip(status: candidate.stockStatus),
+                                _SoftChip(
+                                  icon: Icons.storefront_rounded,
+                                  label: candidate.platform,
+                                  color: const Color(0xFF93B8FF),
+                                ),
+                                _SoftChip(
+                                  icon: Icons.verified_rounded,
+                                  label:
+                                      '匹配 ${(candidate.matchScore * 100).round()}%',
+                                  color: const Color(0xFF8BFFD9),
+                                ),
+                                _SoftChip(
+                                  icon: Icons.star_rounded,
+                                  label: candidate.rating.toStringAsFixed(1),
+                                  color: const Color(0xFFFFD77A),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        '¥${candidate.amount.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          color: Color(0xFF95FFE0),
+                          fontSize: 34,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${candidate.reason} · ${candidate.candidateItemId} · $sessionId',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFB9D9D3),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final tag in candidate.decisionTags)
+                        _MiniTag(icon: Icons.auto_awesome_rounded, label: tag),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    '匹配依据',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900),
+                  ),
+                  const SizedBox(height: 10),
+                  for (final bullet in candidate.detailBullets)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.check_circle_rounded,
+                            color: candidate.accentColor,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              bullet,
+                              style: const TextStyle(
+                                color: Color(0xFFE3F9F4),
+                                height: 1.38,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                const SnackBar(
+                                  content: Text('已加入本轮对比。'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                          },
+                          icon: const Icon(Icons.compare_arrows_rounded),
+                          label: const Text('加入对比'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                const SnackBar(
+                                  content: Text('后端接入后打开商品来源页。'),
+                                  behavior: SnackBarBehavior.floating,
+                                ),
+                              );
+                          },
+                          icon: const Icon(Icons.open_in_new_rounded),
+                          label: const Text('查看来源'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AssistantBubble extends StatelessWidget {
+  const AssistantBubble({required this.message, super.key});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 252),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 320),
+            child: GlassPanel(
+              key: ValueKey(message),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+              child: Text(
+                message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFFE7FFF9),
+                  fontSize: 12.5,
+                  height: 1.18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        const RobotLogo(size: 50),
+      ],
+    );
+  }
+}
+
+class GlassPanel extends StatelessWidget {
+  const GlassPanel({
+    required this.child,
+    this.padding = EdgeInsets.zero,
+    super.key,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: const Color(0xFF0D1F36).withValues(alpha: 0.44),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF050711).withValues(alpha: 0.28),
+                blurRadius: 30,
+                offset: const Offset(0, 18),
+              ),
+            ],
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class GlassIconButton extends StatelessWidget {
+  const GlassIconButton({
+    required this.icon,
+    required this.onPressed,
+    this.strong = false,
+    super.key,
+  });
+
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool strong;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: strong
+          ? const Color(0xFF89FFE3)
+          : Colors.white.withValues(alpha: 0.10),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Icon(
+            icon,
+            color: strong ? const Color(0xFF031614) : const Color(0xFFE9FFF9),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SoftChip extends StatelessWidget {
+  const _SoftChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 15),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniTag extends StatelessWidget {
+  const _MiniTag({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: const Color(0xFFC7ECE5)),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Color(0xFFC7ECE5),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StockChip extends StatelessWidget {
+  const _StockChip({required this.status});
+
+  final StockStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (status) {
+      StockStatus.inStock => const Color(0xFF8BFFD9),
+      StockStatus.unknown => const Color(0xFFFFE2A6),
+      StockStatus.outOfStock => const Color(0xFFFFA9B5),
+    };
+    final text = switch (status) {
+      StockStatus.inStock => '有货',
+      StockStatus.unknown => '未知',
+      StockStatus.outOfStock => '无货',
+    };
+    return _SoftChip(icon: Icons.inventory_rounded, label: text, color: color);
+  }
+}
+
+enum StockStatus { inStock, unknown, outOfStock }
+
+class StyleRecommendation {
+  const StyleRecommendation({
+    required this.title,
+    required this.copy,
+    required this.action,
+    required this.prompt,
+    required this.icon,
+    required this.colors,
+  });
+
+  final String title;
+  final String copy;
+  final String action;
+  final String prompt;
+  final IconData icon;
+  final List<Color> colors;
+}
+
+const styleRecommendations = [
+  StyleRecommendation(
+    title: '赛木里湖打卡感',
+    copy: '当前鞋款偏轻运动风，和湖边蓝白外套、浅色长裤的旅行穿搭很契合。',
+    action: '筛出轻便有货款',
+    prompt: '只看有货，轻便一点',
+    icon: Icons.landscape_rounded,
+    colors: [Color(0xFF6D7FB6), Color(0xFFE8C08A), Color(0xFFFFD77A)],
+  ),
+  StyleRecommendation(
+    title: '周末城市通勤',
+    copy: '黑白鞋更适合灰色卫衣、直筒裤和托特包，低调但不沉闷。',
+    action: '500以内优先',
+    prompt: '500以内，先看最低价',
+    icon: Icons.location_city_rounded,
+    colors: [Color(0xFF463046), Color(0xFFB47561), Color(0xFFFFB84A)],
+  ),
+  StyleRecommendation(
+    title: '爆款同色系',
+    copy: '这类黑白跑鞋近期更容易搭户外机能外套，可以保留同系列替代款。',
+    action: '加入替代款',
+    prompt: '可以看同系列替代款',
+    icon: Icons.local_fire_department_rounded,
+    colors: [Color(0xFF3F2B50), Color(0xFFE68458), Color(0xFFFFD36C)],
+  ),
+];
+
+class MvpFilterSpec {
+  const MvpFilterSpec({
+    this.priceMax,
+    this.stockOnly = false,
+    this.platform,
+    this.cheapestFirst = false,
+  });
+
+  final double? priceMax;
+  final bool stockOnly;
+  final String? platform;
+  final bool cheapestFirst;
+
+  MvpFilterSpec mergePrompt(String prompt) {
+    final normalized = prompt.trim();
+    final nextPrice = _extractPriceMax(normalized);
+    final nextPlatform = _extractPlatform(normalized);
+    final clearsStock = normalized.contains('保留未知') ||
+        normalized.contains('不限货源') ||
+        normalized.contains('不限库存');
+    final wantsStock = normalized.contains('有货') || normalized.contains('现货');
+    final wantsCheapest = normalized.contains('最低') ||
+        normalized.contains('低价') ||
+        normalized.contains('便宜') ||
+        normalized.contains('价格优先');
+
+    return MvpFilterSpec(
+      priceMax: nextPrice ?? priceMax,
+      stockOnly: clearsStock ? false : (wantsStock || stockOnly),
+      platform: nextPlatform ?? platform,
+      cheapestFirst: wantsCheapest || cheapestFirst,
+    );
+  }
+
+  bool matches(DemoCandidate candidate) {
+    if (priceMax != null && candidate.amount > priceMax!) return false;
+    if (stockOnly && candidate.stockStatus != StockStatus.inStock) return false;
+    if (platform != null && candidate.platform != platform) return false;
+    return true;
+  }
+
+  List<String> get labels {
+    final chips = <String>[];
+    chips.add('鞋类同款');
+    if (priceMax != null) chips.add('¥${priceMax!.round()}以内');
+    if (stockOnly) chips.add('只看有货');
+    if (platform != null) chips.add(platform!);
+    if (cheapestFirst) chips.add('低价优先');
+    return chips;
+  }
+
+  static double? _extractPriceMax(String prompt) {
+    final match = RegExp(r'(\d{2,5})\s*(?:元|块|以内|以下|内)?').firstMatch(prompt);
+    if (match == null) return null;
+    return double.tryParse(match.group(1)!);
+  }
+
+  static String? _extractPlatform(String prompt) {
+    final platformMatch = RegExp(r'平台\s*([A-Ca-c])').firstMatch(prompt);
+    if (platformMatch == null) return null;
+    return '平台 ${platformMatch.group(1)!.toUpperCase()}';
+  }
+}
+
+class DemoCandidate {
+  const DemoCandidate({
+    required this.candidateItemId,
+    required this.title,
+    required this.platform,
+    required this.amount,
+    required this.stockStatus,
+    required this.reason,
+    required this.matchScore,
+    required this.rating,
+    required this.decisionTags,
+    required this.detailBullets,
+    required this.accentColor,
+  });
+
+  final String candidateItemId;
+  final String title;
+  final String platform;
+  final double amount;
+  final StockStatus stockStatus;
+  final String reason;
+  final double matchScore;
+  final double rating;
+  final List<String> decisionTags;
+  final List<String> detailBullets;
+  final Color accentColor;
+}
+
+const demoCandidates = [
+  DemoCandidate(
+    candidateItemId: 'cand-local-001',
+    title: 'Nike Air Zoom Pegasus 40 Black White',
+    platform: '平台 A',
+    amount: 469,
+    stockStatus: StockStatus.inStock,
+    reason: '当前低价',
+    matchScore: 0.96,
+    rating: 4.8,
+    decisionTags: ['价格最低', '有货', '颜色接近'],
+    detailBullets: [
+      '识别为黑白配色跑鞋，鞋身结构与候选图高度接近。',
+      '当前候选价格低于同池均值，适合优先查看。',
+      '库存状态为有货，可作为首轮推荐项。',
+    ],
+    accentColor: Color(0xFF8BFFD9),
+  ),
+  DemoCandidate(
+    candidateItemId: 'cand-local-002',
+    title: 'Nike Air Zoom Pegasus 40 Black',
+    platform: '平台 B',
+    amount: 499,
+    stockStatus: StockStatus.unknown,
+    reason: '价格接近',
+    matchScore: 0.91,
+    rating: 4.5,
+    decisionTags: ['预算内', '货源待确认', '同款相似'],
+    detailBullets: [
+      '鞋型轮廓和黑色鞋面匹配，白色细节相对较少。',
+      '价格仍在 500 元附近，适合在预算内保留。',
+      '货源状态暂未确认，后端接入后需要二次校验。',
+    ],
+    accentColor: Color(0xFF9DBBFF),
+  ),
+  DemoCandidate(
+    candidateItemId: 'cand-local-003',
+    title: 'Nike Air Zoom Pegasus 40 Black White',
+    platform: '平台 C',
+    amount: 529,
+    stockStatus: StockStatus.outOfStock,
+    reason: '同款匹配',
+    matchScore: 0.94,
+    rating: 4.2,
+    decisionTags: ['同款高匹配', '超出预算', '暂时无货'],
+    detailBullets: [
+      '标题、配色和鞋型信息都较完整，匹配可信度较高。',
+      '价格高于 500 元预算，适合放宽预算后再比较。',
+      '当前为无货状态，不作为优先购买候选。',
+    ],
+    accentColor: Color(0xFFFFC2CA),
+  ),
+  DemoCandidate(
+    candidateItemId: 'cand-local-004',
+    title: 'Nike Pegasus 40 Shield Dark Navy',
+    platform: '平台 A',
+    amount: 589,
+    stockStatus: StockStatus.inStock,
+    reason: '可替代款',
+    matchScore: 0.84,
+    rating: 4.1,
+    decisionTags: ['同系列', '有货', '价格偏高'],
+    detailBullets: [
+      '同系列鞋款，深色外观接近，但细节和版本不完全一致。',
+      '适合用户接受替代款时保留，不进入严格同款第一梯队。',
+      '价格高于首轮预算，低价优先时会排在后面。',
+    ],
+    accentColor: Color(0xFFFFD37B),
+  ),
+  DemoCandidate(
+    candidateItemId: 'cand-local-005',
+    title: 'Nike Air Zoom Pegasus 40 Women Black White',
+    platform: '平台 B',
+    amount: 459,
+    stockStatus: StockStatus.inStock,
+    reason: '尺码需确认',
+    matchScore: 0.88,
+    rating: 4.6,
+    decisionTags: ['低价', '有货', '尺码风险'],
+    detailBullets: [
+      '同款关键词和配色一致，但版本可能偏女款。',
+      '价格在候选池中有优势，适合保留进行尺码确认。',
+      '后续商品详情页需要展示尺码、店铺和跳转来源。',
+    ],
+    accentColor: Color(0xFFFFA4D3),
+  ),
+];
