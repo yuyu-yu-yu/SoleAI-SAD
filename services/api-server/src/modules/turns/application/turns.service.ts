@@ -1,10 +1,19 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
 import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
 import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
+import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
+import { FallbackService } from '../../fallback/application/fallback.service';
+import { CandidatesService } from '../../candidates/application/candidates.service';
+import { SuggestionsService } from '../../suggestions/application/suggestions.service';
 import { CreateTurnDto } from '../dto/create-turn.dto';
+
+interface SearchResult {
+  candidates: CandidateSeed[];
+  fallback: ReturnType<FallbackService['buildFallbackReason']> | null;
+}
 
 @Injectable()
 export class TurnsService {
@@ -12,9 +21,14 @@ export class TurnsService {
     private readonly prisma: PrismaService,
     private readonly model: MockModelAdapterService,
     private readonly searchProvider: MockSearchProviderService,
+    private readonly fallbackService: FallbackService,
+    private readonly candidatesService: CandidatesService,
+    private readonly suggestionsService: SuggestionsService,
   ) {}
 
   async createTurn(sessionId: string, dto: CreateTurnDto) {
+    this.validateCreateTurnDto(dto);
+
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
       include: { profileSnapshot: true },
@@ -23,18 +37,20 @@ export class TurnsService {
 
     const parsedFilter = await this.model.parseRefineMessage({ message: dto.message });
     const nextTurnIndex = session.currentTurnIndex + 1;
+    const turnId = createId('turn');
     const keywords = session.profileSnapshot
       ? fromJson<string[]>(session.profileSnapshot.keywordsJson, [])
       : ['shoe'];
-    const candidates = await this.searchProvider.searchShoes({
+    const searchResult = await this.searchShoesWithFallback({
       keywords,
       filters: parsedFilter,
     });
+    const { candidates, fallback } = searchResult;
 
     await this.prisma.$transaction(async (tx) => {
       await tx.sessionTurn.create({
         data: {
-          id: createId('turn'),
+          id: turnId,
           sessionId,
           turnIndex: nextTurnIndex,
           message: dto.message,
@@ -52,6 +68,9 @@ export class TurnsService {
             typeof parsedFilter.timeConstraintDays === 'number' ? parsedFilter.timeConstraintDays : null,
           urgentDeliveryPreferred: parsedFilter.urgentDeliveryPreferred === true,
           stockOnly: parsedFilter.stockOnly === true,
+          color: typeof parsedFilter.color === 'string' ? parsedFilter.color : null,
+          brand: typeof parsedFilter.brand === 'string' ? parsedFilter.brand : null,
+          platform: typeof parsedFilter.platform === 'string' ? parsedFilter.platform : null,
           sortRule: typeof parsedFilter.sortRule === 'string' ? parsedFilter.sortRule : 'price_asc',
           rawJson: toJsonString(parsedFilter),
         },
@@ -62,8 +81,11 @@ export class TurnsService {
           id: createId('cand_snap'),
           sessionId,
           turnIndex: nextTurnIndex,
-          degraded: candidates.length === 0,
-          appliedFilterJson: toJsonString(parsedFilter),
+          degraded: fallback !== null,
+          appliedFilterJson: toJsonString({
+            ...parsedFilter,
+            fallbackReason: fallback?.reason ?? null,
+          }),
           items: {
             create: candidates.map((item) => ({
               id: createId('item'),
@@ -89,25 +111,77 @@ export class TurnsService {
         where: { id: sessionId },
         data: {
           currentTurnIndex: nextTurnIndex,
-          status: candidates.length > 0 ? 'ready' : 'degraded_ready',
+          status: fallback ? 'degraded_ready' : 'ready',
           stage: 'candidate_ready',
-          degraded: candidates.length === 0,
+          degraded: fallback !== null,
         },
       });
+
+      if (fallback) {
+        await tx.fallbackSnapshot.create({
+          data: {
+            id: createId('fallback_snap'),
+            sessionId,
+            reason: fallback.reason,
+            payloadJson: toJsonString(fallback),
+          },
+        });
+      }
     });
+
+    const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
+    const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
 
     return {
       turn: {
-        turnId: createId('turn_ack'),
+        turnId,
         turnIndex: nextTurnIndex,
         message: dto.message,
         parsedFilter,
       },
       session: {
         sessionId,
-        status: candidates.length > 0 ? 'ready' : 'degraded_ready',
+        status: fallback ? 'degraded_ready' : 'ready',
         stage: 'candidate_ready',
+        degraded: fallback !== null,
       },
+      candidates: updatedCandidates,
+      suggestions: updatedSuggestions,
+      fallback,
     };
+  }
+
+  private validateCreateTurnDto(dto: CreateTurnDto) {
+    if (!dto || typeof dto !== 'object') {
+      throw new BadRequestException('TURN_BODY_REQUIRED');
+    }
+
+    if (!dto.message || typeof dto.message !== 'string' || dto.message.trim().length === 0) {
+      throw new BadRequestException('TURN_MESSAGE_REQUIRED');
+    }
+  }
+
+  private async searchShoesWithFallback(input: {
+    keywords: string[];
+    filters?: Record<string, unknown>;
+  }): Promise<SearchResult> {
+    try {
+      const candidates = await this.searchProvider.searchShoes(input);
+      if (candidates.length > 0) {
+        return { candidates, fallback: null };
+      }
+
+      const fallback = this.fallbackService.buildFallbackReason('NO_CANDIDATES_AFTER_FILTER');
+      return {
+        candidates: this.fallbackService.getStableCandidateSeeds(fallback.reason),
+        fallback,
+      };
+    } catch {
+      const fallback = this.fallbackService.buildFallbackReason('SEARCH_PROVIDER_UNAVAILABLE');
+      return {
+        candidates: this.fallbackService.getStableCandidateSeeds(fallback.reason),
+        fallback,
+      };
+    }
   }
 }

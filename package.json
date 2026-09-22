@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Intelligent shopping assistant MVP workspace.",
+  "packageManager": "npm@11.12.0",
   "engines": {
     "node": ">=22"
   },
