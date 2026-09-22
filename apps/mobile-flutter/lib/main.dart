@@ -14,6 +14,38 @@ const apiBaseUrl = String.fromEnvironment(
 
 const voiceChannel = MethodChannel('shopping_assistant/voice');
 
+const requirementSubmitter = RequirementSubmitter(apiBaseUrl: apiBaseUrl);
+
+class RequirementSubmitter {
+  const RequirementSubmitter({required this.apiBaseUrl});
+
+  final String apiBaseUrl;
+
+  Future<void> submitInitialRequirement(String text) async {
+    // TODO: Connect this to the backend LLM entry after the API is ready.
+    debugPrint('submit initial requirement to $apiBaseUrl: $text');
+  }
+
+  Future<void> submitSessionTurn({
+    required String sessionId,
+    required String text,
+  }) async {
+    // TODO: Replace with POST /api/v1/sessions/{sessionId}/turns.
+    debugPrint('submit session turn $sessionId to $apiBaseUrl: $text');
+  }
+
+  Future<void> submitVoiceSearch(String text) async {
+    // TODO: Route to the backend LLM search planner when ready.
+    debugPrint('submit voice search to $apiBaseUrl: $text');
+  }
+
+  Future<String> submitAssistantQuestion(String question) async {
+    // TODO: Replace with an app-help LLM endpoint.
+    debugPrint('submit assistant question to $apiBaseUrl: $question');
+    return '我先按本地说明回答：你可以拍照检索，也可以直接说出商品样貌、型号和预算来搜索。';
+  }
+}
+
 void main() {
   runApp(const ShoppingAssistantApp());
 }
@@ -80,35 +112,74 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
     super.dispose();
   }
 
-  Future<void> _startVoiceInput() async {
-    _promptFocusNode.requestFocus();
-    if (_isListening) return;
+  Future<String?> _listenForVoiceText() async {
+    if (_isListening) return null;
 
     setState(() => _isListening = true);
     try {
+      await voiceChannel.invokeMethod<bool>('ensurePermission');
       final spokenText = await voiceChannel.invokeMethod<String>('listen');
-      if (!mounted) return;
+      if (!mounted) return null;
       final text = spokenText?.trim();
       if (text == null || text.isEmpty) {
         _showVoiceMessage('没有听到内容，可以直接输入。');
-        return;
+        return null;
       }
-
-      final current = _promptController.text.trim();
-      _promptController.text = current.isEmpty ? text : '$current，$text';
-      _promptController.selection = TextSelection.collapsed(
-        offset: _promptController.text.length,
-      );
-      _showVoiceMessage('已填入语音内容。');
+      return text;
     } on PlatformException catch (error) {
-      if (!mounted) return;
+      if (!mounted) return null;
       _showVoiceMessage(error.message ?? '暂时无法使用语音输入。');
+      return null;
     } on MissingPluginException {
-      if (!mounted) return;
+      if (!mounted) return null;
       _showVoiceMessage('当前平台暂不支持语音输入，可以先手动输入。');
+      return null;
     } finally {
       if (mounted) setState(() => _isListening = false);
     }
+  }
+
+  Future<void> _startVoiceSearch() async {
+    final text = await _listenForVoiceText();
+    if (!mounted || text == null) return;
+    _promptController.text = text;
+    _promptController.selection = TextSelection.collapsed(offset: text.length);
+    await requirementSubmitter.submitVoiceSearch(text);
+    if (!mounted) return;
+    _showVoiceMessage('正在按语音描述搜索。');
+    await Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 620),
+        pageBuilder: (_, animation, __) => FadeTransition(
+          opacity: animation,
+          child: ResultsPage(
+            imageFile: null,
+            initialPrompt: text,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _submitInitialRequirement() async {
+    final prompt = _promptController.text.trim();
+    if (prompt.isEmpty) {
+      _showVoiceMessage('先写一句要求，拍照时会一起带过去。');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    await requirementSubmitter.submitInitialRequirement(prompt);
+    if (!mounted) return;
+    _showVoiceMessage('已记录要求，拍照后会一起提交。');
+  }
+
+  void _openAssistantHelp() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => const AssistantHelpSheet(),
+    );
   }
 
   void _showVoiceMessage(String message) {
@@ -170,12 +241,18 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
                   onGalleryPressed: () => _pickImage(ImageSource.gallery),
                 ),
                 const SizedBox(height: 14),
+                VoiceCommandPanel(
+                  isListening: _isListening,
+                  title: '语音助手搜索',
+                  subtitle: '直接说型号、颜色、预算或场景，我来开始搜索',
+                  onPressed: _startVoiceSearch,
+                ),
+                const SizedBox(height: 14),
                 PromptDock(
                   controller: _promptController,
                   hintText: '先写要求：500以内，只看有货',
                   focusNode: _promptFocusNode,
-                  isListening: _isListening,
-                  onVoicePressed: _startVoiceInput,
+                  onSubmit: _submitInitialRequirement,
                   prominent: true,
                 ),
                 const SizedBox(height: 12),
@@ -190,7 +267,10 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
             bottom: 18,
             child: SafeArea(
               top: false,
-              child: AssistantBubble(message: _tips[_tipIndex]),
+              child: AssistantBubble(
+                message: _tips[_tipIndex],
+                onAssistantTap: _openAssistantHelp,
+              ),
             ),
           ),
         ],
@@ -206,7 +286,7 @@ class ResultsPage extends StatefulWidget {
     super.key,
   });
 
-  final File imageFile;
+  final File? imageFile;
   final String initialPrompt;
 
   @override
@@ -224,6 +304,7 @@ class _ResultsPageState extends State<ResultsPage>
   bool _isStreaming = true;
   bool _isListening = false;
   MvpFilterSpec _filterSpec = const MvpFilterSpec();
+  final List<DemoCandidate> _comparePool = [];
 
   List<DemoCandidate> get _filteredCandidates {
     final candidates =
@@ -348,6 +429,10 @@ class _ResultsPageState extends State<ResultsPage>
     final prompt = quickPrompt ?? _promptController.text.trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
+    unawaited(
+      requirementSubmitter.submitSessionTurn(
+          sessionId: _sessionId, text: prompt),
+    );
     setState(() {
       _filterSpec = _filterSpec.mergePrompt(prompt);
       _promptController.clear();
@@ -360,6 +445,7 @@ class _ResultsPageState extends State<ResultsPage>
 
     setState(() => _isListening = true);
     try {
+      await voiceChannel.invokeMethod<bool>('ensurePermission');
       final spokenText = await voiceChannel.invokeMethod<String>('listen');
       if (!mounted) return;
       final text = spokenText?.trim();
@@ -367,12 +453,8 @@ class _ResultsPageState extends State<ResultsPage>
         _showResultMessage('没有听到内容，可以直接输入。');
         return;
       }
-      final current = _promptController.text.trim();
-      _promptController.text = current.isEmpty ? text : '$current，$text';
-      _promptController.selection = TextSelection.collapsed(
-        offset: _promptController.text.length,
-      );
-      _showResultMessage('已填入语音内容。');
+      _submitPrompt(text);
+      _showResultMessage('已按语音要求继续收敛。');
     } on PlatformException catch (error) {
       if (!mounted) return;
       _showResultMessage(error.message ?? '暂时无法使用语音输入。');
@@ -404,8 +486,32 @@ class _ResultsPageState extends State<ResultsPage>
       builder: (context) => CandidateDetailSheet(
         candidate: candidate,
         sessionId: _sessionId,
+        isCompared: _isCompared(candidate),
+        onCompareToggle: () => _toggleCompare(candidate),
       ),
     );
+  }
+
+  bool _isCompared(DemoCandidate candidate) {
+    return _comparePool.any(
+      (item) => item.candidateItemId == candidate.candidateItemId,
+    );
+  }
+
+  void _toggleCompare(DemoCandidate candidate) {
+    setState(() {
+      final existingIndex = _comparePool.indexWhere(
+        (item) => item.candidateItemId == candidate.candidateItemId,
+      );
+      if (existingIndex >= 0) {
+        _comparePool.removeAt(existingIndex);
+        return;
+      }
+      if (_comparePool.length >= 2) {
+        _comparePool.removeAt(0);
+      }
+      _comparePool.add(candidate);
+    });
   }
 
   @override
@@ -421,22 +527,38 @@ class _ResultsPageState extends State<ResultsPage>
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
               children: [
-                _ResultTopBar(onBack: () => Navigator.of(context).pop()),
+                _ResultTopBar(
+                  title: widget.imageFile == null ? '语音搜索结果' : '搜索结果',
+                  onBack: () => Navigator.of(context).pop(),
+                ),
                 const SizedBox(height: 10),
                 PromptDock(
                   controller: _promptController,
                   hintText: '继续收敛：500以内，只看有货',
                   onSubmit: () => _submitPrompt(),
-                  onVoicePressed: _startVoiceInput,
-                  isListening: _isListening,
                 ),
                 const SizedBox(height: 8),
                 QuickPromptRow(onSelected: _submitPrompt),
+                const SizedBox(height: 10),
+                VoiceCommandPanel(
+                  isListening: _isListening,
+                  title: '语音继续查找',
+                  subtitle: '说“只看有货”“黑白配色”“500以内”等要求',
+                  onPressed: _startVoiceInput,
+                  compact: true,
+                ),
                 const SizedBox(height: 10),
                 ResultAssistantRecommendations(
                   imageFile: widget.imageFile,
                   onPromptSelected: _submitPrompt,
                 ),
+                if (_comparePool.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  ComparisonPoolPanel(
+                    candidates: _comparePool,
+                    onRemove: _toggleCompare,
+                  ),
+                ],
                 const SizedBox(height: 12),
                 AnimatedBuilder(
                   animation: _streamController,
@@ -904,30 +1026,33 @@ class AuroraPainter extends CustomPainter {
       Color(0xFFFFD789),
     ];
 
-    for (var i = 0; i < 4; i += 1) {
-      final local = (progress * 0.86 + i * 0.27) % 1;
+    for (var i = 0; i < 11; i += 1) {
+      final local = (progress * (0.78 + (i % 3) * 0.07) + i * 0.103) % 1;
       final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
       final color = colors[i % colors.length];
       final start = Offset(
-        size.width * (1.12 - local * 1.42),
-        size.height * (0.06 + i * 0.16 + local * 0.12),
+        size.width * (1.16 - local * 1.50),
+        size.height * (0.03 + (i % 7) * 0.115 + local * 0.10),
       );
-      final end = start + Offset(-96 - i * 13, 38 + i * 7);
+      final end = start + Offset(-108 - (i % 5) * 16, 40 + (i % 4) * 7);
       final paint = Paint()
         ..shader = LinearGradient(
           colors: [
             Colors.white.withValues(alpha: 0),
-            color.withValues(alpha: 0.62 * fade),
+            color.withValues(alpha: 0.86 * fade),
+            Colors.white.withValues(alpha: 0.52 * fade),
             Colors.white.withValues(alpha: 0),
           ],
         ).createShader(Rect.fromPoints(start, end))
-        ..strokeWidth = 1.1 + i * 0.16
+        ..strokeWidth = 1.15 + (i % 4) * 0.26
         ..strokeCap = StrokeCap.round;
       canvas.drawLine(start, end, paint);
       canvas.drawCircle(
         start,
-        1.4 + i * 0.18,
-        Paint()..color = color.withValues(alpha: 0.60 * fade),
+        1.3 + (i % 4) * 0.32,
+        Paint()
+          ..color = color.withValues(alpha: 0.86 * fade)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
       );
     }
   }
@@ -1746,8 +1871,9 @@ class ButtonLightPainter extends CustomPainter {
 }
 
 class _ResultTopBar extends StatelessWidget {
-  const _ResultTopBar({required this.onBack});
+  const _ResultTopBar({required this.title, required this.onBack});
 
+  final String title;
   final VoidCallback onBack;
 
   @override
@@ -1756,14 +1882,86 @@ class _ResultTopBar extends StatelessWidget {
       children: [
         GlassIconButton(icon: Icons.arrow_back_rounded, onPressed: onBack),
         const SizedBox(width: 10),
-        const Expanded(
+        Expanded(
           child: Text(
-            '搜索结果',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+            title,
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
           ),
         ),
         const RobotLogo(size: 42),
       ],
+    );
+  }
+}
+
+class VoiceCommandPanel extends StatelessWidget {
+  const VoiceCommandPanel({
+    required this.isListening,
+    required this.title,
+    required this.subtitle,
+    required this.onPressed,
+    this.compact = false,
+    super.key,
+  });
+
+  final bool isListening;
+  final String title;
+  final String subtitle;
+  final VoidCallback onPressed;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassPanel(
+      padding:
+          EdgeInsets.fromLTRB(14, compact ? 10 : 12, 14, compact ? 10 : 12),
+      child: Row(
+        children: [
+          VoiceInputButton(
+            isListening: isListening,
+            onPressed: onPressed,
+            size: compact ? 50 : 62,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isListening ? '正在听你描述...' : title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: compact
+                        ? const Color(0xFFFDF7EC)
+                        : const Color(0xFFEFFFFB),
+                    fontSize: compact ? 14.5 : 16,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  maxLines: compact ? 1 : 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.72),
+                    fontSize: compact ? 11.5 : 12.5,
+                    height: 1.24,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(
+            Icons.arrow_forward_rounded,
+            color: Colors.white.withValues(alpha: 0.70),
+            size: 20,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1860,10 +2058,9 @@ class PromptDock extends StatelessWidget {
               ),
             if (onSubmit != null) ...[
               const SizedBox(width: 8),
-              GlassIconButton(
-                icon: Icons.arrow_upward_rounded,
+              SubmitPromptButton(
                 onPressed: onSubmit!,
-                strong: true,
+                compact: false,
               ),
             ],
           ],
@@ -1885,12 +2082,57 @@ class PromptDock extends StatelessWidget {
               onPressed: onVoicePressed!,
             ),
           if (onSubmit != null)
-            GlassIconButton(
-              icon: Icons.arrow_upward_rounded,
+            SubmitPromptButton(
               onPressed: onSubmit!,
-              strong: true,
+              compact: true,
             ),
         ],
+      ),
+    );
+  }
+}
+
+class SubmitPromptButton extends StatelessWidget {
+  const SubmitPromptButton({
+    required this.onPressed,
+    required this.compact,
+    super.key,
+  });
+
+  final VoidCallback onPressed;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFF89FFE3),
+      borderRadius: BorderRadius.circular(compact ? 18 : 22),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(compact ? 18 : 22),
+        onTap: onPressed,
+        child: SizedBox(
+          height: compact ? 44 : 54,
+          width: compact ? 72 : 78,
+          child: const Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.send_rounded,
+                color: Color(0xFF031614),
+                size: 17,
+              ),
+              SizedBox(width: 4),
+              Text(
+                '提交',
+                style: TextStyle(
+                  color: Color(0xFF031614),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1900,11 +2142,13 @@ class VoiceInputButton extends StatefulWidget {
   const VoiceInputButton({
     required this.onPressed,
     this.isListening = false,
+    this.size = 60,
     super.key,
   });
 
   final VoidCallback onPressed;
   final bool isListening;
+  final double size;
 
   @override
   State<VoiceInputButton> createState() => _VoiceInputButtonState();
@@ -1932,8 +2176,8 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 60,
-      height: 60,
+      width: widget.size,
+      height: widget.size,
       child: AnimatedBuilder(
         animation: _pulse,
         builder: (context, child) {
@@ -2027,22 +2271,33 @@ class QuickPromptRow extends StatelessWidget {
   Widget build(BuildContext context) {
     const prompts = ['500以内', '只看有货', '先看最低价'];
     return Wrap(
-      spacing: 9,
-      runSpacing: 9,
+      spacing: 7,
+      runSpacing: 7,
       children: [
         for (final prompt in prompts)
           ActionChip(
-            avatar: const Icon(Icons.auto_awesome_rounded, size: 16),
+            avatar: const Icon(
+              Icons.auto_awesome_rounded,
+              size: 13,
+              color: Color(0xFFE6B95D),
+            ),
             label: Text(prompt),
             onPressed: () => onSelected(prompt),
-            backgroundColor: Colors.white.withValues(alpha: 0.10),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.13)),
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            labelPadding: const EdgeInsets.only(right: 4),
+            backgroundColor: const Color(0xFFFFE7A8).withValues(alpha: 0.16),
+            side: BorderSide(
+              color: const Color(0xFFFFE7A8).withValues(alpha: 0.32),
+            ),
             labelStyle: const TextStyle(
-              color: Color(0xFFE9FFF9),
-              fontWeight: FontWeight.w700,
+              color: Color(0xFFFFE7A8),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w800,
             ),
             shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           ),
       ],
     );
@@ -2056,7 +2311,7 @@ class ResultAssistantRecommendations extends StatelessWidget {
     super.key,
   });
 
-  final File imageFile;
+  final File? imageFile;
   final ValueChanged<String> onPromptSelected;
 
   @override
@@ -2073,7 +2328,9 @@ class ResultAssistantRecommendations extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '我先给你找同款，也顺手挑了几条穿搭灵感。',
+                  imageFile == null
+                      ? '我会按你的语音描述先找候选，也顺手给出搭配建议。'
+                      : '我先给你找同款，也顺手挑了几条穿搭灵感。',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2502,6 +2759,329 @@ class MvpSuggestionCard extends StatelessWidget {
   }
 }
 
+class ComparisonPoolPanel extends StatelessWidget {
+  const ComparisonPoolPanel({
+    required this.candidates,
+    required this.onRemove,
+    super.key,
+  });
+
+  final List<DemoCandidate> candidates;
+  final ValueChanged<DemoCandidate> onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasPair = candidates.length >= 2;
+    return GlassPanel(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.compare_arrows_rounded,
+                  color: Color(0xFF8BFFD9)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  hasPair ? '对比池' : '已加入 1 个，继续选一个商品对比',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              _SoftChip(
+                icon: Icons.inventory_2_rounded,
+                label: '${candidates.length}/2',
+                color: const Color(0xFFFFE7A8),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final candidate in candidates)
+                SelectedCompareChip(
+                  candidate: candidate,
+                  onRemove: () => onRemove(candidate),
+                ),
+            ],
+          ),
+          if (hasPair) ...[
+            const SizedBox(height: 14),
+            CompareTable(left: candidates[0], right: candidates[1]),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class SelectedCompareChip extends StatelessWidget {
+  const SelectedCompareChip({
+    required this.candidate,
+    required this.onRemove,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: candidate.accentColor.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(16),
+        border:
+            Border.all(color: candidate.accentColor.withValues(alpha: 0.30)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.directions_run_rounded,
+              size: 15, color: candidate.accentColor),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 150),
+            child: Text(
+              candidate.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+            ),
+          ),
+          const SizedBox(width: 4),
+          GestureDetector(
+            onTap: onRemove,
+            child: const Icon(Icons.close_rounded, size: 15),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class CompareTable extends StatelessWidget {
+  const CompareTable({required this.left, required this.right, super.key});
+
+  final DemoCandidate left;
+  final DemoCandidate right;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = [
+      CompareMetric(
+        label: '材质',
+        leftText: left.material,
+        rightText: right.material,
+        leftScore: left.materialScore,
+        rightScore: right.materialScore,
+      ),
+      CompareMetric(
+        label: '价格',
+        leftText: '¥${left.amount.toStringAsFixed(0)}',
+        rightText: '¥${right.amount.toStringAsFixed(0)}',
+        leftScore: right.amount,
+        rightScore: left.amount,
+      ),
+      CompareMetric(
+        label: '库存',
+        leftText: left.stockLabel,
+        rightText: right.stockLabel,
+        leftScore: left.stockScore,
+        rightScore: right.stockScore,
+      ),
+      CompareMetric(
+        label: '透气',
+        leftText: '${left.breathabilityScore.round()}%',
+        rightText: '${right.breathabilityScore.round()}%',
+        leftScore: left.breathabilityScore,
+        rightScore: right.breathabilityScore,
+      ),
+      CompareMetric(
+        label: '日常',
+        leftText: '${left.dailyScore.round()}%',
+        rightText: '${right.dailyScore.round()}%',
+        leftScore: left.dailyScore,
+        rightScore: right.dailyScore,
+      ),
+    ];
+
+    return Column(
+      children: [
+        Row(
+          children: [
+            const SizedBox(width: 52),
+            Expanded(child: CompareHeader(candidate: left)),
+            const SizedBox(width: 8),
+            Expanded(child: CompareHeader(candidate: right)),
+          ],
+        ),
+        const SizedBox(height: 8),
+        for (final row in rows) CompareMetricRow(metric: row),
+      ],
+    );
+  }
+}
+
+class CompareHeader extends StatelessWidget {
+  const CompareHeader({required this.candidate, super.key});
+
+  final DemoCandidate candidate;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      candidate.platform,
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: candidate.accentColor,
+        fontSize: 12,
+        fontWeight: FontWeight.w900,
+      ),
+    );
+  }
+}
+
+class CompareMetric {
+  const CompareMetric({
+    required this.label,
+    required this.leftText,
+    required this.rightText,
+    required this.leftScore,
+    required this.rightScore,
+  });
+
+  final String label;
+  final String leftText;
+  final String rightText;
+  final double leftScore;
+  final double rightScore;
+}
+
+class CompareMetricRow extends StatelessWidget {
+  const CompareMetricRow({required this.metric, super.key});
+
+  final CompareMetric metric;
+
+  @override
+  Widget build(BuildContext context) {
+    final leftBetter = metric.leftScore > metric.rightScore;
+    final rightBetter = metric.rightScore > metric.leftScore;
+    final isNeutral = (metric.leftScore - metric.rightScore).abs() < 0.01;
+    final total = metric.leftScore + metric.rightScore;
+    final leftPercent = total <= 0 ? 50.0 : metric.leftScore / total * 100;
+    final rightPercent = 100 - leftPercent;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 52,
+            child: Text(
+              metric.label,
+              style: const TextStyle(
+                color: Color(0xFFD9F4EF),
+                fontSize: 12,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          Expanded(
+            child: CompareValue(
+              text: metric.leftText,
+              percent: leftPercent,
+              isBetter: leftBetter && !rightBetter,
+              isNeutral: isNeutral,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            child: Text(
+              '---',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.38),
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          Expanded(
+            child: CompareValue(
+              text: metric.rightText,
+              percent: rightPercent,
+              isBetter: rightBetter && !leftBetter,
+              isNeutral: isNeutral,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class CompareValue extends StatelessWidget {
+  const CompareValue({
+    required this.text,
+    required this.percent,
+    required this.isBetter,
+    required this.isNeutral,
+    super.key,
+  });
+
+  final String text;
+  final double percent;
+  final bool isBetter;
+  final bool isNeutral;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isNeutral
+        ? const Color(0xFFFFE7A8)
+        : isBetter
+            ? const Color(0xFF8BFFD9)
+            : const Color(0xFFFFA9B5);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        children: [
+          Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: color,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '${percent.round()}%',
+            style: TextStyle(
+              color: color.withValues(alpha: 0.92),
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class AnimatedProductCard extends StatelessWidget {
   const AnimatedProductCard({
     required this.candidate,
@@ -2538,7 +3118,10 @@ class AnimatedProductCard extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 12),
         child: Stack(
           children: [
-            CandidateCard(candidate: candidate, onTap: onTap),
+            CandidateCard(
+              candidate: candidate,
+              onTap: onTap,
+            ),
             Positioned.fill(
               child: IgnorePointer(
                 child: CustomPaint(
@@ -2637,8 +3220,11 @@ class CardSparkPainter extends CustomPainter {
 }
 
 class CandidateCard extends StatelessWidget {
-  const CandidateCard(
-      {required this.candidate, required this.onTap, super.key});
+  const CandidateCard({
+    required this.candidate,
+    required this.onTap,
+    super.key,
+  });
 
   final DemoCandidate candidate;
   final VoidCallback onTap;
@@ -2750,7 +3336,8 @@ class CandidateCard extends StatelessWidget {
             const SizedBox(width: 6),
             Icon(
               Icons.chevron_right_rounded,
-              color: Colors.white.withValues(alpha: 0.58),
+              color: Colors.white.withValues(alpha: 0.48),
+              size: 24,
             ),
           ],
         ),
@@ -2818,11 +3405,15 @@ class CandidateDetailSheet extends StatelessWidget {
   const CandidateDetailSheet({
     required this.candidate,
     required this.sessionId,
+    required this.isCompared,
+    required this.onCompareToggle,
     super.key,
   });
 
   final DemoCandidate candidate;
   final String sessionId;
+  final bool isCompared;
+  final VoidCallback onCompareToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -2998,17 +3589,27 @@ class CandidateDetailSheet extends StatelessWidget {
                       Expanded(
                         child: FilledButton.icon(
                           onPressed: () {
+                            onCompareToggle();
                             ScaffoldMessenger.of(context)
                               ..hideCurrentSnackBar()
                               ..showSnackBar(
-                                const SnackBar(
-                                  content: Text('已加入本轮对比。'),
+                                SnackBar(
+                                  content: Text(
+                                    isCompared
+                                        ? '已移出对比池。'
+                                        : '已加入对比池，再选一个商品即可对比。',
+                                  ),
                                   behavior: SnackBarBehavior.floating,
                                 ),
                               );
+                            Navigator.of(context).pop();
                           },
-                          icon: const Icon(Icons.compare_arrows_rounded),
-                          label: const Text('加入对比'),
+                          icon: Icon(
+                            isCompared
+                                ? Icons.remove_circle_outline_rounded
+                                : Icons.compare_arrows_rounded,
+                          ),
+                          label: Text(isCompared ? '移出对比' : '加入对比'),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -3041,9 +3642,14 @@ class CandidateDetailSheet extends StatelessWidget {
 }
 
 class AssistantBubble extends StatelessWidget {
-  const AssistantBubble({required this.message, super.key});
+  const AssistantBubble({
+    required this.message,
+    this.onAssistantTap,
+    super.key,
+  });
 
   final String message;
+  final VoidCallback? onAssistantTap;
 
   @override
   Widget build(BuildContext context) {
@@ -3072,8 +3678,210 @@ class AssistantBubble extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        const RobotLogo(size: 50),
+        Tooltip(
+          message: '使用答疑',
+          child: GestureDetector(
+            onTap: onAssistantTap,
+            child: const RobotLogo(size: 50),
+          ),
+        ),
       ],
+    );
+  }
+}
+
+class AssistantHelpSheet extends StatefulWidget {
+  const AssistantHelpSheet({super.key});
+
+  @override
+  State<AssistantHelpSheet> createState() => _AssistantHelpSheetState();
+}
+
+class _AssistantHelpSheetState extends State<AssistantHelpSheet> {
+  final _questionController = TextEditingController();
+  String? _answer;
+  bool _isSubmitting = false;
+
+  @override
+  void dispose() {
+    _questionController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitQuestion() async {
+    final question = _questionController.text.trim();
+    if (question.isEmpty || _isSubmitting) return;
+    setState(() => _isSubmitting = true);
+    final answer = await requirementSubmitter.submitAssistantQuestion(question);
+    if (!mounted) return;
+    setState(() {
+      _answer = answer;
+      _isSubmitting = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(18, 14, 18, 18 + bottomPadding),
+          decoration: BoxDecoration(
+            color: const Color(0xFF081A2D).withValues(alpha: 0.96),
+            border: Border(
+              top: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.32),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Row(
+                    children: [
+                      RobotLogo(size: 42),
+                      SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'App 使用答疑',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _MiniTag(
+                          icon: Icons.photo_camera_rounded, label: '拍照找同款'),
+                      _MiniTag(icon: Icons.mic_rounded, label: '语音直接搜索'),
+                      _MiniTag(icon: Icons.tune_rounded, label: '继续收敛条件'),
+                      _MiniTag(icon: Icons.touch_app_rounded, label: '点商品看详情'),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const HelpQuestionCard(
+                    question: '我不拍照也能搜吗？',
+                    answer:
+                        '可以。点击“语音助手搜索”，直接说出商品型号、颜色、预算和货源要求，当前前端会先用 demo 候选展示，后续接大模型和后端搜索。',
+                  ),
+                  const HelpQuestionCard(
+                    question: '搜出来以后怎么继续筛？',
+                    answer: '可以点快捷标签，也可以在继续收敛框输入“500以内”“只看有货”“先看最低价”等要求。',
+                  ),
+                  const HelpQuestionCard(
+                    question: '评分和匹配度是什么意思？',
+                    answer:
+                        '匹配度偏向“是不是像同款”，评分偏向“是否值得优先看”，后续会由价格、库存、店铺和模型判断综合生成。',
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: _questionController,
+                    minLines: 1,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      hintText: '问问我怎么使用这个 App',
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: _isSubmitting ? null : _submitQuestion,
+                    icon: _isSubmitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.send_rounded),
+                    label: const Text('咨询助手'),
+                  ),
+                  if (_answer != null) ...[
+                    const SizedBox(height: 12),
+                    GlassPanel(
+                      padding: const EdgeInsets.all(14),
+                      child: Text(
+                        _answer!,
+                        style: const TextStyle(
+                          color: Color(0xFFE7FFF9),
+                          height: 1.45,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class HelpQuestionCard extends StatelessWidget {
+  const HelpQuestionCard({
+    required this.question,
+    required this.answer,
+    super.key,
+  });
+
+  final String question;
+  final String answer;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: GlassPanel(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              question,
+              style:
+                  const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              answer,
+              style: const TextStyle(
+                color: Color(0xFFD6F3ED),
+                fontSize: 12.5,
+                height: 1.4,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -3364,6 +4172,10 @@ class DemoCandidate {
     required this.reason,
     required this.matchScore,
     required this.rating,
+    required this.material,
+    required this.materialScore,
+    required this.breathabilityScore,
+    required this.dailyScore,
     required this.decisionTags,
     required this.detailBullets,
     required this.accentColor,
@@ -3377,9 +4189,29 @@ class DemoCandidate {
   final String reason;
   final double matchScore;
   final double rating;
+  final String material;
+  final double materialScore;
+  final double breathabilityScore;
+  final double dailyScore;
   final List<String> decisionTags;
   final List<String> detailBullets;
   final Color accentColor;
+
+  String get stockLabel {
+    return switch (stockStatus) {
+      StockStatus.inStock => '有货',
+      StockStatus.unknown => '未知',
+      StockStatus.outOfStock => '无货',
+    };
+  }
+
+  double get stockScore {
+    return switch (stockStatus) {
+      StockStatus.inStock => 92,
+      StockStatus.unknown => 54,
+      StockStatus.outOfStock => 18,
+    };
+  }
 }
 
 const demoCandidates = [
@@ -3392,6 +4224,10 @@ const demoCandidates = [
     reason: '当前低价',
     matchScore: 0.96,
     rating: 4.8,
+    material: '工程网布',
+    materialScore: 82,
+    breathabilityScore: 86,
+    dailyScore: 78,
     decisionTags: ['价格最低', '有货', '颜色接近'],
     detailBullets: [
       '识别为黑白配色跑鞋，鞋身结构与候选图高度接近。',
@@ -3409,6 +4245,10 @@ const demoCandidates = [
     reason: '价格接近',
     matchScore: 0.91,
     rating: 4.5,
+    material: '针织网面',
+    materialScore: 76,
+    breathabilityScore: 80,
+    dailyScore: 74,
     decisionTags: ['预算内', '货源待确认', '同款相似'],
     detailBullets: [
       '鞋型轮廓和黑色鞋面匹配，白色细节相对较少。',
@@ -3426,6 +4266,10 @@ const demoCandidates = [
     reason: '同款匹配',
     matchScore: 0.94,
     rating: 4.2,
+    material: '轻质网布',
+    materialScore: 79,
+    breathabilityScore: 84,
+    dailyScore: 70,
     decisionTags: ['同款高匹配', '超出预算', '暂时无货'],
     detailBullets: [
       '标题、配色和鞋型信息都较完整，匹配可信度较高。',
@@ -3443,6 +4287,10 @@ const demoCandidates = [
     reason: '可替代款',
     matchScore: 0.84,
     rating: 4.1,
+    material: '防泼水织物',
+    materialScore: 88,
+    breathabilityScore: 62,
+    dailyScore: 72,
     decisionTags: ['同系列', '有货', '价格偏高'],
     detailBullets: [
       '同系列鞋款，深色外观接近，但细节和版本不完全一致。',
@@ -3460,6 +4308,10 @@ const demoCandidates = [
     reason: '尺码需确认',
     matchScore: 0.88,
     rating: 4.6,
+    material: '透气网布',
+    materialScore: 80,
+    breathabilityScore: 88,
+    dailyScore: 76,
     decisionTags: ['低价', '有货', '尺码风险'],
     detailBullets: [
       '同款关键词和配色一致，但版本可能偏女款。',

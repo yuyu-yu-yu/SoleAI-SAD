@@ -1,6 +1,8 @@
 package com.xieluyao.shoppingassistant.shopping_assistant_mobile
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -16,7 +18,9 @@ import java.util.Locale
 class MainActivity : FlutterActivity() {
     private val voiceChannelName = "shopping_assistant/voice"
     private val recordAudioRequestCode = 7301
+    private val speechActivityRequestCode = 7302
     private var permissionResult: MethodChannel.Result? = null
+    private var permissionMode: String? = null
     private var activeResult: MethodChannel.Result? = null
     private var speechRecognizer: SpeechRecognizer? = null
 
@@ -25,10 +29,25 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, voiceChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "ensurePermission" -> ensureVoicePermission(result)
                     "listen" -> startVoiceInput(result)
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun ensureVoicePermission(result: MethodChannel.Result) {
+        if (hasRecordAudioPermission()) {
+            result.success(true)
+            return
+        }
+        if (permissionResult != null || activeResult != null) {
+            result.error("busy", "正在处理语音权限，请稍等。", null)
+            return
+        }
+        permissionResult = result
+        permissionMode = "permission"
+        requestRecordAudioPermission()
     }
 
     private fun startVoiceInput(result: MethodChannel.Result) {
@@ -37,20 +56,29 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            result.error("unavailable", "这台手机暂时没有可用的语音识别服务。", null)
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasRecordAudioPermission()) {
             permissionResult = result
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), recordAudioRequestCode)
+            permissionMode = "listen"
+            requestRecordAudioPermission()
             return
         }
 
-        launchRecognizer(result)
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            launchRecognizer(result)
+        } else {
+            launchSpeechActivity(result)
+        }
+    }
+
+    private fun hasRecordAudioPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestRecordAudioPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), recordAudioRequestCode)
+        }
     }
 
     private fun launchRecognizer(result: MethodChannel.Result) {
@@ -67,7 +95,13 @@ class MainActivity : FlutterActivity() {
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
                 override fun onError(error: Int) {
-                    finishWithError("recognition_error", readableSpeechError(error))
+                    if (error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                    ) {
+                        fallbackToSpeechActivity()
+                    } else {
+                        finishWithError("recognition_error", readableSpeechError(error))
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -84,10 +118,47 @@ class MainActivity : FlutterActivity() {
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Locale.SIMPLIFIED_CHINESE.toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "说出你的鞋款要求")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             }
             recognizer.startListening(intent)
+        }
+    }
+
+    private fun fallbackToSpeechActivity() {
+        val result = activeResult ?: return
+        activeResult = null
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        launchSpeechActivity(result)
+    }
+
+    private fun launchSpeechActivity(result: MethodChannel.Result) {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, Locale.SIMPLIFIED_CHINESE.toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "说出你的鞋款要求")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+
+        val canHandle = intent.resolveActivity(packageManager) != null
+        if (!canHandle) {
+            result.error("unavailable", "这台手机没有可用的系统语音识别入口。", null)
+            return
+        }
+
+        activeResult = result
+        try {
+            startActivityForResult(intent, speechActivityRequestCode)
+        } catch (error: ActivityNotFoundException) {
+            activeResult = null
+            result.error("unavailable", "这台手机没有可用的系统语音识别入口。", null)
         }
     }
 
@@ -128,11 +199,37 @@ class MainActivity : FlutterActivity() {
         if (requestCode != recordAudioRequestCode) return
 
         val result = permissionResult ?: return
+        val mode = permissionMode
         permissionResult = null
+        permissionMode = null
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            launchRecognizer(result)
+            if (mode == "listen") {
+                if (SpeechRecognizer.isRecognitionAvailable(this)) {
+                    launchRecognizer(result)
+                } else {
+                    launchSpeechActivity(result)
+                }
+            } else {
+                result.success(true)
+            }
         } else {
             result.error("permission_denied", "需要麦克风权限才能语音输入。", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != speechActivityRequestCode) return
+
+        val result = activeResult ?: return
+        activeResult = null
+        if (resultCode == Activity.RESULT_OK) {
+            val matches = data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                .orEmpty()
+            result.success(matches.firstOrNull().orEmpty())
+        } else {
+            result.error("cancelled", "已取消语音输入。", null)
         }
     }
 
