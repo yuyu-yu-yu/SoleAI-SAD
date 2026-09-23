@@ -99,6 +99,75 @@ CREATE TABLE IF NOT EXISTS "CandidateItem" (
     CONSTRAINT "CandidateItem_snapshotId_fkey" FOREIGN KEY ("snapshotId") REFERENCES "CandidateSnapshot" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS "ProductImportBatch" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "batchSource" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'completed',
+    "totalCount" INTEGER NOT NULL DEFAULT 0,
+    "succeededCount" INTEGER NOT NULL DEFAULT 0,
+    "failedCount" INTEGER NOT NULL DEFAULT 0,
+    "rawJson" TEXT NOT NULL DEFAULT '{}',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS "Product" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "importBatchId" TEXT,
+    "externalId" TEXT,
+    "platform" TEXT NOT NULL,
+    "title" TEXT NOT NULL,
+    "priceAmount" TEXT NOT NULL,
+    "currency" TEXT NOT NULL DEFAULT 'CNY',
+    "stockStatus" TEXT NOT NULL,
+    "shopName" TEXT,
+    "shopType" TEXT,
+    "productUrl" TEXT NOT NULL,
+    "sourceImageUrl" TEXT,
+    "imageBucketGroup" TEXT,
+    "imageObjectKey" TEXT,
+    "imagePublicUrl" TEXT,
+    "tagStatus" TEXT NOT NULL DEFAULT 'pending',
+    "brand" TEXT,
+    "category" TEXT,
+    "modelLine" TEXT,
+    "colorFamily" TEXT,
+    "colorway" TEXT,
+    "shoeType" TEXT,
+    "keywordsJson" TEXT NOT NULL DEFAULT '[]',
+    "normalizedTagsJson" TEXT NOT NULL DEFAULT '{}',
+    "rawPayloadJson" TEXT NOT NULL DEFAULT '{}',
+    "tagConfidence" REAL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Product_importBatchId_fkey" FOREIGN KEY ("importBatchId") REFERENCES "ProductImportBatch" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "ProductTagAudit" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "productId" TEXT,
+    "importBatchId" TEXT,
+    "status" TEXT NOT NULL,
+    "modelAJson" TEXT NOT NULL DEFAULT '{}',
+    "modelBJson" TEXT NOT NULL DEFAULT '{}',
+    "consensusJson" TEXT NOT NULL DEFAULT '{}',
+    "conflictJson" TEXT NOT NULL DEFAULT '{}',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "ProductTagAudit_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT "ProductTagAudit_importBatchId_fkey" FOREIGN KEY ("importBatchId") REFERENCES "ProductImportBatch" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "ProductImageEmbedding" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "productId" TEXT NOT NULL,
+    "provider" TEXT NOT NULL,
+    "modelName" TEXT,
+    "dimension" INTEGER NOT NULL,
+    "vectorJson" TEXT NOT NULL,
+    "vectorHash" TEXT,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "ProductImageEmbedding_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS "ExternalSnapshot" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "provider" TEXT NOT NULL,
@@ -122,3 +191,11 @@ CREATE INDEX IF NOT EXISTS "SessionTurn_sessionId_turnIndex_idx" ON "SessionTurn
 CREATE INDEX IF NOT EXISTS "FilterSnapshot_sessionId_turnIndex_idx" ON "FilterSnapshot"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "CandidateSnapshot_sessionId_turnIndex_idx" ON "CandidateSnapshot"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "CandidateItem_snapshotId_idx" ON "CandidateItem"("snapshotId");
+CREATE INDEX IF NOT EXISTS "Product_platform_idx" ON "Product"("platform");
+CREATE INDEX IF NOT EXISTS "Product_tagStatus_idx" ON "Product"("tagStatus");
+CREATE INDEX IF NOT EXISTS "Product_brand_category_idx" ON "Product"("brand", "category");
+CREATE INDEX IF NOT EXISTS "Product_modelLine_idx" ON "Product"("modelLine");
+CREATE INDEX IF NOT EXISTS "ProductTagAudit_productId_idx" ON "ProductTagAudit"("productId");
+CREATE INDEX IF NOT EXISTS "ProductTagAudit_importBatchId_idx" ON "ProductTagAudit"("importBatchId");
+CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_idx" ON "ProductImageEmbedding"("productId");
+CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_provider_idx" ON "ProductImageEmbedding"("provider");

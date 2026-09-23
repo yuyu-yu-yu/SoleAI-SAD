@@ -123,6 +123,90 @@ model CandidateItem {
   @@index([snapshotId])
 }
 
+model ProductImportBatch {
+  id             String            @id
+  batchSource    String
+  status         String            @default("completed")
+  totalCount     Int               @default(0)
+  succeededCount Int               @default(0)
+  failedCount    Int               @default(0)
+  rawJson        String            @default("{}")
+  createdAt      DateTime          @default(now())
+  products       Product[]
+  tagAudits      ProductTagAudit[]
+}
+
+model Product {
+  id                 String                  @id
+  importBatchId      String?
+  externalId         String?
+  platform           String
+  title              String
+  priceAmount        String
+  currency           String                  @default("CNY")
+  stockStatus        String
+  shopName           String?
+  shopType           String?
+  productUrl         String
+  sourceImageUrl     String?
+  imageBucketGroup   String?
+  imageObjectKey     String?
+  imagePublicUrl     String?
+  tagStatus          String                  @default("pending")
+  brand              String?
+  category           String?
+  modelLine          String?
+  colorFamily        String?
+  colorway           String?
+  shoeType           String?
+  keywordsJson       String                  @default("[]")
+  normalizedTagsJson String                  @default("{}")
+  rawPayloadJson     String                  @default("{}")
+  tagConfidence      Float?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  importBatch        ProductImportBatch?     @relation(fields: [importBatchId], references: [id])
+  tagAudits          ProductTagAudit[]
+  embeddings         ProductImageEmbedding[]
+
+  @@index([platform])
+  @@index([tagStatus])
+  @@index([brand, category])
+  @@index([modelLine])
+}
+
+model ProductTagAudit {
+  id            String              @id
+  productId     String?
+  importBatchId String?
+  status        String
+  modelAJson    String              @default("{}")
+  modelBJson    String              @default("{}")
+  consensusJson String              @default("{}")
+  conflictJson  String              @default("{}")
+  createdAt     DateTime            @default(now())
+  product       Product?            @relation(fields: [productId], references: [id])
+  importBatch   ProductImportBatch? @relation(fields: [importBatchId], references: [id])
+
+  @@index([productId])
+  @@index([importBatchId])
+}
+
+model ProductImageEmbedding {
+  id         String   @id
+  productId  String
+  provider   String
+  modelName  String?
+  dimension  Int
+  vectorJson String
+  vectorHash String?
+  createdAt  DateTime @default(now())
+  product    Product  @relation(fields: [productId], references: [id])
+
+  @@index([productId])
+  @@index([provider])
+}
+
 model ExternalSnapshot {
   id           String   @id
   provider    String
