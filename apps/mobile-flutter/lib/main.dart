@@ -44,6 +44,26 @@ class RequirementSubmitter {
     debugPrint('submit assistant question to $apiBaseUrl: $question');
     return '我先按本地说明回答：你可以拍照检索，也可以直接说出商品样貌、型号和预算来搜索。';
   }
+
+  Future<void> saveShoeSizePreference(String shoeSize) async {
+    // TODO: Replace with POST /api/v1/users/me/preferences or equivalent.
+    debugPrint('save shoe size preference to $apiBaseUrl: $shoeSize');
+  }
+}
+
+class UserPreferenceMemory {
+  static String? shoeSize;
+}
+
+enum CandidateSortMode {
+  match('匹配', Icons.verified_rounded),
+  price('价格', Icons.currency_yen_rounded),
+  rating('好评', Icons.star_rounded);
+
+  const CandidateSortMode(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
 }
 
 void main() {
@@ -304,16 +324,21 @@ class _ResultsPageState extends State<ResultsPage>
   bool _isStreaming = true;
   bool _isListening = false;
   MvpFilterSpec _filterSpec = const MvpFilterSpec();
+  CandidateSortMode _sortMode = CandidateSortMode.match;
+  String? _selectedShoeSize;
   final List<DemoCandidate> _comparePool = [];
 
   List<DemoCandidate> get _filteredCandidates {
     final candidates =
         demoCandidates.where(_filterSpec.matches).toList(growable: false);
     final sorted = candidates.toList();
-    if (_filterSpec.cheapestFirst) {
-      sorted.sort((a, b) => a.amount.compareTo(b.amount));
-    } else {
-      sorted.sort((a, b) => b.matchScore.compareTo(a.matchScore));
+    switch (_sortMode) {
+      case CandidateSortMode.match:
+        sorted.sort((a, b) => b.matchScore.compareTo(a.matchScore));
+      case CandidateSortMode.price:
+        sorted.sort((a, b) => a.amount.compareTo(b.amount));
+      case CandidateSortMode.rating:
+        sorted.sort((a, b) => b.rating.compareTo(a.rating));
     }
     return sorted;
   }
@@ -384,8 +409,10 @@ class _ResultsPageState extends State<ResultsPage>
     super.initState();
     _sessionId =
         'LOCAL-${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+    _selectedShoeSize = UserPreferenceMemory.shoeSize;
     if (widget.initialPrompt.isNotEmpty) {
       _filterSpec = _filterSpec.mergePrompt(widget.initialPrompt);
+      if (_filterSpec.cheapestFirst) _sortMode = CandidateSortMode.price;
     }
     _promptController = TextEditingController();
     _streamController = AnimationController(
@@ -435,9 +462,25 @@ class _ResultsPageState extends State<ResultsPage>
     );
     setState(() {
       _filterSpec = _filterSpec.mergePrompt(prompt);
+      if (_filterSpec.cheapestFirst) _sortMode = CandidateSortMode.price;
       _promptController.clear();
     });
     unawaited(_streamCards());
+  }
+
+  void _changeSortMode(CandidateSortMode mode) {
+    if (_sortMode == mode) return;
+    setState(() => _sortMode = mode);
+    unawaited(_streamCards());
+  }
+
+  Future<void> _saveShoeSize(String? shoeSize) async {
+    if (shoeSize == null || shoeSize.isEmpty) return;
+    setState(() => _selectedShoeSize = shoeSize);
+    UserPreferenceMemory.shoeSize = shoeSize;
+    await requirementSubmitter.saveShoeSizePreference(shoeSize);
+    if (!mounted) return;
+    _showResultMessage('已保存鞋码，下次会默认带入。');
   }
 
   Future<void> _startVoiceInput() async {
@@ -552,6 +595,11 @@ class _ResultsPageState extends State<ResultsPage>
                   imageFile: widget.imageFile,
                   onPromptSelected: _submitPrompt,
                 ),
+                const SizedBox(height: 12),
+                ShoeRequiredInfoPanel(
+                  selectedSize: _selectedShoeSize,
+                  onSizeChanged: _saveShoeSize,
+                ),
                 if (_comparePool.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   ComparisonPoolPanel(
@@ -560,6 +608,11 @@ class _ResultsPageState extends State<ResultsPage>
                   ),
                 ],
                 const SizedBox(height: 12),
+                ProductListToolbar(
+                  sortMode: _sortMode,
+                  onSortChanged: _changeSortMode,
+                ),
+                const SizedBox(height: 8),
                 AnimatedBuilder(
                   animation: _streamController,
                   builder: (context, _) {
@@ -2359,6 +2412,190 @@ class ResultAssistantRecommendations extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class ShoeRequiredInfoPanel extends StatelessWidget {
+  const ShoeRequiredInfoPanel({
+    required this.selectedSize,
+    required this.onSizeChanged,
+    super.key,
+  });
+
+  final String? selectedSize;
+  final ValueChanged<String?> onSizeChanged;
+
+  static const shoeSizes = [
+    '35',
+    '36',
+    '37',
+    '38',
+    '39',
+    '40',
+    '41',
+    '42',
+    '43',
+    '44',
+    '45',
+    '46',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassPanel(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFE7A8).withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: const Color(0xFFFFE7A8).withValues(alpha: 0.28),
+              ),
+            ),
+            child: const Icon(
+              Icons.straighten_rounded,
+              color: Color(0xFFFFE7A8),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '必备信息',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  selectedSize == null
+                      ? '先选择鞋码，后续会默认带入'
+                      : '默认鞋码 $selectedSize，可随时修改',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.68),
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          SizedBox(
+            width: 92,
+            child: DropdownButtonFormField<String>(
+              initialValue: selectedSize,
+              hint: const Text('鞋码'),
+              isDense: true,
+              dropdownColor: const Color(0xFF302645),
+              iconEnabledColor: const Color(0xFFFFE7A8),
+              style: const TextStyle(
+                color: Color(0xFFFFF6D8),
+                fontWeight: FontWeight.w900,
+              ),
+              decoration: InputDecoration(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                filled: true,
+                fillColor: Colors.white.withValues(alpha: 0.10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(15),
+                  borderSide: BorderSide(
+                    color: const Color(0xFFFFE7A8).withValues(alpha: 0.28),
+                  ),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(15),
+                  borderSide: BorderSide(
+                    color: const Color(0xFFFFE7A8).withValues(alpha: 0.28),
+                  ),
+                ),
+              ),
+              items: [
+                for (final size in shoeSizes)
+                  DropdownMenuItem(value: size, child: Text('$size 码')),
+              ],
+              onChanged: onSizeChanged,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ProductListToolbar extends StatelessWidget {
+  const ProductListToolbar({
+    required this.sortMode,
+    required this.onSortChanged,
+    super.key,
+  });
+
+  final CandidateSortMode sortMode;
+  final ValueChanged<CandidateSortMode> onSortChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: PopupMenuButton<CandidateSortMode>(
+        tooltip: '排序方式',
+        initialValue: sortMode,
+        color: const Color(0xFF302645),
+        onSelected: onSortChanged,
+        itemBuilder: (context) => [
+          for (final mode in CandidateSortMode.values)
+            PopupMenuItem(
+              value: mode,
+              child: Row(
+                children: [
+                  Icon(mode.icon, size: 16, color: const Color(0xFFFFE7A8)),
+                  const SizedBox(width: 8),
+                  Text('按${mode.label}排序'),
+                ],
+              ),
+            ),
+        ],
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFE7A8).withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: const Color(0xFFFFE7A8).withValues(alpha: 0.30),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(sortMode.icon, size: 15, color: const Color(0xFFFFE7A8)),
+              const SizedBox(width: 5),
+              Text(
+                '按${sortMode.label}',
+                style: const TextStyle(
+                  color: Color(0xFFFFE7A8),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: Color(0xFFFFE7A8),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
