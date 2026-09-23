@@ -1,10 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
-import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
-import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
-import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
+import { MODEL_ADAPTER, ModelAdapter, ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import {
+  CandidateSeed,
+  SEARCH_PROVIDER,
+  SearchProvider,
+} from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CandidatesService } from '../../candidates/application/candidates.service';
 import { SuggestionsService } from '../../suggestions/application/suggestions.service';
@@ -19,8 +22,10 @@ interface SearchResult {
 export class TurnsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly model: MockModelAdapterService,
-    private readonly searchProvider: MockSearchProviderService,
+    @Inject(MODEL_ADAPTER)
+    private readonly model: ModelAdapter,
+    @Inject(SEARCH_PROVIDER)
+    private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
     private readonly candidatesService: CandidatesService,
     private readonly suggestionsService: SuggestionsService,
@@ -41,9 +46,11 @@ export class TurnsService {
     const keywords = session.profileSnapshot
       ? fromJson<string[]>(session.profileSnapshot.keywordsJson, [])
       : ['shoe'];
+    const profile = session.profileSnapshot ? this.buildProfileFromSnapshot(session.profileSnapshot) : null;
     const searchResult = await this.searchShoesWithFallback({
       keywords,
       filters: parsedFilter,
+      profile,
     });
     const { candidates, fallback } = searchResult;
 
@@ -164,6 +171,7 @@ export class TurnsService {
   private async searchShoesWithFallback(input: {
     keywords: string[];
     filters?: Record<string, unknown>;
+    profile?: ProductProfileResult | null;
   }): Promise<SearchResult> {
     try {
       const candidates = await this.searchProvider.searchShoes(input);
@@ -183,5 +191,34 @@ export class TurnsService {
         fallback,
       };
     }
+  }
+
+  private buildProfileFromSnapshot(snapshot: {
+    category: string;
+    brand: string | null;
+    size: string | null;
+    color: string | null;
+    keywordsJson: string;
+    styleTagsJson: string;
+    sceneTagsJson: string;
+    confidence: number | null;
+    rawJson: string;
+  }): ProductProfileResult {
+    const raw = fromJson<Record<string, unknown>>(snapshot.rawJson, {});
+    return {
+      category: snapshot.category,
+      brand: snapshot.brand,
+      modelLine: typeof raw.modelLine === 'string' ? raw.modelLine : null,
+      colorFamily: typeof raw.colorFamily === 'string' ? raw.colorFamily : null,
+      colorway: typeof raw.colorway === 'string' ? raw.colorway : null,
+      shoeType: typeof raw.shoeType === 'string' ? raw.shoeType : null,
+      size: snapshot.size,
+      color: snapshot.color,
+      styleTags: fromJson<string[]>(snapshot.styleTagsJson, []),
+      sceneTags: fromJson<string[]>(snapshot.sceneTagsJson, []),
+      keywords: fromJson<string[]>(snapshot.keywordsJson, []),
+      confidence: snapshot.confidence ?? 0,
+      raw,
+    };
   }
 }

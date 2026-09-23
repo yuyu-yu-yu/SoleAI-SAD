@@ -15,5 +15,12 @@ export interface StorageAdapter {
     content?: Buffer;
     contentType?: string;
     originalFilename?: string;
+    objectKeyPrefix?: string;
   }): Promise<StoredImageRef>;
+
+  getSignedReadUrl?(input: {
+    bucketGroup: string;
+    objectKey: string;
+    expiresSeconds?: number;
+  }): Promise<string | null>;
 }

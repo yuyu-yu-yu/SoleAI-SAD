@@ -1,10 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
-import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
-import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
-import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
+import { MODEL_ADAPTER, ModelAdapter, ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import {
+  CandidateSeed,
+  SEARCH_PROVIDER,
+  SearchProvider,
+} from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 
@@ -17,8 +20,10 @@ interface SearchResult {
 export class SessionsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly model: MockModelAdapterService,
-    private readonly searchProvider: MockSearchProviderService,
+    @Inject(MODEL_ADAPTER)
+    private readonly model: ModelAdapter,
+    @Inject(SEARCH_PROVIDER)
+    private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
   ) {}
 
@@ -30,7 +35,11 @@ export class SessionsService {
 
     const sessionId = createId('sess');
     const profile = await this.model.identifyShoe({ assetId: dto.assetId });
-    const searchResult = await this.searchShoesWithFallback({ keywords: profile.keywords });
+    const searchResult = await this.searchShoesWithFallback({
+      keywords: profile.keywords,
+      profile,
+      assetId: dto.assetId,
+    });
     const { candidates, fallback } = searchResult;
     const candidateSnapshotId = createId('cand_snap');
 
@@ -55,7 +64,13 @@ export class SessionsService {
             styleTagsJson: toJsonArrayString(profile.styleTags),
             sceneTagsJson: toJsonArrayString(profile.sceneTags),
             confidence: profile.confidence,
-            rawJson: toJsonString(profile.raw),
+            rawJson: toJsonString({
+              ...profile.raw,
+              modelLine: profile.modelLine ?? null,
+              colorFamily: profile.colorFamily ?? null,
+              colorway: profile.colorway ?? null,
+              shoeType: profile.shoeType ?? null,
+            }),
           },
         },
         filterSnapshots: {
@@ -123,6 +138,7 @@ export class SessionsService {
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
     const profile = session.profileSnapshot;
+    const profileRaw = profile ? fromJson<Record<string, unknown>>(profile.rawJson, {}) : {};
     const activeFilter = session.filterSnapshots[0] ?? null;
     const candidateSnapshot = session.candidateSnapshots[0] ?? null;
 
@@ -141,6 +157,10 @@ export class SessionsService {
         ? {
             category: profile.category,
             brand: profile.brand,
+            modelLine: typeof profileRaw.modelLine === 'string' ? profileRaw.modelLine : null,
+            colorFamily: typeof profileRaw.colorFamily === 'string' ? profileRaw.colorFamily : null,
+            colorway: typeof profileRaw.colorway === 'string' ? profileRaw.colorway : null,
+            shoeType: typeof profileRaw.shoeType === 'string' ? profileRaw.shoeType : null,
             size: profile.size,
             color: profile.color,
             styleTags: fromJson<string[]>(profile.styleTagsJson, []),
@@ -189,6 +209,8 @@ export class SessionsService {
   private async searchShoesWithFallback(input: {
     keywords: string[];
     filters?: Record<string, unknown>;
+    profile?: ProductProfileResult;
+    assetId?: string;
   }): Promise<SearchResult> {
     try {
       const candidates = await this.searchProvider.searchShoes(input);

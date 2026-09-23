@@ -15,6 +15,7 @@ export class TencentCosStorageAdapterService implements StorageAdapter {
     content?: Buffer;
     contentType?: string;
     originalFilename?: string;
+    objectKeyPrefix?: string;
   }) {
     const bucketGroup = this.resolveBucketGroup(input.variantType);
     const bucketName = this.resolveBucketName(bucketGroup);
@@ -41,6 +42,32 @@ export class TencentCosStorageAdapterService implements StorageAdapter {
     };
   }
 
+  async getSignedReadUrl(input: {
+    bucketGroup: string;
+    objectKey: string;
+    expiresSeconds?: number;
+  }) {
+    const bucketName = this.resolveBucketName(input.bucketGroup);
+    const region = this.config.get<string>('objectStorage.region') ?? null;
+    const secretId = this.config.get<string>('objectStorage.secretId') ?? null;
+    const secretKey = this.config.get<string>('objectStorage.secretKey') ?? null;
+
+    if (!bucketName || !region || !secretId || !secretKey) return null;
+
+    const host = `${bucketName}.cos.${region}.myqcloud.com`;
+    const pathname = this.encodeObjectPath(input.objectKey);
+    const authorization = this.buildAuthorization({
+      method: 'get',
+      pathname,
+      host,
+      secretId,
+      secretKey,
+      expiresSeconds: input.expiresSeconds ?? 900,
+    });
+
+    return `https://${host}${pathname}?${authorization}`;
+  }
+
   private resolveBucketGroup(variantType: string) {
     if (variantType === 'original_source') return BUCKET_GROUPS.originalSource;
     if (variantType === 'demo_asset') return BUCKET_GROUPS.demoAssets;
@@ -62,12 +89,16 @@ export class TencentCosStorageAdapterService implements StorageAdapter {
     assetGroupId: string;
     contentType?: string;
     originalFilename?: string;
+    objectKeyPrefix?: string;
   }) {
     const now = new Date();
     const yyyy = now.getUTCFullYear();
     const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
     const dd = String(now.getUTCDate()).padStart(2, '0');
-    return `${yyyy}/${mm}/${dd}/pending-session/${input.assetGroupId}/${input.assetId}${this.resolveExtension(
+    const prefix = input.objectKeyPrefix
+      ? input.objectKeyPrefix.replace(/^\/+|\/+$/g, '')
+      : 'pending-session';
+    return `${yyyy}/${mm}/${dd}/${prefix}/${input.assetGroupId}/${input.assetId}${this.resolveExtension(
       input,
     )}`;
   }
@@ -129,14 +160,15 @@ export class TencentCosStorageAdapterService implements StorageAdapter {
   }
 
   private buildAuthorization(input: {
-    method: 'put';
+    method: 'put' | 'get';
     pathname: string;
     host: string;
     secretId: string;
     secretKey: string;
+    expiresSeconds?: number;
   }) {
     const start = Math.floor(Date.now() / 1000) - 60;
-    const end = start + 600;
+    const end = start + (input.expiresSeconds ?? 600);
     const keyTime = `${start};${end}`;
     const signKey = this.hmacSha1(input.secretKey, keyTime);
     const httpString = `${input.method}\n${input.pathname}\n\nhost=${input.host.toLowerCase()}\n`;

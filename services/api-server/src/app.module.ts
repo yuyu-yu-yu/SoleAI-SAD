@@ -12,6 +12,7 @@ import { SuggestionsModule } from './modules/suggestions/suggestions.module';
 import { DetailsModule } from './modules/details/details.module';
 import { FallbackModule } from './modules/fallback/fallback.module';
 import { HealthModule } from './modules/health/health.module';
+import { ProductPoolModule } from './modules/product-pool/product-pool.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { HealthModule } from './modules/health/health.module';
     }),
     PersistenceModule,
     SearchModule,
+    ProductPoolModule,
     AssetsModule,
     SessionsModule,
     ProductProfileModule,
