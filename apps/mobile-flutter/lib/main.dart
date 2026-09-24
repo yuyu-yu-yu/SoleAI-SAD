@@ -104,16 +104,17 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
   final _promptController = TextEditingController();
   final _promptFocusNode = FocusNode();
   final _tips = const [
-    '想找同款鞋？先拍一张。',
-    '预算、颜色、平台都可以一起说。',
-    '结果会一条条出现，继续补充要求即可。',
-    '首版先帮你看价格、平台和货源。',
+    '可以直接说出预算、尺码和想要的风格。',
+    '拍参考图、上传图片、语音描述都能开始搜索。',
+    '想收敛结果时，继续补充一句要求就行。',
+    '首版先聚焦鞋类识别、候选商品和对比决策。',
   ];
 
   Timer? _tipTimer;
   int _tipIndex = 0;
   bool _isPicking = false;
   bool _isListening = false;
+  double _assistantBottomOffset = 106;
 
   @override
   void initState() {
@@ -184,13 +185,29 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
   Future<void> _submitInitialRequirement() async {
     final prompt = _promptController.text.trim();
     if (prompt.isEmpty) {
-      _showVoiceMessage('先写一句要求，拍照时会一起带过去。');
+      _showVoiceMessage('先输入一句想找的商品或要求。');
       return;
     }
     FocusScope.of(context).unfocus();
     await requirementSubmitter.submitInitialRequirement(prompt);
     if (!mounted) return;
-    _showVoiceMessage('已记录要求，拍照后会一起提交。');
+    await Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 620),
+        pageBuilder: (_, animation, __) => FadeTransition(
+          opacity: animation,
+          child: ResultsPage(
+            imageFile: null,
+            initialPrompt: prompt,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _startNewChat() {
+    _promptController.clear();
+    _promptFocusNode.requestFocus();
   }
 
   void _openAssistantHelp() {
@@ -212,6 +229,28 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
           duration: const Duration(seconds: 2),
         ),
       );
+  }
+
+  Future<void> _chooseImageSource() async {
+    if (_isPicking) return;
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => const ImageSourceChooserSheet(),
+    );
+    if (!mounted || source == null) return;
+    await _pickImage(source);
+  }
+
+  void _moveAssistantBubble(DragUpdateDetails details) {
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final safeTop = MediaQuery.paddingOf(context).top;
+    final maxBottom = max(180.0, screenHeight - safeTop - 150.0);
+    setState(() {
+      _assistantBottomOffset = (_assistantBottomOffset - details.delta.dy)
+          .clamp(28.0, maxBottom)
+          .toDouble();
+    });
   }
 
   Future<void> _pickImage(ImageSource source) async {
@@ -246,50 +285,61 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       resizeToAvoidBottomInset: true,
+      drawerScrimColor: Colors.black.withValues(alpha: 0.50),
+      drawer: HomeHistoryDrawer(onNewChat: _startNewChat),
       body: Stack(
         children: [
-          const Positioned.fill(child: AnimatedAuroraBackdrop()),
+          const Positioned.fill(child: AnimatedAuroraBackdrop(intense: true)),
           SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 96),
-              children: [
-                const _HeaderBar(),
-                const SizedBox(height: 16),
-                CaptureLaunchPanel(
-                  isLoading: _isPicking,
-                  onCameraPressed: () => _pickImage(ImageSource.camera),
-                  onGalleryPressed: () => _pickImage(ImageSource.gallery),
-                ),
-                const SizedBox(height: 14),
-                VoiceCommandPanel(
-                  isListening: _isListening,
-                  title: '语音助手搜索',
-                  subtitle: '直接说型号、颜色、预算或场景，我来开始搜索',
-                  onPressed: _startVoiceSearch,
-                ),
-                const SizedBox(height: 14),
-                PromptDock(
-                  controller: _promptController,
-                  hintText: '先写要求：500以内，只看有货',
-                  focusNode: _promptFocusNode,
-                  onSubmit: _submitInitialRequirement,
-                  prominent: true,
-                ),
-                const SizedBox(height: 12),
-                QuickPromptRow(
-                  onSelected: (prompt) => _promptController.text = prompt,
-                ),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final pageHeight = max(constraints.maxHeight, 650.0);
+                return SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
+                  child: SizedBox(
+                    height: pageHeight - 36,
+                    child: Column(
+                      children: [
+                        Builder(
+                          builder: (context) => HomeTopBar(
+                            onMenuPressed: () =>
+                                Scaffold.of(context).openDrawer(),
+                          ),
+                        ),
+                        const Spacer(flex: 4),
+                        const HomeHeroPrompt(),
+                        const Spacer(flex: 5),
+                        HomeSearchDock(
+                          controller: _promptController,
+                          focusNode: _promptFocusNode,
+                          isListening: _isListening,
+                          isPicking: _isPicking,
+                          onSubmit: _submitInitialRequirement,
+                          onCameraPressed: _chooseImageSource,
+                          onVoicePressed: _startVoiceSearch,
+                        ),
+                        const SizedBox(height: 86),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           Positioned(
             right: 16,
-            bottom: 18,
+            bottom: _assistantBottomOffset,
             child: SafeArea(
               top: false,
-              child: AssistantBubble(
-                message: _tips[_tipIndex],
-                onAssistantTap: _openAssistantHelp,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onVerticalDragUpdate: _moveAssistantBubble,
+                child: AssistantBubble(
+                  message: _tips[_tipIndex],
+                  onAssistantTap: _openAssistantHelp,
+                ),
               ),
             ),
           ),
@@ -882,27 +932,28 @@ class _AnimatedAuroraBackdropState extends State<AnimatedAuroraBackdrop>
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
-        return CustomPaint(
-          painter: AuroraPainter(
-            progress: _controller.value,
-            intense: widget.intense,
-          ),
-          child: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color(0xFF071735),
-                  Color(0xFF233A7E),
-                  Color(0xFF116B86),
-                  Color(0xFF35245F),
-                  Color(0xFF5C2D55),
-                  Color(0xFF050711),
-                ],
-                stops: [0, 0.22, 0.45, 0.66, 0.84, 1],
-              ),
+        return DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color(0xFF071735),
+                Color(0xFF233A7E),
+                Color(0xFF116B86),
+                Color(0xFF35245F),
+                Color(0xFF5C2D55),
+                Color(0xFF050711),
+              ],
+              stops: [0, 0.22, 0.45, 0.66, 0.84, 1],
             ),
+          ),
+          child: CustomPaint(
+            painter: AuroraPainter(
+              progress: _controller.value,
+              intense: widget.intense,
+            ),
+            child: const SizedBox.expand(),
           ),
         );
       },
@@ -944,8 +995,9 @@ class AuroraPainter extends CustomPainter {
     );
 
     final random = Random(22);
-    for (var i = 0; i < 150; i += 1) {
-      final opacity = 0.25 + random.nextDouble() * 0.55;
+    final starCount = intense ? 220 : 150;
+    for (var i = 0; i < starCount; i += 1) {
+      final opacity = (intense ? 0.34 : 0.25) + random.nextDouble() * 0.55;
       final twinkle = 0.55 + 0.45 * sin((progress * 2 * pi) + i);
       final paint = Paint()
         ..color = Colors.white.withValues(alpha: opacity * twinkle);
@@ -1079,33 +1131,74 @@ class AuroraPainter extends CustomPainter {
       Color(0xFFFFD789),
     ];
 
-    for (var i = 0; i < 11; i += 1) {
-      final local = (progress * (0.78 + (i % 3) * 0.07) + i * 0.103) % 1;
-      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
+    final meteorCount = intense ? 38 : 16;
+    for (var i = 0; i < meteorCount; i += 1) {
+      final local = (progress * (0.64 + (i % 5) * 0.095) + i * 0.071) % 1;
+      final fade = pow(sin(local * pi).clamp(0.0, 1.0), 1.45).toDouble();
       final color = colors[i % colors.length];
+      final headAlpha =
+          ((intense ? 1.0 : 0.78) * fade).clamp(0.0, 1.0).toDouble();
+      final tailAlpha =
+          ((intense ? 0.78 : 0.52) * fade).clamp(0.0, 1.0).toDouble();
+      final verticalLane = ((i * 0.137) % 0.92);
       final start = Offset(
-        size.width * (1.16 - local * 1.50),
-        size.height * (0.03 + (i % 7) * 0.115 + local * 0.10),
+        size.width * (1.28 - local * 1.78),
+        size.height * (-0.05 + verticalLane + local * 0.18),
       );
-      final end = start + Offset(-108 - (i % 5) * 16, 40 + (i % 4) * 7);
+      final tailLength = 118.0 + (i % 7) * 18.0;
+      final end = start + Offset(-tailLength, tailLength * 0.36);
       final paint = Paint()
         ..shader = LinearGradient(
           colors: [
             Colors.white.withValues(alpha: 0),
-            color.withValues(alpha: 0.86 * fade),
-            Colors.white.withValues(alpha: 0.52 * fade),
+            color.withValues(alpha: tailAlpha),
+            Colors.white.withValues(alpha: headAlpha),
             Colors.white.withValues(alpha: 0),
           ],
         ).createShader(Rect.fromPoints(start, end))
-        ..strokeWidth = 1.15 + (i % 4) * 0.26
+        ..strokeWidth = (intense ? 1.35 : 1.05) + (i % 4) * 0.28
         ..strokeCap = StrokeCap.round;
       canvas.drawLine(start, end, paint);
       canvas.drawCircle(
         start,
+        4.4 + (i % 3) * 0.8,
+        Paint()
+          ..color = color.withValues(alpha: headAlpha * 0.32)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+      );
+      canvas.drawCircle(
+        start,
         1.3 + (i % 4) * 0.32,
         Paint()
-          ..color = color.withValues(alpha: 0.86 * fade)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
+          ..color = color.withValues(alpha: headAlpha)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.8),
+      );
+    }
+
+    final dustCount = intense ? 42 : 18;
+    for (var i = 0; i < dustCount; i += 1) {
+      final local = (progress * (1.14 + (i % 4) * 0.05) + i * 0.089) % 1;
+      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
+      final color = colors[(i + 1) % colors.length];
+      final start = Offset(
+        size.width * (1.20 - local * 1.62),
+        size.height * (0.02 + ((i * 0.173) % 0.72) + local * 0.12),
+      );
+      final end = start + Offset(-48 - (i % 5) * 8, 16 + (i % 3) * 4);
+      final alpha = ((intense ? 0.50 : 0.32) * fade).clamp(0.0, 1.0).toDouble();
+      canvas.drawLine(
+        start,
+        end,
+        Paint()
+          ..shader = LinearGradient(
+            colors: [
+              Colors.white.withValues(alpha: 0),
+              color.withValues(alpha: alpha),
+              Colors.white.withValues(alpha: 0),
+            ],
+          ).createShader(Rect.fromPoints(start, end))
+          ..strokeWidth = 0.85
+          ..strokeCap = StrokeCap.round,
       );
     }
   }
@@ -1163,31 +1256,38 @@ class MeteorPainter extends CustomPainter {
   }
 }
 
-class _HeaderBar extends StatelessWidget {
-  const _HeaderBar();
+class HomeTopBar extends StatelessWidget {
+  const HomeTopBar({
+    required this.onMenuPressed,
+    super.key,
+  });
+
+  final VoidCallback onMenuPressed;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
-        const RobotLogo(size: 42),
+        Tooltip(
+          message: '历史对话',
+          child: GlassIconButton(
+            icon: Icons.menu_rounded,
+            onPressed: onMenuPressed,
+          ),
+        ),
         const SizedBox(width: 12),
+        const RobotLogo(size: 38),
+        const SizedBox(width: 10),
         const Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '智能比价助手',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-              ),
-              SizedBox(height: 2),
-              Text(
-                'Just say the word.',
-                style: TextStyle(color: Color(0xFFB6D8D1), fontSize: 12),
-              ),
-            ],
+          child: Text(
+            'Shopping Assistant',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Color(0xFFF4FFFC),
+              fontSize: 19,
+              fontWeight: FontWeight.w900,
+            ),
           ),
         ),
         Tooltip(
@@ -1198,6 +1298,766 @@ class _HeaderBar extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class HomeHeroPrompt extends StatelessWidget {
+  const HomeHeroPrompt({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const RobotLogo(size: 62),
+        const SizedBox(height: 20),
+        ShaderMask(
+          shaderCallback: (rect) => const LinearGradient(
+            colors: [
+              Color(0xFFFFFFFF),
+              Color(0xFFBDFBFF),
+              Color(0xFFFFC6DF),
+              Color(0xFFFFE49E),
+            ],
+          ).createShader(rect),
+          child: const Text(
+            '今天想找什么好物？',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 34,
+              height: 1.12,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0,
+              shadows: [
+                Shadow(
+                  color: Color(0x99071335),
+                  blurRadius: 18,
+                  offset: Offset(0, 7),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          '拍一张图，或者直接描述你想要的。',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.78),
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            height: 1.35,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class ImageSourceChooserSheet extends StatelessWidget {
+  const ImageSourceChooserSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(18, 14, 18, 18 + bottomPadding),
+          decoration: BoxDecoration(
+            color: const Color(0xFF071735).withValues(alpha: 0.94),
+            border: Border(
+              top: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.30),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  '选择图片来源',
+                  style: TextStyle(
+                    color: Color(0xFFF4FFFC),
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '拍一张参考图，或者从相册上传本地图片。',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.70),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                ImageSourceOption(
+                  icon: Icons.photo_camera_rounded,
+                  title: '拍摄照片',
+                  subtitle: '打开手机相机即时识别',
+                  color: const Color(0xFF8DFFF1),
+                  onTap: () => Navigator.of(context).pop(ImageSource.camera),
+                ),
+                const SizedBox(height: 10),
+                ImageSourceOption(
+                  icon: Icons.photo_library_rounded,
+                  title: '上传本地图片',
+                  subtitle: '从相册选择已有参考图',
+                  color: const Color(0xFFFFC1E1),
+                  onTap: () => Navigator.of(context).pop(ImageSource.gallery),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ImageSourceOption extends StatelessWidget {
+  const ImageSourceOption({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    required this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white.withValues(alpha: 0.10),
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color.withValues(alpha: 0.18),
+                  border: Border.all(color: color.withValues(alpha: 0.42)),
+                ),
+                child: Icon(icon, color: color, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: Color(0xFFF4FFFC),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.68),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.arrow_forward_ios_rounded,
+                color: Colors.white.withValues(alpha: 0.48),
+                size: 16,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class HomeSearchDock extends StatefulWidget {
+  const HomeSearchDock({
+    required this.controller,
+    required this.focusNode,
+    required this.isListening,
+    required this.isPicking,
+    required this.onSubmit,
+    required this.onCameraPressed,
+    required this.onVoicePressed,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool isListening;
+  final bool isPicking;
+  final VoidCallback onSubmit;
+  final VoidCallback onCameraPressed;
+  final VoidCallback onVoicePressed;
+
+  @override
+  State<HomeSearchDock> createState() => _HomeSearchDockState();
+}
+
+class _HomeSearchDockState extends State<HomeSearchDock>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _flow;
+
+  @override
+  void initState() {
+    super.initState();
+    _flow = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 5),
+    )..repeat();
+    widget.focusNode.addListener(_handleFocusChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeSearchDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_handleFocusChange);
+      widget.focusNode.addListener(_handleFocusChange);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_handleFocusChange);
+    _flow.dispose();
+    super.dispose();
+  }
+
+  void _handleFocusChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _flow,
+      builder: (context, child) {
+        return CustomPaint(
+          painter: SearchDockBorderPainter(
+            progress: _flow.value,
+            active: widget.focusNode.hasFocus,
+          ),
+          child: child,
+        );
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(36),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 82),
+            padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(36),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF071335).withValues(alpha: 0.30),
+                  blurRadius: 34,
+                  offset: const Offset(0, 18),
+                ),
+                BoxShadow(
+                  color: const Color(0xFF8DFFF1).withValues(alpha: 0.18),
+                  blurRadius: 28,
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.search_rounded,
+                  color: Color(0xFF617085),
+                  size: 25,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: widget.controller,
+                    focusNode: widget.focusNode,
+                    minLines: 1,
+                    maxLines: 3,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => widget.onSubmit(),
+                    style: const TextStyle(
+                      color: Color(0xFF15243C),
+                      fontSize: 16.5,
+                      height: 1.28,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    decoration: const InputDecoration(
+                      hintText: '描述商品、型号、预算或穿搭场景',
+                      hintStyle: TextStyle(
+                        color: Color(0xFF718091),
+                        fontWeight: FontWeight.w600,
+                      ),
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                HomeSearchActionButton(
+                  tooltip: '拍照搜索',
+                  icon: Icons.photo_camera_rounded,
+                  isLoading: widget.isPicking,
+                  onPressed: widget.isPicking ? null : widget.onCameraPressed,
+                ),
+                HomeSearchActionButton(
+                  tooltip: '语音搜索',
+                  icon: widget.isListening
+                      ? Icons.graphic_eq_rounded
+                      : Icons.mic_rounded,
+                  isActive: widget.isListening,
+                  onPressed: widget.isListening ? null : widget.onVoicePressed,
+                ),
+                HomeSearchActionButton(
+                  tooltip: '提交搜索',
+                  icon: Icons.arrow_upward_rounded,
+                  isPrimary: true,
+                  onPressed: widget.onSubmit,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class HomeSearchActionButton extends StatelessWidget {
+  const HomeSearchActionButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.isPrimary = false,
+    this.isActive = false,
+    this.isLoading = false,
+    super.key,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final bool isPrimary;
+  final bool isActive;
+  final bool isLoading;
+
+  @override
+  Widget build(BuildContext context) {
+    final foreground =
+        isPrimary ? const Color(0xFF061513) : const Color(0xFF26364E);
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onPressed,
+            child: Ink(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: isPrimary || isActive
+                    ? const LinearGradient(
+                        colors: [
+                          Color(0xFF8DFFF1),
+                          Color(0xFFFFC1E1),
+                          Color(0xFFFFE18A),
+                        ],
+                      )
+                    : null,
+                color: isPrimary || isActive
+                    ? null
+                    : const Color(0xFFEAF2F7).withValues(alpha: 0.92),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.70),
+                ),
+              ),
+              child: Center(
+                child: isLoading
+                    ? SizedBox(
+                        width: 17,
+                        height: 17,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: foreground,
+                        ),
+                      )
+                    : Icon(icon, size: 20, color: foreground),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SearchDockBorderPainter extends CustomPainter {
+  SearchDockBorderPainter({
+    required this.progress,
+    required this.active,
+  });
+
+  final double progress;
+  final bool active;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(
+      rect.deflate(2),
+      const Radius.circular(36),
+    );
+    final colors = [
+      const Color(0xFF8DFFF1).withValues(alpha: active ? 0.98 : 0.78),
+      const Color(0xFF8EA7FF).withValues(alpha: active ? 0.95 : 0.72),
+      const Color(0xFFFF90CA).withValues(alpha: active ? 0.95 : 0.70),
+      const Color(0xFFFFD36C).withValues(alpha: active ? 0.95 : 0.72),
+      const Color(0xFFA6FF80).withValues(alpha: active ? 0.90 : 0.66),
+      const Color(0xFF8DFFF1).withValues(alpha: active ? 0.98 : 0.78),
+    ];
+
+    final glow = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = active ? 12 : 9
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 13)
+      ..shader = SweepGradient(
+        colors: colors,
+        transform: GradientRotation(progress * 2 * pi),
+      ).createShader(rect);
+    canvas.drawRRect(rrect, glow);
+
+    final stroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = active ? 2.8 : 2.2
+      ..shader = SweepGradient(
+        colors: colors,
+        transform: GradientRotation((progress + 0.18) * 2 * pi),
+      ).createShader(rect);
+    canvas.drawRRect(rrect, stroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant SearchDockBorderPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.active != active;
+  }
+}
+
+class HomeHistoryDrawer extends StatelessWidget {
+  const HomeHistoryDrawer({
+    required this.onNewChat,
+    super.key,
+  });
+
+  final VoidCallback onNewChat;
+
+  static const _historyItems = [
+    '白色跑鞋 500 以内',
+    '通勤小白鞋对比',
+    '赛里木湖拍照穿搭',
+    '黑色板鞋有货优先',
+    '轻便徒步鞋推荐',
+    '同款运动鞋找低价',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final drawerWidth = min(MediaQuery.sizeOf(context).width * 0.84, 336.0);
+    return Drawer(
+      width: drawerWidth,
+      elevation: 0,
+      backgroundColor: Colors.transparent,
+      child: ClipRRect(
+        borderRadius: const BorderRadius.horizontal(right: Radius.circular(28)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            color: Colors.white.withValues(alpha: 0.94),
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const RobotLogo(size: 40),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            '比价助手',
+                            style: TextStyle(
+                              color: Color(0xFF111827),
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '收起',
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(
+                            Icons.keyboard_double_arrow_left_rounded,
+                            color: Color(0xFF2D3748),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    HomeDrawerPill(
+                      icon: Icons.edit_rounded,
+                      title: '新对话',
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        onNewChat();
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F5F8),
+                        borderRadius: BorderRadius.circular(22),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(
+                            Icons.search_rounded,
+                            color: Color(0xFF4B5563),
+                          ),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '搜索历史对话',
+                              style: TextStyle(
+                                color: Color(0xFF4B5563),
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 26),
+                    Row(
+                      children: [
+                        const Text(
+                          '最近',
+                          style: TextStyle(
+                            color: Color(0xFF6B7280),
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          color: Colors.black.withValues(alpha: 0.46),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: ListView.builder(
+                        padding: EdgeInsets.zero,
+                        itemCount: _historyItems.length,
+                        itemBuilder: (context, index) {
+                          return HistoryConversationTile(
+                            title: _historyItems[index],
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 24,
+                          backgroundColor: const Color(0xFF7890A0),
+                          child: Text(
+                            'L',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.96),
+                              fontWeight: FontWeight.w900,
+                              fontSize: 20,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Luyang',
+                                style: TextStyle(
+                                  color: Color(0xFF111827),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                '本地演示账号',
+                                style: TextStyle(
+                                  color: Color(0xFF6B7280),
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '设置',
+                          onPressed: () {},
+                          icon: const Icon(
+                            Icons.settings_rounded,
+                            color: Color(0xFF111827),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class HomeDrawerPill extends StatelessWidget {
+  const HomeDrawerPill({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFFF0F0F2),
+      borderRadius: BorderRadius.circular(24),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+          child: Row(
+            children: [
+              Icon(icon, color: const Color(0xFF111827), size: 25),
+              const SizedBox(width: 14),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Color(0xFF111827),
+                  fontSize: 20,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class HistoryConversationTile extends StatelessWidget {
+  const HistoryConversationTile({
+    required this.title,
+    super.key,
+  });
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => Navigator.of(context).pop(),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFF111827),
+                  fontSize: 16.5,
+                  height: 1.2,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            Icon(
+              Icons.more_vert_rounded,
+              color: Colors.black.withValues(alpha: 0.54),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
