@@ -1,4 +1,3 @@
-export const SEARCH_PROVIDER = 'SEARCH_PROVIDER';
 import { ProductProfileResult } from '../model/model-adapter.interface';
 
 export const SEARCH_PROVIDER = Symbol('SEARCH_PROVIDER');

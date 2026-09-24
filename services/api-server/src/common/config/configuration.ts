@@ -6,6 +6,7 @@ export default () => ({
     jwtExpiresSeconds: Number(process.env.JWT_EXPIRES_SECONDS ?? 60 * 60 * 24 * 30),
   },
   searchProvider: process.env.SEARCH_PROVIDER ?? 'mock',
+  productDataProvider: process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock',
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture',
     enabledPlatforms: process.env.MARKETPLACE_ENABLED_PLATFORMS ?? 'taobao,douyin,pdd,dewu,jd',
@@ -28,7 +29,8 @@ export default () => ({
     jd: {
       apiBaseUrl: process.env.MARKETPLACE_JD_API_BASE_URL,
       apiKey: process.env.MARKETPLACE_JD_API_KEY,
-  productDataProvider: process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock',
+    },
+  },
   ann: {
     provider: process.env.ANN_PROVIDER ?? 'sqlite_vec',
     topK: Number(process.env.ANN_TOP_K ?? 50),

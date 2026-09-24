@@ -2,7 +2,6 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from '@nes
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
-import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
 import { MODEL_ADAPTER, ModelAdapter, ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
@@ -26,8 +25,6 @@ interface SearchResult {
 export class TurnsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly model: MockModelAdapterService,
-    @Inject(SEARCH_PROVIDER) private readonly searchProvider: SearchProvider,
     @Inject(MODEL_ADAPTER)
     private readonly model: ModelAdapter,
     @Inject(SEARCH_PROVIDER)

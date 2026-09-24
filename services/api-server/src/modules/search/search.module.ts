@@ -4,10 +4,13 @@ import { FixtureMarketplaceAdapterService } from '../../adapters/marketplace/fix
 import { MarketplaceAggregateSearchProviderService } from '../../adapters/marketplace/marketplace-aggregate-search-provider.service';
 import { OfficialApiMarketplaceAdapterService } from '../../adapters/marketplace/official-api-marketplace-adapter.service';
 import { MockSearchProviderService } from '../../adapters/search-provider/mock-search-provider.service';
-import { SEARCH_PROVIDER } from '../../adapters/search-provider/search-provider.interface';
+import { SEARCH_PROVIDER, SearchProvider } from '../../adapters/search-provider/search-provider.interface';
+import { LocalProductSearchProviderService } from '../product-pool/application/local-product-search-provider.service';
+import { ProductPoolModule } from '../product-pool/product-pool.module';
 import { SearchController } from './controllers/search.controller';
 
 @Module({
+  imports: [ProductPoolModule],
   controllers: [SearchController],
   providers: [
     MockSearchProviderService,
@@ -16,36 +19,36 @@ import { SearchController } from './controllers/search.controller';
     MarketplaceAggregateSearchProviderService,
     {
       provide: SEARCH_PROVIDER,
-      inject: [ConfigService, MockSearchProviderService, MarketplaceAggregateSearchProviderService],
+      inject: [
+        ConfigService,
+        MockSearchProviderService,
+        LocalProductSearchProviderService,
+        MarketplaceAggregateSearchProviderService,
+      ],
       useFactory: (
         config: ConfigService,
         mockProvider: MockSearchProviderService,
+        localProductPoolProvider: LocalProductSearchProviderService,
         marketplaceProvider: MarketplaceAggregateSearchProviderService,
-      ) => {
-        return config.get<string>('searchProvider') === 'marketplace' ? marketplaceProvider : mockProvider;
-      },
-    },
-  ],
-  exports: [SEARCH_PROVIDER, MockSearchProviderService, MarketplaceAggregateSearchProviderService],
-import { ProductPoolModule } from '../product-pool/product-pool.module';
-import { LocalProductSearchProviderService } from '../product-pool/application/local-product-search-provider.service';
+      ): SearchProvider => {
+        const provider =
+          config.get<string>('productDataProvider') ??
+          config.get<string>('searchProvider') ??
+          process.env.PRODUCT_DATA_PROVIDER ??
+          process.env.SEARCH_PROVIDER ??
+          'mock';
 
-@Module({
-  imports: [ProductPoolModule],
-  providers: [
-    MockSearchProviderService,
-    {
-      provide: SEARCH_PROVIDER,
-      useFactory: (
-        mockSearch: MockSearchProviderService,
-        localProductPoolSearch: LocalProductSearchProviderService,
-      ) => {
-        const provider = process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock';
-        return provider === 'local_product_pool' ? localProductPoolSearch : mockSearch;
+        if (provider === 'local_product_pool') return localProductPoolProvider;
+        if (provider === 'marketplace') return marketplaceProvider;
+        return mockProvider;
       },
-      inject: [MockSearchProviderService, LocalProductSearchProviderService],
     },
   ],
-  exports: [MockSearchProviderService, SEARCH_PROVIDER],
+  exports: [
+    SEARCH_PROVIDER,
+    MockSearchProviderService,
+    LocalProductSearchProviderService,
+    MarketplaceAggregateSearchProviderService,
+  ],
 })
 export class SearchModule {}
