@@ -13,6 +13,7 @@ import { CandidatesService } from '../../candidates/application/candidates.servi
 import { SuggestionsService } from '../../suggestions/application/suggestions.service';
 import { ConversationContextService } from '../../conversation/application/conversation-context.service';
 import { FilterStateService } from '../../conversation/application/filter-state.service';
+import { UserMemoryExtractionService } from '../../user-memory/application/user-memory-extraction.service';
 import { CreateTurnDto } from '../dto/create-turn.dto';
 
 interface SearchResult {
@@ -33,6 +34,7 @@ export class TurnsService {
     private readonly suggestionsService: SuggestionsService,
     private readonly conversationContext: ConversationContextService,
     private readonly filterState: FilterStateService,
+    private readonly userMemoryExtraction: UserMemoryExtractionService,
   ) {}
 
   async createTurn(sessionId: string, dto: CreateTurnDto) {
@@ -184,6 +186,14 @@ export class TurnsService {
       schemaVersion: context.profileSchema.version,
       outputSchemaVersion: context.outputSchema.version,
     });
+    const memoryProposals = session.userId
+      ? await this.userMemoryExtraction.createProposalsFromTurn({
+          userId: session.userId,
+          sessionId,
+          turnIndex: nextTurnIndex,
+          message: dto.message,
+        })
+      : [];
 
     const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
     const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
@@ -203,6 +213,11 @@ export class TurnsService {
         outputSchemaVersion: context.outputSchema.version,
         summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
         recentMessageCount: context.recentMessages.length,
+        userMemoryContextIncluded: context.userMemoryContext !== null && context.userMemoryContext !== undefined,
+      },
+      memoryProposals: {
+        createdCount: memoryProposals.length,
+        items: memoryProposals,
       },
       session: {
         sessionId,

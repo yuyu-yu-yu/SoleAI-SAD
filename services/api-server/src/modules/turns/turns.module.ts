@@ -5,6 +5,7 @@ import { FallbackModule } from '../fallback/fallback.module';
 import { CandidatesModule } from '../candidates/candidates.module';
 import { SuggestionsModule } from '../suggestions/suggestions.module';
 import { ConversationModule } from '../conversation/conversation.module';
+import { UserMemoryModule } from '../user-memory/user-memory.module';
 import { TurnsService } from './application/turns.service';
 import { TurnsController } from './controllers/turns.controller';
 
@@ -16,6 +17,7 @@ import { TurnsController } from './controllers/turns.controller';
     CandidatesModule,
     SuggestionsModule,
     ConversationModule,
+    UserMemoryModule,
   ],
   controllers: [TurnsController],
   providers: [TurnsService],

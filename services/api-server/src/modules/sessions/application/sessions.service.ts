@@ -9,11 +9,16 @@ import {
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
+import { UserMemoryContextService } from '../../user-memory/application/user-memory-context.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 
 interface SearchResult {
   candidates: CandidateSeed[];
   fallback: ReturnType<FallbackService['buildFallbackReason']> | null;
+}
+
+interface CreateSessionOptions {
+  userId?: string | null;
 }
 
 @Injectable()
@@ -25,9 +30,10 @@ export class SessionsService {
     @Inject(SEARCH_PROVIDER)
     private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
+    private readonly userMemoryContext: UserMemoryContextService,
   ) {}
 
-  async createSession(dto: CreateSessionDto) {
+  async createSession(dto: CreateSessionDto, options: CreateSessionOptions = {}) {
     this.validateCreateSessionDto(dto);
 
     const asset = await this.prisma.imageAsset.findUnique({ where: { id: dto.assetId } });
@@ -35,10 +41,20 @@ export class SessionsService {
 
     const sessionId = createId('sess');
     const profile = await this.model.identifyShoe({ assetId: dto.assetId });
+    const category = dto.categoryHint ?? 'shoe';
+    const userMemoryFilter = options.userId
+      ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
+      : {};
+    const initialFilter: Record<string, unknown> = {
+      sortRule: 'price_asc',
+      stockOnly: false,
+      ...userMemoryFilter,
+    };
     const searchResult = await this.searchShoesWithFallback({
       keywords: profile.keywords,
       profile,
       assetId: dto.assetId,
+      filters: initialFilter,
     });
     const { candidates, fallback } = searchResult;
     const candidateSnapshotId = createId('cand_snap');
@@ -47,11 +63,12 @@ export class SessionsService {
       data: {
         id: sessionId,
         assetId: asset.id,
-        status: 'ready',
+        userId: options.userId ?? null,
+        status: fallback ? 'degraded_ready' : 'ready',
         stage: 'candidate_ready',
         entrySource: dto.entrySource ?? 'android_app',
-        categoryHint: dto.categoryHint ?? 'shoe',
-        degraded: false,
+        categoryHint: category,
+        degraded: fallback !== null,
         currentTurnIndex: 0,
         profileSnapshot: {
           create: {
@@ -79,7 +96,11 @@ export class SessionsService {
             turnIndex: 0,
             stockOnly: false,
             sortRule: 'price_asc',
-            rawJson: toJsonString({}),
+            platform:
+              this.toStringArray(initialFilter.platformsInclude).length === 1
+                ? this.toStringArray(initialFilter.platformsInclude)[0]
+                : null,
+            rawJson: toJsonString(initialFilter),
           },
         },
         candidateSnapshots: {
@@ -88,7 +109,7 @@ export class SessionsService {
             turnIndex: 0,
             degraded: fallback !== null,
             appliedFilterJson: toJsonString({
-              sortRule: 'price_asc',
+              ...initialFilter,
               fallbackReason: fallback?.reason ?? null,
             }),
             items: {
@@ -150,6 +171,7 @@ export class SessionsService {
         stage: session.stage,
         currentTurnIndex: session.currentTurnIndex,
         entrySource: session.entrySource,
+        userId: session.userId,
         startedAt: session.startedAt.toISOString(),
         lastActiveAt: session.lastActiveAt.toISOString(),
         degraded: session.degraded,

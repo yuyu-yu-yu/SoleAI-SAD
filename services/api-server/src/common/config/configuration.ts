@@ -1,6 +1,10 @@
 export default () => ({
   port: Number(process.env.API_SERVER_PORT ?? process.env.PORT ?? 3000),
   databaseUrl: process.env.DATABASE_URL,
+  auth: {
+    jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-before-deploy',
+    jwtExpiresSeconds: Number(process.env.JWT_EXPIRES_SECONDS ?? 60 * 60 * 24 * 30),
+  },
   searchProvider: process.env.SEARCH_PROVIDER ?? 'mock',
   productDataProvider: process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock',
   ann: {
