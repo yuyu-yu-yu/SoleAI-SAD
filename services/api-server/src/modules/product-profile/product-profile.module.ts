@@ -3,9 +3,10 @@ import { MockModelAdapterService } from '../../adapters/model/mock-model-adapter
 import { MODEL_ADAPTER } from '../../adapters/model/model-adapter.interface';
 import { OpenAiCompatibleModelAdapterService } from '../../adapters/model/openai-compatible-model-adapter.service';
 import { AssetsModule } from '../assets/assets.module';
+import { PromptAssetsModule } from '../prompt-assets/prompt-assets.module';
 
 @Module({
-  imports: [AssetsModule],
+  imports: [AssetsModule, PromptAssetsModule],
   providers: [
     MockModelAdapterService,
     OpenAiCompatibleModelAdapterService,

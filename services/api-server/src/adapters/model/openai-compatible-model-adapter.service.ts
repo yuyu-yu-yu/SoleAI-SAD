@@ -5,12 +5,17 @@ import { StorageAdapter } from '../storage/storage-adapter.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../storage/storage.constants';
 import {
   CandidateVisualVerificationInput,
+  ConversationIntent,
+  ConversationTurnParseInput,
+  ConversationTurnParseResult,
   ModelAdapter,
   ProductProfileResult,
   ProductTagInput,
   ProductTagResult,
 } from './model-adapter.interface';
 import { MockModelAdapterService } from './mock-model-adapter.service';
+import { ProfileSchemaRegistryService } from '../../modules/prompt-assets/application/profile-schema-registry.service';
+import { PromptRegistryService } from '../../modules/prompt-assets/application/prompt-registry.service';
 
 type ChatMessage =
   | { role: 'system' | 'assistant'; content: string }
@@ -40,6 +45,8 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     @Inject(OBJECT_STORAGE_ADAPTER)
     private readonly storage: StorageAdapter,
     private readonly fallback: MockModelAdapterService,
+    private readonly promptRegistry: PromptRegistryService,
+    private readonly profileSchemaRegistry: ProfileSchemaRegistryService,
   ) {}
 
   async identifyShoe(input: { assetId: string }): Promise<ProductProfileResult> {
@@ -48,6 +55,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
 
     const imageUrl = await this.getImageUrlForAsset(input.assetId);
     if (!imageUrl || imageUrl.startsWith('mock://')) return this.fallback.identifyShoe(input);
+    const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
 
     const result = await this.callJsonCompletion({
       ...vision,
@@ -55,8 +63,11 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       messages: [
         {
           role: 'system',
-          content:
+          content: [
             'You identify shoe products from images. Return strict JSON only. Do not invent fields.',
+            `Use product profile schema version ${profileSchema.version}.`,
+            JSON.stringify(profileSchema.schema),
+          ].join('\n'),
         },
         {
           role: 'user',
@@ -72,30 +83,66 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       ],
     });
 
-    return this.normalizeProfileResult(result, 'vision_user_image');
+    return this.normalizeProfileResult(result, 'vision_user_image', profileSchema.version);
   }
 
   async parseRefineMessage(input: { message: string }) {
-    const chat = this.resolveChatConfig();
-    if (!chat) return this.fallback.parseRefineMessage(input);
-
-    const result = await this.callJsonCompletion({
-      ...chat,
-      maxTokens: 500,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Parse shopping filter text into controlled JSON only. Allowed fields: priceMin, priceMax, platformsInclude, platformsExclude, stockOnly, urgentDeliveryPreferred, timeConstraintDays, color, brand, sortRule.',
-        },
-        { role: 'user', content: input.message },
-      ],
+    const parsed = await this.parseConversationTurn({
+      sessionId: 'single_turn',
+      turnIndex: 0,
+      latestUserMessage: input.message,
+      productProfile: null,
+      effectiveFilter: {},
+      conversationSummary: null,
+      recentMessages: [],
+      candidateSummary: [],
+      prompt: this.promptRegistry.getConversationPrompt('shoe'),
+      outputSchema: this.promptRegistry.getFilterOutputSchema(),
+      profileSchema: this.profileSchemaRegistry.getProfileSchema('shoe'),
     });
 
     return {
       ...this.fallback.parseFilterFromText(input.message),
-      ...this.sanitizeFilter(result),
+      ...parsed.filterPatch,
     };
+  }
+
+  async parseConversationTurn(input: ConversationTurnParseInput): Promise<ConversationTurnParseResult> {
+    const chat = this.resolveChatConfig();
+    if (!chat) return this.fallback.parseConversationTurn(input);
+
+    const result = await this.callJsonCompletion({
+      ...chat,
+      maxTokens: 900,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            input.prompt.systemPrompt,
+            `Output schema version: ${input.outputSchema.version}`,
+            JSON.stringify(input.outputSchema.schema),
+          ].join('\n\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            task: 'parse_conversation_turn',
+            sessionId: input.sessionId,
+            turnIndex: input.turnIndex,
+            profileSchemaVersion: input.profileSchema.version,
+            profileSchema: input.profileSchema.schema,
+            productProfile: input.productProfile,
+            currentEffectiveFilter: input.effectiveFilter,
+            conversationSummary: input.conversationSummary,
+            recentMessages: input.recentMessages,
+            candidateSummary: input.candidateSummary,
+            latestUserMessage: input.latestUserMessage,
+          }),
+        },
+      ],
+    });
+
+    return this.normalizeConversationParseResult(result, input);
   }
 
   async tagProduct(input: ProductTagInput): Promise<ProductTagResult> {
@@ -106,8 +153,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       `Title: ${input.title}`,
       `Platform: ${input.platform ?? 'unknown'}`,
       `Brand hint: ${input.brandHint ?? 'unknown'}`,
-      'Return JSON with: category, brand, modelLine, colorFamily, colorway, shoeType, keywords, confidence.',
+      'Return JSON with fields defined by the shoe profile schema.',
     ].join('\n');
+    const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
 
     const usableImageUrl = input.imageUrl && !input.imageUrl.startsWith('mock://') ? input.imageUrl : null;
     const content: ChatMessage['content'] = usableImageUrl
@@ -123,14 +171,17 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       messages: [
         {
           role: 'system',
-          content:
+          content: [
             'You tag shoe product catalog entries. Return strict JSON only. Keep modelLine stable and concise.',
+            `Use product profile schema version ${profileSchema.version}.`,
+            JSON.stringify(profileSchema.schema),
+          ].join('\n'),
         },
         { role: 'user', content },
       ],
     });
 
-    return this.normalizeTagResult(result, input);
+    return this.normalizeTagResult(result, input, profileSchema.version);
   }
 
   async verifyCandidateVisualMatch(input: CandidateVisualVerificationInput) {
@@ -145,8 +196,10 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       messages: [
         {
           role: 'system',
-          content:
+          content: [
             'Decide whether a candidate shoe is the same product as the query profile. Return JSON only.',
+            `Use shoe profile schema version ${this.profileSchemaRegistry.getProfileSchema('shoe').version}.`,
+          ].join('\n'),
         },
         {
           role: 'user',
@@ -269,7 +322,37 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     return parsed as Record<string, unknown>;
   }
 
-  private normalizeProfileResult(raw: Record<string, unknown>, source: string): ProductProfileResult {
+  private normalizeConversationParseResult(
+    raw: Record<string, unknown>,
+    input: ConversationTurnParseInput,
+  ): ConversationTurnParseResult {
+    const intent = this.toIntent(raw.intent);
+    const assistantMessage =
+      this.toStringOrNull(raw.assistantMessage) ??
+      (intent === 'ask_clarification' ? '我需要更多信息才能继续筛选。' : '已更新筛选条件。');
+
+    return {
+      intent,
+      filterPatch: this.toObject(raw.filterPatch),
+      filterRemove: this.toStringArray(raw.filterRemove),
+      shouldResetPreviousFilters: raw.shouldResetPreviousFilters === true,
+      assistantMessage,
+      confidence: this.clamp01(this.toNumber(raw.confidence, 0.5)),
+      raw: {
+        provider: 'openai_compatible_chat',
+        promptVersion: input.prompt.version,
+        schemaVersion: input.profileSchema.version,
+        outputSchemaVersion: input.outputSchema.version,
+        modelResult: raw,
+      },
+    };
+  }
+
+  private normalizeProfileResult(
+    raw: Record<string, unknown>,
+    source: string,
+    schemaVersion?: string,
+  ): ProductProfileResult {
     const tag = this.normalizeTagLike(raw);
     return {
       category: tag.category ?? 'running_shoes',
@@ -284,11 +367,15 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       sceneTags: this.toStringArray(raw.sceneTags),
       keywords: tag.keywords.length > 0 ? tag.keywords : ['shoe'],
       confidence: tag.confidence,
-      raw: { provider: 'openai_compatible_vision', source, raw },
+      raw: { provider: 'openai_compatible_vision', source, schemaVersion, raw },
     };
   }
 
-  private normalizeTagResult(raw: Record<string, unknown>, input: ProductTagInput): ProductTagResult {
+  private normalizeTagResult(
+    raw: Record<string, unknown>,
+    input: ProductTagInput,
+    schemaVersion?: string,
+  ): ProductTagResult {
     const tag = this.normalizeTagLike(raw);
     const fallbackTag = this.fallback.inferShoeTags(input.title, input.brandHint ?? null);
     return {
@@ -300,7 +387,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       shoeType: tag.shoeType ?? fallbackTag.shoeType,
       keywords: tag.keywords.length > 0 ? tag.keywords : [input.title],
       confidence: tag.confidence,
-      raw: { provider: 'openai_compatible_vision', raw },
+      raw: { provider: 'openai_compatible_vision', schemaVersion, raw },
     };
   }
 
@@ -341,8 +428,32 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
   }
 
+  private toObject(value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return value as Record<string, unknown>;
+  }
+
+  private toIntent(value: unknown): ConversationIntent {
+    const allowed: ConversationIntent[] = [
+      'refine_filter',
+      'reset_filter',
+      'ask_clarification',
+      'compare_candidates',
+      'explain_result',
+    ];
+    return typeof value === 'string' && allowed.includes(value as ConversationIntent)
+      ? (value as ConversationIntent)
+      : 'ask_clarification';
+  }
+
   private toNumber(value: unknown, fallback: number) {
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  }
+
+  private clamp01(value: number) {
+    if (value < 0) return 0;
+    if (value > 1) return 1;
+    return value;
   }
 
   private toOptionalNumber(value: unknown) {
