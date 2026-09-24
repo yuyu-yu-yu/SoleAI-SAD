@@ -20,9 +20,36 @@ model ImageAsset {
   sessions                  QuerySession[]
 }
 
+model User {
+  id              String               @id
+  email           String               @unique
+  displayName     String?
+  status          String               @default("active")
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  credential      UserCredential?
+  sessions        QuerySession[]
+  profileBlocks   UserProfileBlock[]
+  profileIndexes  UserProfileIndex[]
+  memoryProposals UserMemoryProposal[]
+  auditLogs       UserMemoryAuditLog[]
+}
+
+model UserCredential {
+  id           String   @id
+  userId       String   @unique
+  passwordHash String
+  passwordSalt String
+  algorithm    String   @default("scrypt")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id])
+}
+
 model QuerySession {
   id                 String                   @id
   assetId            String
+  userId             String?
   status             String
   stage              String
   entrySource        String
@@ -32,6 +59,7 @@ model QuerySession {
   startedAt          DateTime                 @default(now())
   lastActiveAt       DateTime                 @updatedAt
   imageAsset         ImageAsset               @relation(fields: [assetId], references: [id])
+  user               User?                    @relation(fields: [userId], references: [id])
   profileSnapshot    ProductProfileSnapshot?
   turns              SessionTurn[]
   filterSnapshots    FilterSnapshot[]
@@ -39,6 +67,9 @@ model QuerySession {
   fallbackSnapshots  FallbackSnapshot[]
   conversationMessages ConversationMessage[]
   conversationSummaries ConversationSummary[]
+  memoryProposals      UserMemoryProposal[]
+
+  @@index([userId])
 }
 
 model ProductProfileSnapshot {
@@ -93,6 +124,82 @@ model ConversationSummary {
   session          QuerySession @relation(fields: [sessionId], references: [id])
 
   @@index([sessionId, coveredTurnIndex])
+}
+
+model UserProfileBlock {
+  id            String             @id
+  userId        String
+  blockType     String
+  scope         String             @default("global")
+  payloadJson   String             @default("{}")
+  source        String
+  confidence    Float              @default(1)
+  sensitivity   String             @default("low")
+  schemaVersion String
+  status        String             @default("active")
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  user          User               @relation(fields: [userId], references: [id])
+  indexes       UserProfileIndex[]
+
+  @@index([userId, blockType])
+  @@index([userId, scope, status])
+}
+
+model UserProfileIndex {
+  id        String           @id
+  userId    String
+  blockId   String
+  key       String
+  value     String
+  scope     String           @default("global")
+  blockType String
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id])
+  block     UserProfileBlock @relation(fields: [blockId], references: [id])
+
+  @@index([userId, key, value])
+  @@index([blockId])
+}
+
+model UserMemoryProposal {
+  id            String        @id
+  userId        String
+  sessionId     String?
+  turnIndex     Int?
+  blockType     String
+  scope         String        @default("global")
+  payloadJson   String        @default("{}")
+  sourceText    String?
+  reason        String?
+  status        String        @default("pending")
+  confidence    Float         @default(0.7)
+  sensitivity   String        @default("low")
+  schemaVersion String
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  user          User          @relation(fields: [userId], references: [id])
+  session       QuerySession? @relation(fields: [sessionId], references: [id])
+
+  @@index([userId, status])
+  @@index([sessionId])
+}
+
+model UserMemoryAuditLog {
+  id         String   @id
+  userId     String
+  blockId    String?
+  proposalId String?
+  action     String
+  source     String
+  beforeJson String   @default("{}")
+  afterJson  String   @default("{}")
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([blockId])
+  @@index([proposalId])
 }
 
 model FilterSnapshot {

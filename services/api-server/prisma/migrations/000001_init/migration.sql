@@ -10,9 +10,30 @@ CREATE TABLE IF NOT EXISTS "ImageAsset" (
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS "User" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "email" TEXT NOT NULL,
+    "displayName" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS "UserCredential" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "userId" TEXT NOT NULL,
+    "passwordHash" TEXT NOT NULL,
+    "passwordSalt" TEXT NOT NULL,
+    "algorithm" TEXT NOT NULL DEFAULT 'scrypt',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "UserCredential_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS "QuerySession" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "assetId" TEXT NOT NULL,
+    "userId" TEXT,
     "status" TEXT NOT NULL,
     "stage" TEXT NOT NULL,
     "entrySource" TEXT NOT NULL,
@@ -21,7 +42,8 @@ CREATE TABLE IF NOT EXISTS "QuerySession" (
     "degraded" BOOLEAN NOT NULL DEFAULT false,
     "startedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "lastActiveAt" DATETIME NOT NULL,
-    CONSTRAINT "QuerySession_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES "ImageAsset" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    CONSTRAINT "QuerySession_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES "ImageAsset" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "QuerySession_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS "ProductProfileSnapshot" (
@@ -69,6 +91,68 @@ CREATE TABLE IF NOT EXISTS "ConversationSummary" (
     "coveredTurnIndex" INTEGER NOT NULL,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "ConversationSummary_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "UserProfileBlock" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "userId" TEXT NOT NULL,
+    "blockType" TEXT NOT NULL,
+    "scope" TEXT NOT NULL DEFAULT 'global',
+    "payloadJson" TEXT NOT NULL DEFAULT '{}',
+    "source" TEXT NOT NULL,
+    "confidence" REAL NOT NULL DEFAULT 1,
+    "sensitivity" TEXT NOT NULL DEFAULT 'low',
+    "schemaVersion" TEXT NOT NULL,
+    "status" TEXT NOT NULL DEFAULT 'active',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "UserProfileBlock_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "UserProfileIndex" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "userId" TEXT NOT NULL,
+    "blockId" TEXT NOT NULL,
+    "key" TEXT NOT NULL,
+    "value" TEXT NOT NULL,
+    "scope" TEXT NOT NULL DEFAULT 'global',
+    "blockType" TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "UserProfileIndex_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "UserProfileIndex_blockId_fkey" FOREIGN KEY ("blockId") REFERENCES "UserProfileBlock" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "UserMemoryProposal" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "userId" TEXT NOT NULL,
+    "sessionId" TEXT,
+    "turnIndex" INTEGER,
+    "blockType" TEXT NOT NULL,
+    "scope" TEXT NOT NULL DEFAULT 'global',
+    "payloadJson" TEXT NOT NULL DEFAULT '{}',
+    "sourceText" TEXT,
+    "reason" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'pending',
+    "confidence" REAL NOT NULL DEFAULT 0.7,
+    "sensitivity" TEXT NOT NULL DEFAULT 'low',
+    "schemaVersion" TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "UserMemoryProposal_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "UserMemoryProposal_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "UserMemoryAuditLog" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "userId" TEXT NOT NULL,
+    "blockId" TEXT,
+    "proposalId" TEXT,
+    "action" TEXT NOT NULL,
+    "source" TEXT NOT NULL,
+    "beforeJson" TEXT NOT NULL DEFAULT '{}',
+    "afterJson" TEXT NOT NULL DEFAULT '{}',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "UserMemoryAuditLog_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS "FilterSnapshot" (
@@ -208,10 +292,22 @@ CREATE TABLE IF NOT EXISTS "FallbackSnapshot" (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS "ProductProfileSnapshot_sessionId_key" ON "ProductProfileSnapshot"("sessionId");
+CREATE UNIQUE INDEX IF NOT EXISTS "User_email_key" ON "User"("email");
+CREATE UNIQUE INDEX IF NOT EXISTS "UserCredential_userId_key" ON "UserCredential"("userId");
+CREATE INDEX IF NOT EXISTS "QuerySession_userId_idx" ON "QuerySession"("userId");
 CREATE INDEX IF NOT EXISTS "SessionTurn_sessionId_turnIndex_idx" ON "SessionTurn"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "ConversationMessage_sessionId_turnIndex_idx" ON "ConversationMessage"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "ConversationMessage_sessionId_createdAt_idx" ON "ConversationMessage"("sessionId", "createdAt");
 CREATE INDEX IF NOT EXISTS "ConversationSummary_sessionId_coveredTurnIndex_idx" ON "ConversationSummary"("sessionId", "coveredTurnIndex");
+CREATE INDEX IF NOT EXISTS "UserProfileBlock_userId_blockType_idx" ON "UserProfileBlock"("userId", "blockType");
+CREATE INDEX IF NOT EXISTS "UserProfileBlock_userId_scope_status_idx" ON "UserProfileBlock"("userId", "scope", "status");
+CREATE INDEX IF NOT EXISTS "UserProfileIndex_userId_key_value_idx" ON "UserProfileIndex"("userId", "key", "value");
+CREATE INDEX IF NOT EXISTS "UserProfileIndex_blockId_idx" ON "UserProfileIndex"("blockId");
+CREATE INDEX IF NOT EXISTS "UserMemoryProposal_userId_status_idx" ON "UserMemoryProposal"("userId", "status");
+CREATE INDEX IF NOT EXISTS "UserMemoryProposal_sessionId_idx" ON "UserMemoryProposal"("sessionId");
+CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_userId_createdAt_idx" ON "UserMemoryAuditLog"("userId", "createdAt");
+CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_blockId_idx" ON "UserMemoryAuditLog"("blockId");
+CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_proposalId_idx" ON "UserMemoryAuditLog"("proposalId");
 CREATE INDEX IF NOT EXISTS "FilterSnapshot_sessionId_turnIndex_idx" ON "FilterSnapshot"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "CandidateSnapshot_sessionId_turnIndex_idx" ON "CandidateSnapshot"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "CandidateItem_snapshotId_idx" ON "CandidateItem"("snapshotId");
