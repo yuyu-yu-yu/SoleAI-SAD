@@ -1,6 +1,10 @@
 export default () => ({
   port: Number(process.env.API_SERVER_PORT ?? process.env.PORT ?? 3000),
   databaseUrl: process.env.DATABASE_URL,
+  auth: {
+    jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-before-deploy',
+    jwtExpiresSeconds: Number(process.env.JWT_EXPIRES_SECONDS ?? 60 * 60 * 24 * 30),
+  },
   searchProvider: process.env.SEARCH_PROVIDER ?? 'mock',
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture',
@@ -24,6 +28,35 @@ export default () => ({
     jd: {
       apiBaseUrl: process.env.MARKETPLACE_JD_API_BASE_URL,
       apiKey: process.env.MARKETPLACE_JD_API_KEY,
+  productDataProvider: process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock',
+  ann: {
+    provider: process.env.ANN_PROVIDER ?? 'sqlite_vec',
+    topK: Number(process.env.ANN_TOP_K ?? 50),
+    minScore: Number(process.env.ANN_MIN_SCORE ?? 0.72),
+  },
+  embedding: {
+    provider: process.env.EMBEDDING_PROVIDER ?? 'hash',
+    modelName: process.env.EMBEDDING_MODEL_NAME ?? 'hash-image-text-512',
+    baseUrl: process.env.EMBEDDING_API_BASE_URL,
+    apiKey: process.env.EMBEDDING_API_KEY,
+    dimension: Number(process.env.EMBEDDING_DIMENSION ?? 512),
+  },
+  modelProviders: {
+    vision: {
+      provider:
+        process.env.VISION_PROVIDER ??
+        (process.env.MODEL_3 ? 'volcengine_ark' : process.env.MODEL_PROVIDER ?? 'mock'),
+      baseUrl: process.env.VISION_MODEL_BASE_URL ?? process.env.BASE_URL_3,
+      modelName: process.env.VISION_MODEL_NAME ?? process.env.MODEL_3,
+      apiKey: process.env.VISION_MODEL_API_KEY ?? process.env.OPENAI_API_KEY_3,
+    },
+    chat: {
+      provider:
+        process.env.CHAT_PROVIDER ??
+        (process.env.MODEL_2 ? 'deepseek' : process.env.MODEL_PROVIDER ?? 'mock'),
+      baseUrl: process.env.CHAT_MODEL_BASE_URL ?? process.env.BASE_URL_2,
+      modelName: process.env.CHAT_MODEL_NAME ?? process.env.MODEL_2,
+      apiKey: process.env.CHAT_MODEL_API_KEY ?? process.env.OPENAI_API_KEY_2,
     },
   },
   objectStorage: {

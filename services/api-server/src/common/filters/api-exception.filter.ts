@@ -30,6 +30,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     details?: Record<string, unknown>;
   } {
     if (!(exception instanceof HttpException)) {
+      console.error(exception);
       return {
         status: HttpStatus.INTERNAL_SERVER_ERROR,
         code: 'INTERNAL_SERVER_ERROR',

@@ -3,17 +3,23 @@ import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
 import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
+import { MODEL_ADAPTER, ModelAdapter, ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
   SEARCH_PROVIDER,
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
+import { UserMemoryContextService } from '../../user-memory/application/user-memory-context.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 
 interface SearchResult {
   candidates: CandidateSeed[];
   fallback: ReturnType<FallbackService['buildFallbackReason']> | null;
+}
+
+interface CreateSessionOptions {
+  userId?: string | null;
 }
 
 @Injectable()
@@ -22,10 +28,15 @@ export class SessionsService {
     private readonly prisma: PrismaService,
     private readonly model: MockModelAdapterService,
     @Inject(SEARCH_PROVIDER) private readonly searchProvider: SearchProvider,
+    @Inject(MODEL_ADAPTER)
+    private readonly model: ModelAdapter,
+    @Inject(SEARCH_PROVIDER)
+    private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
+    private readonly userMemoryContext: UserMemoryContextService,
   ) {}
 
-  async createSession(dto: CreateSessionDto) {
+  async createSession(dto: CreateSessionDto, options: CreateSessionOptions = {}) {
     this.validateCreateSessionDto(dto);
 
     const asset = await this.prisma.imageAsset.findUnique({ where: { id: dto.assetId } });
@@ -33,7 +44,21 @@ export class SessionsService {
 
     const sessionId = createId('sess');
     const profile = await this.model.identifyShoe({ assetId: dto.assetId });
-    const searchResult = await this.searchShoesWithFallback({ keywords: profile.keywords });
+    const category = dto.categoryHint ?? 'shoe';
+    const userMemoryFilter = options.userId
+      ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
+      : {};
+    const initialFilter: Record<string, unknown> = {
+      sortRule: 'price_asc',
+      stockOnly: false,
+      ...userMemoryFilter,
+    };
+    const searchResult = await this.searchShoesWithFallback({
+      keywords: profile.keywords,
+      profile,
+      assetId: dto.assetId,
+      filters: initialFilter,
+    });
     const { candidates, fallback } = searchResult;
     const candidateSnapshotId = createId('cand_snap');
 
@@ -41,11 +66,12 @@ export class SessionsService {
       data: {
         id: sessionId,
         assetId: asset.id,
-        status: 'ready',
+        userId: options.userId ?? null,
+        status: fallback ? 'degraded_ready' : 'ready',
         stage: 'candidate_ready',
         entrySource: dto.entrySource ?? 'android_app',
-        categoryHint: dto.categoryHint ?? 'shoe',
-        degraded: false,
+        categoryHint: category,
+        degraded: fallback !== null,
         currentTurnIndex: 0,
         profileSnapshot: {
           create: {
@@ -58,7 +84,13 @@ export class SessionsService {
             styleTagsJson: toJsonArrayString(profile.styleTags),
             sceneTagsJson: toJsonArrayString(profile.sceneTags),
             confidence: profile.confidence,
-            rawJson: toJsonString(profile.raw),
+            rawJson: toJsonString({
+              ...profile.raw,
+              modelLine: profile.modelLine ?? null,
+              colorFamily: profile.colorFamily ?? null,
+              colorway: profile.colorway ?? null,
+              shoeType: profile.shoeType ?? null,
+            }),
           },
         },
         filterSnapshots: {
@@ -67,7 +99,11 @@ export class SessionsService {
             turnIndex: 0,
             stockOnly: false,
             sortRule: 'price_asc',
-            rawJson: toJsonString({}),
+            platform:
+              this.toStringArray(initialFilter.platformsInclude).length === 1
+                ? this.toStringArray(initialFilter.platformsInclude)[0]
+                : null,
+            rawJson: toJsonString(initialFilter),
           },
         },
         candidateSnapshots: {
@@ -76,7 +112,7 @@ export class SessionsService {
             turnIndex: 0,
             degraded: fallback !== null,
             appliedFilterJson: toJsonString({
-              sortRule: 'price_asc',
+              ...initialFilter,
               fallbackReason: fallback?.reason ?? null,
             }),
             items: {
@@ -126,7 +162,9 @@ export class SessionsService {
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
     const profile = session.profileSnapshot;
+    const profileRaw = profile ? fromJson<Record<string, unknown>>(profile.rawJson, {}) : {};
     const activeFilter = session.filterSnapshots[0] ?? null;
+    const activeFilterRaw = activeFilter ? fromJson<Record<string, unknown>>(activeFilter.rawJson, {}) : {};
     const candidateSnapshot = session.candidateSnapshots[0] ?? null;
 
     return {
@@ -136,6 +174,7 @@ export class SessionsService {
         stage: session.stage,
         currentTurnIndex: session.currentTurnIndex,
         entrySource: session.entrySource,
+        userId: session.userId,
         startedAt: session.startedAt.toISOString(),
         lastActiveAt: session.lastActiveAt.toISOString(),
         degraded: session.degraded,
@@ -144,6 +183,10 @@ export class SessionsService {
         ? {
             category: profile.category,
             brand: profile.brand,
+            modelLine: typeof profileRaw.modelLine === 'string' ? profileRaw.modelLine : null,
+            colorFamily: typeof profileRaw.colorFamily === 'string' ? profileRaw.colorFamily : null,
+            colorway: typeof profileRaw.colorway === 'string' ? profileRaw.colorway : null,
+            shoeType: typeof profileRaw.shoeType === 'string' ? profileRaw.shoeType : null,
             size: profile.size,
             color: profile.color,
             styleTags: fromJson<string[]>(profile.styleTagsJson, []),
@@ -156,6 +199,10 @@ export class SessionsService {
         ? {
             priceMin: activeFilter.priceMin,
             priceMax: activeFilter.priceMax,
+            platformsInclude: this.toStringArray(activeFilterRaw.platformsInclude),
+            platformsExclude: this.toStringArray(activeFilterRaw.platformsExclude),
+            excludedProductIds: this.toStringArray(activeFilterRaw.excludedProductIds),
+            excludedCandidateItemIds: this.toStringArray(activeFilterRaw.excludedCandidateItemIds),
             timeConstraintDays: activeFilter.timeConstraintDays,
             urgentDeliveryPreferred: activeFilter.urgentDeliveryPreferred,
             stockOnly: activeFilter.stockOnly,
@@ -164,6 +211,7 @@ export class SessionsService {
             brand: activeFilter.brand,
             platform: activeFilter.platform,
             sortRule: activeFilter.sortRule,
+            raw: activeFilterRaw,
           }
         : null,
       candidateSummary: candidateSnapshot
@@ -192,6 +240,8 @@ export class SessionsService {
   private async searchShoesWithFallback(input: {
     keywords: string[];
     filters?: Record<string, unknown>;
+    profile?: ProductProfileResult;
+    assetId?: string;
   }): Promise<SearchResult> {
     try {
       const candidates = await this.searchProvider.searchShoes(input);
@@ -211,5 +261,10 @@ export class SessionsService {
         fallback,
       };
     }
+  }
+
+  private toStringArray(value: unknown) {
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
   }
 }

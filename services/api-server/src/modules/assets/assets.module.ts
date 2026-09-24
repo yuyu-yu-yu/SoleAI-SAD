@@ -22,5 +22,6 @@ import { AssetsController } from './controllers/assets.controller';
       inject: [MockStorageAdapterService, TencentCosStorageAdapterService],
     },
   ],
+  exports: [AssetsService, OBJECT_STORAGE_ADAPTER],
 })
 export class AssetsModule {}
