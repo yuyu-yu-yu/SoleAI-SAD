@@ -7,36 +7,87 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'core/api/api_client.dart';
+
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
   defaultValue: 'http://10.0.2.2:3000',
 );
+const backendEnabled = bool.fromEnvironment('ENABLE_BACKEND');
 
 const voiceChannel = MethodChannel('shopping_assistant/voice');
 
-const requirementSubmitter = RequirementSubmitter(apiBaseUrl: apiBaseUrl);
+final requirementSubmitter = RequirementSubmitter(
+  apiBaseUrl: apiBaseUrl,
+  backendEnabled: backendEnabled,
+);
 
 class RequirementSubmitter {
-  const RequirementSubmitter({required this.apiBaseUrl});
+  RequirementSubmitter({
+    required this.apiBaseUrl,
+    required this.backendEnabled,
+  }) : _api = ShoppingApiClient(baseUrl: apiBaseUrl);
 
   final String apiBaseUrl;
+  final bool backendEnabled;
+  final ShoppingApiClient _api;
 
-  Future<void> submitInitialRequirement(String text) async {
-    // TODO: Connect this to the backend LLM entry after the API is ready.
+  Future<List<DemoCandidate>?> submitInitialRequirement(String text) async {
     debugPrint('submit initial requirement to $apiBaseUrl: $text');
+    if (!backendEnabled) return null;
+    try {
+      final candidates = await _api.searchShoesByText(text);
+      return _toDemoCandidates(candidates);
+    } catch (error) {
+      debugPrint('text search fallback to local demo: $error');
+      return null;
+    }
   }
 
-  Future<void> submitSessionTurn({
+  Future<RemoteSessionDraft?> createSessionFromImage({
+    required File imageFile,
+    required ImageSource source,
+  }) async {
+    if (!backendEnabled) return null;
+    try {
+      final asset = await _api.uploadImage(
+        imageFile: imageFile,
+        sourceType: source == ImageSource.camera ? 'camera' : 'album',
+      );
+      final session = await _api.createSession(assetId: asset.assetId);
+      if (session.sessionId.isEmpty) return null;
+      final candidates = await _api.getCandidates(session.sessionId);
+      return RemoteSessionDraft(
+        sessionId: session.sessionId,
+        candidates: _toDemoCandidates(candidates.items),
+      );
+    } catch (error) {
+      debugPrint('image session fallback to local demo: $error');
+      return null;
+    }
+  }
+
+  Future<List<DemoCandidate>?> submitSessionTurn({
     required String sessionId,
     required String text,
   }) async {
-    // TODO: Replace with POST /api/v1/sessions/{sessionId}/turns.
     debugPrint('submit session turn $sessionId to $apiBaseUrl: $text');
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    try {
+      final candidates = await _api.submitTurn(
+        sessionId: sessionId,
+        message: text,
+      );
+      return _toDemoCandidates(candidates.items);
+    } catch (error) {
+      debugPrint('turn fallback to local refine: $error');
+      return null;
+    }
   }
 
-  Future<void> submitVoiceSearch(String text) async {
-    // TODO: Route to the backend LLM search planner when ready.
+  Future<List<DemoCandidate>?> submitVoiceSearch(String text) async {
     debugPrint('submit voice search to $apiBaseUrl: $text');
+    return submitInitialRequirement(text);
   }
 
   Future<String> submitAssistantQuestion(String question) async {
@@ -49,6 +100,102 @@ class RequirementSubmitter {
     // TODO: Replace with POST /api/v1/users/me/preferences or equivalent.
     debugPrint('save shoe size preference to $apiBaseUrl: $shoeSize');
   }
+
+  List<DemoCandidate> _toDemoCandidates(List<BackendCandidateItem> items) {
+    const accents = [
+      Color(0xFF8BFFD9),
+      Color(0xFF9DBBFF),
+      Color(0xFFFFC2CA),
+      Color(0xFFFFD37B),
+      Color(0xFFFFA4D3),
+    ];
+
+    return [
+      for (var index = 0; index < items.length; index += 1)
+        _toDemoCandidate(items[index], accents[index % accents.length]),
+    ];
+  }
+
+  DemoCandidate _toDemoCandidate(BackendCandidateItem item, Color accent) {
+    final matchScore = _scoreFromSummary(item.matchSummary);
+    final material = item.normalizedAttributes['material']?.toString() ??
+        item.normalizedAttributes['shoeType']?.toString() ??
+        '材质待确认';
+    final reason = item.recommendationReason.isNotEmpty
+        ? item.recommendationReason.first
+        : '后端候选';
+    final decisionTags = item.decisionTags.isNotEmpty
+        ? item.decisionTags
+        : [
+            if (item.stockStatus == 'in_stock') '有货',
+            '匹配 ${(matchScore * 100).round()}%',
+          ];
+
+    return DemoCandidate(
+      candidateItemId: item.candidateItemId,
+      title: item.title,
+      platform: item.platformName,
+      amount: item.amount,
+      stockStatus: _stockStatusFromBackend(item.stockStatus),
+      reason: reason,
+      matchScore: matchScore,
+      rating: _ratingFromScore(matchScore),
+      material: material,
+      materialScore: (matchScore * 85 + 8).clamp(60, 96),
+      breathabilityScore: 76,
+      dailyScore: (matchScore * 80 + 12).clamp(58, 95),
+      decisionTags: decisionTags,
+      detailBullets: _detailBullets(item, matchScore),
+      accentColor: accent,
+    );
+  }
+
+  List<String> _detailBullets(BackendCandidateItem item, double matchScore) {
+    final support = item.decisionSupport;
+    return [
+      if (item.recommendationReason.isNotEmpty) item.recommendationReason.first,
+      if (support['priceConclusion'] != null)
+        support['priceConclusion'].toString()
+      else
+        '后端返回价格 ${item.amount.toStringAsFixed(0)} ${item.currency}。',
+      if (support['stockConclusion'] != null)
+        support['stockConclusion'].toString()
+      else
+        '匹配度约 ${(matchScore * 100).round()}%，库存状态为 ${item.stockStatus}。',
+    ];
+  }
+
+  StockStatus _stockStatusFromBackend(String value) {
+    return switch (value) {
+      'in_stock' => StockStatus.inStock,
+      'out_of_stock' => StockStatus.outOfStock,
+      _ => StockStatus.unknown,
+    };
+  }
+
+  double _scoreFromSummary(Map<String, dynamic> summary) {
+    final raw = summary['visualMatchConfidence'] ??
+        summary['annScore'] ??
+        summary['score'] ??
+        summary['matchScore'];
+    if (raw is num) return raw.toDouble().clamp(0, 1);
+    if (raw is String) return (double.tryParse(raw) ?? 0.82).clamp(0, 1);
+    return 0.82;
+  }
+
+  double _ratingFromScore(double score) {
+    return (3.8 + score.clamp(0, 1) * 1.1).clamp(3.8, 4.9);
+  }
+}
+
+class RemoteSessionDraft {
+  const RemoteSessionDraft({
+    required this.sessionId,
+    required this.candidates,
+  });
+
+  final String sessionId;
+  final List<DemoCandidate> candidates;
 }
 
 class UserPreferenceMemory {
@@ -165,7 +312,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
     if (!mounted || text == null) return;
     _promptController.text = text;
     _promptController.selection = TextSelection.collapsed(offset: text.length);
-    await requirementSubmitter.submitVoiceSearch(text);
+    final remoteCandidates = await requirementSubmitter.submitVoiceSearch(text);
     if (!mounted) return;
     _showVoiceMessage('正在按语音描述搜索。');
     await Navigator.of(context).push(
@@ -176,6 +323,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
           child: ResultsPage(
             imageFile: null,
             initialPrompt: text,
+            remoteCandidates: remoteCandidates,
           ),
         ),
       ),
@@ -189,7 +337,8 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       return;
     }
     FocusScope.of(context).unfocus();
-    await requirementSubmitter.submitInitialRequirement(prompt);
+    final remoteCandidates =
+        await requirementSubmitter.submitInitialRequirement(prompt);
     if (!mounted) return;
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
@@ -199,6 +348,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
           child: ResultsPage(
             imageFile: null,
             initialPrompt: prompt,
+            remoteCandidates: remoteCandidates,
           ),
         ),
       ),
@@ -264,14 +414,23 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       );
       if (!mounted || picked == null) return;
 
+      final imageFile = File(picked.path);
+      final remoteSession = await requirementSubmitter.createSessionFromImage(
+        imageFile: imageFile,
+        source: source,
+      );
+      if (!mounted) return;
+
       await Navigator.of(context).push(
         PageRouteBuilder<void>(
           transitionDuration: const Duration(milliseconds: 620),
           pageBuilder: (_, animation, __) => FadeTransition(
             opacity: animation,
             child: ResultsPage(
-              imageFile: File(picked.path),
+              imageFile: imageFile,
               initialPrompt: _promptController.text.trim(),
+              remoteSessionId: remoteSession?.sessionId,
+              remoteCandidates: remoteSession?.candidates,
             ),
           ),
         ),
@@ -353,11 +512,15 @@ class ResultsPage extends StatefulWidget {
   const ResultsPage({
     required this.imageFile,
     required this.initialPrompt,
+    this.remoteSessionId,
+    this.remoteCandidates,
     super.key,
   });
 
   final File? imageFile;
   final String initialPrompt;
+  final String? remoteSessionId;
+  final List<DemoCandidate>? remoteCandidates;
 
   @override
   State<ResultsPage> createState() => _ResultsPageState();
@@ -369,6 +532,7 @@ class _ResultsPageState extends State<ResultsPage>
   late final AnimationController _streamController;
   late final AnimationController _skyController;
   late final String _sessionId;
+  late List<DemoCandidate> _candidates;
   int _visibleCount = 0;
   int _streamRunId = 0;
   bool _isStreaming = true;
@@ -380,7 +544,7 @@ class _ResultsPageState extends State<ResultsPage>
 
   List<DemoCandidate> get _filteredCandidates {
     final candidates =
-        demoCandidates.where(_filterSpec.matches).toList(growable: false);
+        _candidates.where(_filterSpec.matches).toList(growable: false);
     final sorted = candidates.toList();
     switch (_sortMode) {
       case CandidateSortMode.match:
@@ -457,8 +621,11 @@ class _ResultsPageState extends State<ResultsPage>
   @override
   void initState() {
     super.initState();
-    _sessionId =
+    _sessionId = widget.remoteSessionId ??
         'LOCAL-${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+    _candidates = widget.remoteCandidates?.isNotEmpty == true
+        ? widget.remoteCandidates!
+        : demoCandidates;
     _selectedShoeSize = UserPreferenceMemory.shoeSize;
     if (widget.initialPrompt.isNotEmpty) {
       _filterSpec = _filterSpec.mergePrompt(widget.initialPrompt);
@@ -506,14 +673,31 @@ class _ResultsPageState extends State<ResultsPage>
     final prompt = quickPrompt ?? _promptController.text.trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
-    unawaited(
-      requirementSubmitter.submitSessionTurn(
-          sessionId: _sessionId, text: prompt),
+    final remoteCandidates = requirementSubmitter.submitSessionTurn(
+      sessionId: _sessionId,
+      text: prompt,
     );
     setState(() {
       _filterSpec = _filterSpec.mergePrompt(prompt);
       if (_filterSpec.cheapestFirst) _sortMode = CandidateSortMode.price;
       _promptController.clear();
+    });
+    unawaited(_streamCards());
+    unawaited(_applyRemoteCandidates(remoteCandidates));
+  }
+
+  Future<void> _applyRemoteCandidates(
+    Future<List<DemoCandidate>?> remoteCandidates,
+  ) async {
+    final candidates = await remoteCandidates;
+    if (!mounted || candidates == null || candidates.isEmpty) return;
+    setState(() {
+      _candidates = candidates;
+      _comparePool.removeWhere(
+        (item) => !_candidates.any(
+          (candidate) => candidate.candidateItemId == item.candidateItemId,
+        ),
+      );
     });
     unawaited(_streamCards());
   }
