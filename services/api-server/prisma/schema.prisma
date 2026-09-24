@@ -37,6 +37,8 @@ model QuerySession {
   filterSnapshots    FilterSnapshot[]
   candidateSnapshots CandidateSnapshot[]
   fallbackSnapshots  FallbackSnapshot[]
+  conversationMessages ConversationMessage[]
+  conversationSummaries ConversationSummary[]
 }
 
 model ProductProfileSnapshot {
@@ -65,6 +67,32 @@ model SessionTurn {
   session          QuerySession @relation(fields: [sessionId], references: [id])
 
   @@index([sessionId, turnIndex])
+}
+
+model ConversationMessage {
+  id           String       @id
+  sessionId    String
+  turnIndex    Int
+  role         String
+  content      String
+  metadataJson String       @default("{}")
+  createdAt    DateTime     @default(now())
+  session      QuerySession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, turnIndex])
+  @@index([sessionId, createdAt])
+}
+
+model ConversationSummary {
+  id               String       @id
+  sessionId        String
+  summaryText      String
+  summaryJson      String       @default("{}")
+  coveredTurnIndex Int
+  createdAt        DateTime     @default(now())
+  session          QuerySession @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, coveredTurnIndex])
 }
 
 model FilterSnapshot {

@@ -50,6 +50,27 @@ CREATE TABLE IF NOT EXISTS "SessionTurn" (
     CONSTRAINT "SessionTurn_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS "ConversationMessage" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "sessionId" TEXT NOT NULL,
+    "turnIndex" INTEGER NOT NULL,
+    "role" TEXT NOT NULL,
+    "content" TEXT NOT NULL,
+    "metadataJson" TEXT NOT NULL DEFAULT '{}',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "ConversationMessage_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "ConversationSummary" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "sessionId" TEXT NOT NULL,
+    "summaryText" TEXT NOT NULL,
+    "summaryJson" TEXT NOT NULL DEFAULT '{}',
+    "coveredTurnIndex" INTEGER NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "ConversationSummary_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS "FilterSnapshot" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "sessionId" TEXT NOT NULL,
@@ -188,6 +209,9 @@ CREATE TABLE IF NOT EXISTS "FallbackSnapshot" (
 
 CREATE UNIQUE INDEX IF NOT EXISTS "ProductProfileSnapshot_sessionId_key" ON "ProductProfileSnapshot"("sessionId");
 CREATE INDEX IF NOT EXISTS "SessionTurn_sessionId_turnIndex_idx" ON "SessionTurn"("sessionId", "turnIndex");
+CREATE INDEX IF NOT EXISTS "ConversationMessage_sessionId_turnIndex_idx" ON "ConversationMessage"("sessionId", "turnIndex");
+CREATE INDEX IF NOT EXISTS "ConversationMessage_sessionId_createdAt_idx" ON "ConversationMessage"("sessionId", "createdAt");
+CREATE INDEX IF NOT EXISTS "ConversationSummary_sessionId_coveredTurnIndex_idx" ON "ConversationSummary"("sessionId", "coveredTurnIndex");
 CREATE INDEX IF NOT EXISTS "FilterSnapshot_sessionId_turnIndex_idx" ON "FilterSnapshot"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "CandidateSnapshot_sessionId_turnIndex_idx" ON "CandidateSnapshot"("sessionId", "turnIndex");
 CREATE INDEX IF NOT EXISTS "CandidateItem_snapshotId_idx" ON "CandidateItem"("snapshotId");
