@@ -94,6 +94,7 @@ export interface ConversationTurnParseInput {
   latestUserMessage: string;
   productProfile: ProductProfileResult | null;
   effectiveFilter: Record<string, unknown>;
+  userMemoryContext?: Record<string, unknown> | null;
   conversationSummary: ConversationSummaryContext | null;
   recentMessages: ConversationContextMessage[];
   candidateSummary: ConversationCandidateSummaryItem[];
