@@ -140,6 +140,7 @@ export class SessionsService {
     const profile = session.profileSnapshot;
     const profileRaw = profile ? fromJson<Record<string, unknown>>(profile.rawJson, {}) : {};
     const activeFilter = session.filterSnapshots[0] ?? null;
+    const activeFilterRaw = activeFilter ? fromJson<Record<string, unknown>>(activeFilter.rawJson, {}) : {};
     const candidateSnapshot = session.candidateSnapshots[0] ?? null;
 
     return {
@@ -173,6 +174,10 @@ export class SessionsService {
         ? {
             priceMin: activeFilter.priceMin,
             priceMax: activeFilter.priceMax,
+            platformsInclude: this.toStringArray(activeFilterRaw.platformsInclude),
+            platformsExclude: this.toStringArray(activeFilterRaw.platformsExclude),
+            excludedProductIds: this.toStringArray(activeFilterRaw.excludedProductIds),
+            excludedCandidateItemIds: this.toStringArray(activeFilterRaw.excludedCandidateItemIds),
             timeConstraintDays: activeFilter.timeConstraintDays,
             urgentDeliveryPreferred: activeFilter.urgentDeliveryPreferred,
             stockOnly: activeFilter.stockOnly,
@@ -181,6 +186,7 @@ export class SessionsService {
             brand: activeFilter.brand,
             platform: activeFilter.platform,
             sortRule: activeFilter.sortRule,
+            raw: activeFilterRaw,
           }
         : null,
       candidateSummary: candidateSnapshot
@@ -230,5 +236,10 @@ export class SessionsService {
         fallback,
       };
     }
+  }
+
+  private toStringArray(value: unknown) {
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
   }
 }

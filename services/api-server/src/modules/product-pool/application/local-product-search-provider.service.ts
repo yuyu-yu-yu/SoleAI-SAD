@@ -93,9 +93,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const stockOnly = filters.stockOnly === true;
     const brand = this.toString(filters.brand);
     const color = this.toString(filters.color);
+    const excludedProductIds = this.toStringArray(filters.excludedProductIds);
 
     return products.filter((product) => {
       const amount = Number(product.priceAmount);
+      if (excludedProductIds.includes(product.id)) return false;
       if (priceMin !== null && Number.isFinite(amount) && amount < priceMin) return false;
       if (priceMax !== null && Number.isFinite(amount) && amount > priceMax) return false;
       if (platformsInclude.length > 0 && !platformsInclude.includes(product.platform)) return false;

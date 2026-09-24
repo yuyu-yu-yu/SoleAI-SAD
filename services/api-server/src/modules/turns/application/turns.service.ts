@@ -11,6 +11,8 @@ import {
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CandidatesService } from '../../candidates/application/candidates.service';
 import { SuggestionsService } from '../../suggestions/application/suggestions.service';
+import { ConversationContextService } from '../../conversation/application/conversation-context.service';
+import { FilterStateService } from '../../conversation/application/filter-state.service';
 import { CreateTurnDto } from '../dto/create-turn.dto';
 
 interface SearchResult {
@@ -29,6 +31,8 @@ export class TurnsService {
     private readonly fallbackService: FallbackService,
     private readonly candidatesService: CandidatesService,
     private readonly suggestionsService: SuggestionsService,
+    private readonly conversationContext: ConversationContextService,
+    private readonly filterState: FilterStateService,
   ) {}
 
   async createTurn(sessionId: string, dto: CreateTurnDto) {
@@ -40,16 +44,36 @@ export class TurnsService {
     });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
-    const parsedFilter = await this.model.parseRefineMessage({ message: dto.message });
     const nextTurnIndex = session.currentTurnIndex + 1;
     const turnId = createId('turn');
     const keywords = session.profileSnapshot
       ? fromJson<string[]>(session.profileSnapshot.keywordsJson, [])
       : ['shoe'];
     const profile = session.profileSnapshot ? this.buildProfileFromSnapshot(session.profileSnapshot) : null;
+    await this.conversationContext.createMessage({
+      sessionId,
+      turnIndex: nextTurnIndex,
+      role: 'user',
+      content: dto.message,
+      metadata: { source: 'turn_api' },
+    });
+
+    const context = await this.conversationContext.buildContext({
+      sessionId,
+      turnIndex: nextTurnIndex,
+      latestUserMessage: dto.message,
+      productProfile: profile,
+    });
+    const parsedTurn = await this.model.parseConversationTurn(context);
+    const currentFilter = this.filterState.normalizeState(context.effectiveFilter);
+    const filterMerge = this.filterState.merge(currentFilter, parsedTurn, {
+      promptVersion: context.prompt.version,
+      schemaVersion: context.profileSchema.version,
+      outputSchemaVersion: context.outputSchema.version,
+    });
     const searchResult = await this.searchShoesWithFallback({
       keywords,
-      filters: parsedFilter,
+      filters: filterMerge.effectiveFilter,
       profile,
     });
     const { candidates, fallback } = searchResult;
@@ -61,25 +85,22 @@ export class TurnsService {
           sessionId,
           turnIndex: nextTurnIndex,
           message: dto.message,
-          parsedFilterJson: toJsonString(parsedFilter),
+          parsedFilterJson: toJsonString({
+            ...parsedTurn,
+            effectiveFilter: filterMerge.effectiveFilter,
+          }),
         },
       });
 
       await tx.filterSnapshot.create({
         data: {
           id: createId('filter_snap'),
-          sessionId,
-          turnIndex: nextTurnIndex,
-          priceMax: typeof parsedFilter.priceMax === 'string' ? parsedFilter.priceMax : null,
-          timeConstraintDays:
-            typeof parsedFilter.timeConstraintDays === 'number' ? parsedFilter.timeConstraintDays : null,
-          urgentDeliveryPreferred: parsedFilter.urgentDeliveryPreferred === true,
-          stockOnly: parsedFilter.stockOnly === true,
-          color: typeof parsedFilter.color === 'string' ? parsedFilter.color : null,
-          brand: typeof parsedFilter.brand === 'string' ? parsedFilter.brand : null,
-          platform: typeof parsedFilter.platform === 'string' ? parsedFilter.platform : null,
-          sortRule: typeof parsedFilter.sortRule === 'string' ? parsedFilter.sortRule : 'price_asc',
-          rawJson: toJsonString(parsedFilter),
+          ...this.filterState.toSnapshotData({
+            sessionId,
+            turnIndex: nextTurnIndex,
+            effectiveFilter: filterMerge.effectiveFilter,
+            rawJson: filterMerge.rawJson,
+          }),
         },
       });
 
@@ -90,7 +111,7 @@ export class TurnsService {
           turnIndex: nextTurnIndex,
           degraded: fallback !== null,
           appliedFilterJson: toJsonString({
-            ...parsedFilter,
+            ...filterMerge.rawJson,
             fallbackReason: fallback?.reason ?? null,
           }),
           items: {
@@ -111,6 +132,25 @@ export class TurnsService {
               recommendationReasonJson: toJsonArrayString(item.recommendationReason),
             })),
           },
+        },
+      });
+
+      await tx.conversationMessage.create({
+        data: {
+          id: createId('conv_msg'),
+          sessionId,
+          turnIndex: nextTurnIndex,
+          role: 'assistant',
+          content: parsedTurn.assistantMessage,
+          metadataJson: toJsonString({
+            intent: parsedTurn.intent,
+            confidence: parsedTurn.confidence,
+            promptVersion: context.prompt.version,
+            schemaVersion: context.profileSchema.version,
+            outputSchemaVersion: context.outputSchema.version,
+            droppedFields: filterMerge.droppedFields,
+            fallbackReason: fallback?.reason ?? null,
+          }),
         },
       });
 
@@ -136,6 +176,15 @@ export class TurnsService {
       }
     });
 
+    const summary = await this.conversationContext.maybeUpdateSummary({
+      sessionId,
+      turnIndex: nextTurnIndex,
+      effectiveFilter: filterMerge.effectiveFilter,
+      promptVersion: context.prompt.version,
+      schemaVersion: context.profileSchema.version,
+      outputSchemaVersion: context.outputSchema.version,
+    });
+
     const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
     const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
 
@@ -144,7 +193,16 @@ export class TurnsService {
         turnId,
         turnIndex: nextTurnIndex,
         message: dto.message,
-        parsedFilter,
+        parsedFilter: parsedTurn,
+      },
+      assistantMessage: parsedTurn.assistantMessage,
+      effectiveFilter: filterMerge.effectiveFilter,
+      conversationState: {
+        promptVersion: context.prompt.version,
+        schemaVersion: context.profileSchema.version,
+        outputSchemaVersion: context.outputSchema.version,
+        summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+        recentMessageCount: context.recentMessages.length,
       },
       session: {
         sessionId,
