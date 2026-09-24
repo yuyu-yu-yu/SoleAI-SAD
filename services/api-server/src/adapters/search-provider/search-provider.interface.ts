@@ -1,3 +1,5 @@
+export const SEARCH_PROVIDER = 'SEARCH_PROVIDER';
+
 export interface CandidateSeed {
   title: string;
   platformName: string;

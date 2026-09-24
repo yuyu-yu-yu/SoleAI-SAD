@@ -1,10 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
 import { MockModelAdapterService } from '../../../adapters/model/mock-model-adapter.service';
-import { MockSearchProviderService } from '../../../adapters/search-provider/mock-search-provider.service';
-import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
+import {
+  CandidateSeed,
+  SEARCH_PROVIDER,
+  SearchProvider,
+} from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 
@@ -18,7 +21,7 @@ export class SessionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly model: MockModelAdapterService,
-    private readonly searchProvider: MockSearchProviderService,
+    @Inject(SEARCH_PROVIDER) private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
   ) {}
 
