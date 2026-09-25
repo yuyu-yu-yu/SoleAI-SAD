@@ -1,5 +1,6 @@
 export default () => ({
   port: Number(process.env.API_SERVER_PORT ?? process.env.PORT ?? 3000),
+  jsonBodyLimit: process.env.API_JSON_BODY_LIMIT ?? '10mb',
   databaseUrl: process.env.DATABASE_URL,
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-before-deploy',
