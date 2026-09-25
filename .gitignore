@@ -33,3 +33,13 @@ Thumbs.db
 logs/
 *.log
 npm-debug.log*
+
+# crawler/debug artifacts
+data/browser-profiles/
+data/crawler-debug/
+data/crawler-output/
+tools/data-pipeline/
+tools/data-pipeline/data/
+samples/product-pool/generated/taobao-*
+samples/product-pool/generated/image/
+user_image_sample.jpg
