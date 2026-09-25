@@ -1,13 +1,14 @@
 # Mobile Flutter
 
-该目录承载 Android Flutter 客户端。当前已经完成前端 MVP 首版演示链路，后端真实数据暂未接入。
+该目录承载 Android Flutter 客户端。当前已经完成前端 MVP 首版演示链路，并预留真实后端软连接；默认本地 demo，开启 `ENABLE_BACKEND=true` 后尝试走真实接口，失败自动回退 demo。
 
 ## 当前状态
 
-- 首页：极光动态背景、拍照检索、相册选择、自然语言输入、语音入口、右下角客服提示气泡。
+- 首页：白色点阵嵌入黑色背景、黑到紫蓝逐级光晕、大号深色玻璃输入框、拍照检索、相册选择、自然语言输入、语音入口、右下角客服提示气泡。
 - 拍照后：进入结果页，不在首页下方堆叠结果。
+- 图片处理：拍照或相册图片会先压缩为识别用 JPEG，优先 1280 级别，过大时降到 1120/960，减少上传和识别耗时。
 - 结果页：本地 demo 候选池、流式商品卡、多轮条件收敛、建议卡片、商品详情弹层、空结果降级提示。
-- 数据来源：当前为本地 demo 数据，后续替换为后端接口。
+- 数据来源：默认本地 demo；开启后端后按图片上传、创建会话、候选列表、turn 收敛的顺序对接。
 
 详细进度见：
 
@@ -43,10 +44,10 @@ D:\dev\android-sdk\platform-tools\adb.exe install -r build\app\outputs\flutter-a
 真机连接本地后端时，不要使用 `localhost`。请使用电脑在同一 Wi-Fi 下的局域网 IP：
 
 ```powershell
-D:\dev\flutter\bin\flutter.bat run --dart-define=API_BASE_URL=http://你的电脑局域网IP:3000
+D:\dev\flutter\bin\flutter.bat run --dart-define=ENABLE_BACKEND=true --dart-define=API_BASE_URL=http://你的电脑局域网IP:3000
 ```
 
-后端完成后，前端优先按以下顺序替换本地 demo 数据：
+前端接口已按以下顺序预留：
 
 1. 上传图片：`POST /api/v1/assets/images`
 2. 创建会话：`POST /api/v1/sessions`

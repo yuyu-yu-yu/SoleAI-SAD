@@ -66,6 +66,14 @@ class ShoppingApiClient {
     return CandidateListResponse.fromJson(_decodeData(response));
   }
 
+  Future<Map<String, dynamic>> getCandidateDetail(String candidateItemId) {
+    return _getJson('/api/v1/candidates/$candidateItemId');
+  }
+
+  Future<Map<String, dynamic>> getSuggestions(String sessionId) {
+    return _getJson('/api/v1/sessions/$sessionId/suggestions');
+  }
+
   Future<CandidateListResponse> submitTurn({
     required String sessionId,
     required String message,
@@ -110,6 +118,11 @@ class ShoppingApiClient {
     return _decodeData(response);
   }
 
+  Future<Map<String, dynamic>> _getJson(String path) async {
+    final response = await _httpClient.get(endpoint(path)).timeout(timeout);
+    return _decodeData(response);
+  }
+
   Map<String, dynamic> _decodeData(http.Response response) {
     final decoded = jsonDecode(response.body) as Map<String, dynamic>;
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -124,8 +137,12 @@ class ShoppingApiClient {
     if (success == false) {
       final error = decoded['error'];
       throw ShoppingApiException(
-        code: error is Map ? error['code']?.toString() ?? 'API_ERROR' : 'API_ERROR',
-        message: error is Map ? error['message']?.toString() ?? response.body : response.body,
+        code: error is Map
+            ? error['code']?.toString() ?? 'API_ERROR'
+            : 'API_ERROR',
+        message: error is Map
+            ? error['message']?.toString() ?? response.body
+            : response.body,
       );
     }
     return _asMap(decoded['data']);
@@ -241,10 +258,13 @@ class BackendCandidateItem {
       title: json['title']?.toString() ?? '未命名商品',
       platformName: json['platformName']?.toString() ?? '平台',
       amount: _toDouble(price['amount'] ?? json['amount']),
-      currency: price['currency']?.toString() ?? json['currency']?.toString() ?? 'CNY',
+      currency: price['currency']?.toString() ??
+          json['currency']?.toString() ??
+          'CNY',
       stockStatus: json['stockStatus']?.toString() ?? 'unknown',
       recommendationReason: [
-        for (final item in _asList(json['recommendationReason'])) item.toString(),
+        for (final item in _asList(json['recommendationReason']))
+          item.toString(),
       ],
       matchSummary: _asMap(json['matchSummary']),
       normalizedAttributes: _asMap(json['normalizedAttributes']),

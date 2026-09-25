@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'core/api/api_client.dart';
+import 'core/images/recognition_image_compressor.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -315,17 +316,11 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
     final remoteCandidates = await requirementSubmitter.submitVoiceSearch(text);
     if (!mounted) return;
     _showVoiceMessage('正在按语音描述搜索。');
-    await Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 620),
-        pageBuilder: (_, animation, __) => FadeTransition(
-          opacity: animation,
-          child: ResultsPage(
-            imageFile: null,
-            initialPrompt: text,
-            remoteCandidates: remoteCandidates,
-          ),
-        ),
+    await _openResultsWithLoading(
+      ResultsPage(
+        imageFile: null,
+        initialPrompt: text,
+        remoteCandidates: remoteCandidates,
       ),
     );
   }
@@ -340,16 +335,22 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
     final remoteCandidates =
         await requirementSubmitter.submitInitialRequirement(prompt);
     if (!mounted) return;
+    await _openResultsWithLoading(
+      ResultsPage(
+        imageFile: null,
+        initialPrompt: prompt,
+        remoteCandidates: remoteCandidates,
+      ),
+    );
+  }
+
+  Future<void> _openResultsWithLoading(Widget resultPage) async {
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 620),
+        transitionDuration: const Duration(milliseconds: 360),
         pageBuilder: (_, animation, __) => FadeTransition(
           opacity: animation,
-          child: ResultsPage(
-            imageFile: null,
-            initialPrompt: prompt,
-            remoteCandidates: remoteCandidates,
-          ),
+          child: SearchTransitionPage(nextPage: resultPage),
         ),
       ),
     );
@@ -414,25 +415,29 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       );
       if (!mounted || picked == null) return;
 
-      final imageFile = File(picked.path);
+      final compressedImage = await RecognitionImageCompressor.compress(
+        File(picked.path),
+      );
+      debugPrint(
+        'recognition image ${compressedImage.originalBytes} -> '
+        '${compressedImage.compressedBytes} bytes, '
+        'edge=${compressedImage.targetLongEdge}, '
+        'quality=${compressedImage.quality}, '
+        'fallback=${compressedImage.usedFallback}',
+      );
+      final imageFile = compressedImage.file;
       final remoteSession = await requirementSubmitter.createSessionFromImage(
         imageFile: imageFile,
         source: source,
       );
       if (!mounted) return;
 
-      await Navigator.of(context).push(
-        PageRouteBuilder<void>(
-          transitionDuration: const Duration(milliseconds: 620),
-          pageBuilder: (_, animation, __) => FadeTransition(
-            opacity: animation,
-            child: ResultsPage(
-              imageFile: imageFile,
-              initialPrompt: _promptController.text.trim(),
-              remoteSessionId: remoteSession?.sessionId,
-              remoteCandidates: remoteSession?.candidates,
-            ),
-          ),
+      await _openResultsWithLoading(
+        ResultsPage(
+          imageFile: imageFile,
+          initialPrompt: _promptController.text.trim(),
+          remoteSessionId: remoteSession?.sessionId,
+          remoteCandidates: remoteSession?.candidates,
         ),
       );
     } finally {
@@ -467,9 +472,9 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
                                 Scaffold.of(context).openDrawer(),
                           ),
                         ),
-                        const Spacer(flex: 4),
+                        const Spacer(flex: 2),
                         const HomeHeroPrompt(),
-                        const Spacer(flex: 5),
+                        const Spacer(flex: 2),
                         HomeSearchDock(
                           controller: _promptController,
                           focusNode: _promptFocusNode,
@@ -479,7 +484,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
                           onCameraPressed: _chooseImageSource,
                           onVoicePressed: _startVoiceSearch,
                         ),
-                        const SizedBox(height: 86),
+                        const Spacer(),
                       ],
                     ),
                   ),
@@ -505,6 +510,178 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
         ],
       ),
     );
+  }
+}
+
+class SearchTransitionPage extends StatefulWidget {
+  const SearchTransitionPage({
+    required this.nextPage,
+    super.key,
+  });
+
+  final Widget nextPage;
+
+  @override
+  State<SearchTransitionPage> createState() => _SearchTransitionPageState();
+}
+
+class _SearchTransitionPageState extends State<SearchTransitionPage>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1450),
+    )..forward();
+    unawaited(_goNext());
+  }
+
+  Future<void> _goNext() async {
+    await Future<void>.delayed(const Duration(milliseconds: 1320));
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 520),
+        pageBuilder: (_, animation, __) => FadeTransition(
+          opacity: animation,
+          child: widget.nextPage,
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: CustomPaint(
+                  painter: SearchTransitionPainter(
+                    progress: Curves.easeInOut.transform(_controller.value),
+                  ),
+                ),
+              ),
+              SafeArea(
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const BrandMark(size: 78, radius: 24),
+                      const SizedBox(height: 24),
+                      const Text(
+                        '正在生成候选池',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '从黑夜检索到黎明结果',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.68),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+                      SizedBox(
+                        width: 172,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: _controller.value,
+                            minHeight: 5,
+                            backgroundColor:
+                                Colors.white.withValues(alpha: 0.10),
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                              Color(0xFFFFD18A),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class SearchTransitionPainter extends CustomPainter {
+  SearchTransitionPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final sky = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Color.lerp(
+              const Color(0xFF01020A), const Color(0xFF201B3D), progress)!,
+          Color.lerp(
+              const Color(0xFF07061A), const Color(0xFF5C4B79), progress)!,
+          Color.lerp(
+              const Color(0xFF11102E), const Color(0xFFFFB46F), progress)!,
+          Color.lerp(
+              const Color(0xFF000105), const Color(0xFFFFE2B9), progress)!,
+        ],
+        stops: const [0, 0.42, 0.76, 1],
+      ).createShader(rect);
+    canvas.drawRect(rect, sky);
+
+    final gridPaint = Paint();
+    for (var x = 7.0; x < size.width; x += 14) {
+      for (var y = 8.0; y < size.height * 0.72; y += 14) {
+        final fade = (1 - progress * 0.65).clamp(0.0, 1.0);
+        gridPaint.color = Colors.white.withValues(alpha: 0.08 * fade);
+        canvas.drawCircle(Offset(x, y), 0.62, gridPaint);
+      }
+    }
+
+    final sunCenter = Offset(size.width * 0.50, size.height * 0.84);
+    canvas.drawCircle(
+      sunCenter,
+      size.width * (0.18 + progress * 0.24),
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFFFFF3D3).withValues(alpha: 0.62 * progress),
+            const Color(0xFFFFA05C).withValues(alpha: 0.22 * progress),
+            Colors.transparent,
+          ],
+        ).createShader(Rect.fromCircle(
+          center: sunCenter,
+          radius: size.width * 0.42,
+        )),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant SearchTransitionPainter oldDelegate) {
+    return oldDelegate.progress != progress;
   }
 }
 
@@ -1119,17 +1296,17 @@ class _AnimatedAuroraBackdropState extends State<AnimatedAuroraBackdrop>
         return DecoratedBox(
           decoration: const BoxDecoration(
             gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
               colors: [
-                Color(0xFF071735),
-                Color(0xFF233A7E),
-                Color(0xFF116B86),
-                Color(0xFF35245F),
-                Color(0xFF5C2D55),
-                Color(0xFF050711),
+                Color(0xFF000000),
+                Color(0xFF030309),
+                Color(0xFF08081A),
+                Color(0xFF141033),
+                Color(0xFF080513),
+                Color(0xFF000000),
               ],
-              stops: [0, 0.22, 0.45, 0.66, 0.84, 1],
+              stops: [0, 0.20, 0.42, 0.60, 0.78, 1],
             ),
           ),
           child: CustomPaint(
@@ -1153,238 +1330,162 @@ class AuroraPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    _drawGlow(
-      canvas,
-      size,
-      const Color(0xFF63D7FF),
-      const Alignment(-0.75, -0.28),
-      0.72,
-      intense ? 0.25 : 0.18,
-    );
-    _drawGlow(
-      canvas,
-      size,
-      const Color(0xFFFF7FB2),
-      const Alignment(-0.15, 0.58),
-      0.92,
-      intense ? 0.18 : 0.12,
-    );
-    _drawGlow(
-      canvas,
-      size,
-      const Color(0xFFA8FF76),
-      const Alignment(0.72, -0.05),
-      0.86,
-      intense ? 0.20 : 0.14,
-    );
-
-    final random = Random(22);
-    final starCount = intense ? 220 : 150;
-    for (var i = 0; i < starCount; i += 1) {
-      final opacity = (intense ? 0.34 : 0.25) + random.nextDouble() * 0.55;
-      final twinkle = 0.55 + 0.45 * sin((progress * 2 * pi) + i);
-      final paint = Paint()
-        ..color = Colors.white.withValues(alpha: opacity * twinkle);
-      canvas.drawCircle(
-        Offset(
-          random.nextDouble() * size.width,
-          pow(random.nextDouble(), 1.28).toDouble() * size.height * 0.74,
-        ),
-        0.55 + random.nextDouble() * 1.35,
-        paint,
-      );
-    }
-
-    _drawBand(
-      canvas,
-      size,
-      const Color(0xFF4FFFF0),
-      0.06,
-      0.38,
-      62,
-      0,
-      opacity: intense ? 0.30 : 0.24,
-    );
-    _drawBand(
-      canvas,
-      size,
-      const Color(0xFF86A7FF),
-      0.16,
-      0.56,
-      84,
-      0.32,
-      opacity: intense ? 0.27 : 0.20,
-    );
-    _drawBand(
-      canvas,
-      size,
-      const Color(0xFFB86CFF),
-      0.28,
-      0.70,
-      70,
-      0.58,
-      opacity: intense ? 0.22 : 0.17,
-    );
-    _drawBand(
-      canvas,
-      size,
-      const Color(0xFFFFA25D),
-      0.48,
-      0.88,
-      88,
-      0.82,
-      opacity: intense ? 0.16 : 0.10,
-    );
-    _drawMeteors(canvas, size);
+    _drawSampleStyleGlow(canvas, size);
+    _drawDotGrid(canvas, size);
 
     final vignette = Paint()
       ..shader = RadialGradient(
-        center: Alignment.topCenter,
-        radius: 1.15,
+        center: const Alignment(0, -0.12),
+        radius: 1.05,
         colors: [
           Colors.transparent,
-          Colors.black.withValues(alpha: 0.62),
+          Colors.black.withValues(alpha: 0.52),
         ],
       ).createShader(Offset.zero & size);
     canvas.drawRect(Offset.zero & size, vignette);
   }
 
-  void _drawGlow(
-    Canvas canvas,
-    Size size,
-    Color color,
-    Alignment center,
-    double radius,
-    double opacity,
-  ) {
-    final rect = Offset.zero & size;
-    final paint = Paint()
-      ..shader = RadialGradient(
-        center: center,
-        radius: radius,
-        colors: [
-          color.withValues(alpha: opacity),
-          color.withValues(alpha: 0),
-        ],
-      ).createShader(rect);
-    canvas.drawRect(rect, paint);
+  void _drawDotGrid(Canvas canvas, Size size) {
+    final spacing = intense ? 12.5 : 14.0;
+    final maxY = size.height * 0.98;
+    final paint = Paint();
+    for (var x = spacing * 0.5; x < size.width; x += spacing) {
+      for (var y = spacing * 0.5; y < maxY; y += spacing) {
+        final shimmer =
+            0.78 + 0.22 * sin(progress * 2 * pi + x * 0.018 + y * 0.012);
+        final horizonLift =
+            exp(-pow((y - size.height * 0.54) / (size.height * 0.24), 2));
+        final topLift = y < size.height * 0.38 ? 0.55 : 0.0;
+        final alpha = (0.055 + horizonLift * 0.11 + topLift * 0.05) * shimmer;
+        final coldTint = (sin(x * 0.025 + y * 0.018) + 1) / 2;
+        paint.color = Color.lerp(
+          Colors.white,
+          const Color(0xFF5CFFF0),
+          coldTint * 0.28,
+        )!
+            .withValues(alpha: alpha.clamp(0.045, 0.20).toDouble());
+        canvas.drawCircle(Offset(x, y), intense ? 0.68 : 0.56, paint);
+      }
+    }
   }
 
-  void _drawBand(
-    Canvas canvas,
-    Size size,
-    Color color,
-    double top,
-    double bottom,
-    double blur,
-    double phase, {
-    double opacity = 0.22,
-  }) {
-    final wave = sin((progress + phase) * 2 * pi);
-    final path = Path()
-      ..moveTo(0, size.height * (top + wave * 0.03))
+  void _drawSampleStyleGlow(Canvas canvas, Size size) {
+    final horizon = size.height * (0.51 + sin(progress * 2 * pi) * 0.008);
+    final pulse = 0.82 + 0.18 * sin(progress * 2 * pi);
+
+    final ambientRect = Rect.fromLTWH(0, horizon - 150, size.width, 430);
+    final ambientPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Colors.transparent,
+          const Color(0xFF4A63FF).withValues(alpha: 0.08),
+          const Color(0xFF7D58FF).withValues(alpha: 0.26 * pulse),
+          const Color(0xFF0ADFFF).withValues(alpha: 0.18),
+          const Color(0xFF0B0B1C).withValues(alpha: 0.20),
+          Colors.transparent,
+        ],
+        stops: const [0, 0.25, 0.48, 0.66, 0.80, 1],
+      ).createShader(ambientRect);
+    canvas.drawRect(ambientRect, ambientPaint);
+
+    final leftWing = Path()
+      ..moveTo(-size.width * 0.30, horizon - size.height * 0.18)
       ..cubicTo(
-        size.width * 0.24,
-        size.height * (top + 0.16 - wave * 0.05),
-        size.width * 0.52,
-        size.height * (top - 0.04 + wave * 0.04),
-        size.width,
-        size.height * (top + 0.18 - wave * 0.02),
+        size.width * 0.05,
+        horizon - size.height * 0.06,
+        size.width * 0.26,
+        horizon + size.height * 0.03,
+        size.width * 0.56,
+        horizon + size.height * 0.07,
       )
-      ..lineTo(size.width, size.height * bottom)
+      ..lineTo(size.width * 0.54, horizon + size.height * 0.21)
       ..cubicTo(
-        size.width * 0.72,
-        size.height * (bottom - 0.16 + wave * 0.04),
-        size.width * 0.34,
-        size.height * (bottom + 0.08 - wave * 0.04),
-        0,
-        size.height * (bottom - 0.08 + wave * 0.03),
+        size.width * 0.25,
+        horizon + size.height * 0.18,
+        size.width * 0.04,
+        horizon + size.height * 0.10,
+        -size.width * 0.28,
+        horizon + size.height * 0.05,
       )
       ..close();
-    final paint = Paint()
-      ..color = color.withValues(alpha: opacity * (intense ? 1.25 : 1))
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blur);
-    canvas.drawPath(path, paint);
-  }
+    final leftPaint = Paint()
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 30)
+      ..shader = RadialGradient(
+        center: const Alignment(-0.82, 0.15),
+        radius: 0.92,
+        colors: [
+          const Color(0xFF25F3FF).withValues(alpha: 0.54 * pulse),
+          const Color(0xFF6871FF).withValues(alpha: 0.36),
+          const Color(0xFFA45BFF).withValues(alpha: 0.22),
+          const Color(0x00000000),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawPath(leftWing, leftPaint);
 
-  void _drawMeteors(Canvas canvas, Size size) {
-    const colors = [
-      Color(0xFFEFFFFB),
-      Color(0xFF9DFFF1),
-      Color(0xFFFFC2E1),
-      Color(0xFFFFD789),
-    ];
+    final rightWing = Path()
+      ..moveTo(size.width * 1.30, horizon - size.height * 0.18)
+      ..cubicTo(
+        size.width * 0.95,
+        horizon - size.height * 0.06,
+        size.width * 0.74,
+        horizon + size.height * 0.03,
+        size.width * 0.44,
+        horizon + size.height * 0.07,
+      )
+      ..lineTo(size.width * 0.46, horizon + size.height * 0.21)
+      ..cubicTo(
+        size.width * 0.75,
+        horizon + size.height * 0.18,
+        size.width * 0.96,
+        horizon + size.height * 0.10,
+        size.width * 1.28,
+        horizon + size.height * 0.05,
+      )
+      ..close();
+    final rightPaint = Paint()
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 30)
+      ..shader = RadialGradient(
+        center: const Alignment(0.90, 0.16),
+        radius: 0.92,
+        colors: [
+          const Color(0xFFA25DFF).withValues(alpha: 0.50 * pulse),
+          const Color(0xFF4C68FF).withValues(alpha: 0.36),
+          const Color(0xFF00D7FF).withValues(alpha: 0.20),
+          const Color(0x00000000),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawPath(rightWing, rightPaint);
 
-    final meteorCount = intense ? 38 : 16;
-    for (var i = 0; i < meteorCount; i += 1) {
-      final local = (progress * (0.64 + (i % 5) * 0.095) + i * 0.071) % 1;
-      final fade = pow(sin(local * pi).clamp(0.0, 1.0), 1.45).toDouble();
-      final color = colors[i % colors.length];
-      final headAlpha =
-          ((intense ? 1.0 : 0.78) * fade).clamp(0.0, 1.0).toDouble();
-      final tailAlpha =
-          ((intense ? 0.78 : 0.52) * fade).clamp(0.0, 1.0).toDouble();
-      final verticalLane = ((i * 0.137) % 0.92);
-      final start = Offset(
-        size.width * (1.28 - local * 1.78),
-        size.height * (-0.05 + verticalLane + local * 0.18),
-      );
-      final tailLength = 118.0 + (i % 7) * 18.0;
-      final end = start + Offset(-tailLength, tailLength * 0.36);
-      final paint = Paint()
-        ..shader = LinearGradient(
-          colors: [
-            Colors.white.withValues(alpha: 0),
-            color.withValues(alpha: tailAlpha),
-            Colors.white.withValues(alpha: headAlpha),
-            Colors.white.withValues(alpha: 0),
-          ],
-        ).createShader(Rect.fromPoints(start, end))
-        ..strokeWidth = (intense ? 1.35 : 1.05) + (i % 4) * 0.28
-        ..strokeCap = StrokeCap.round;
-      canvas.drawLine(start, end, paint);
-      canvas.drawCircle(
-        start,
-        4.4 + (i % 3) * 0.8,
-        Paint()
-          ..color = color.withValues(alpha: headAlpha * 0.32)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
-      );
-      canvas.drawCircle(
-        start,
-        1.3 + (i % 4) * 0.32,
-        Paint()
-          ..color = color.withValues(alpha: headAlpha)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.8),
-      );
-    }
+    final underGlow = Paint()
+      ..shader = RadialGradient(
+        center: const Alignment(0.0, 0.52),
+        radius: 0.82,
+        colors: [
+          const Color(0xFF343A81).withValues(alpha: 0.40),
+          const Color(0xFF171030).withValues(alpha: 0.34),
+          Colors.transparent,
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawRect(Offset.zero & size, underGlow);
 
-    final dustCount = intense ? 42 : 18;
-    for (var i = 0; i < dustCount; i += 1) {
-      final local = (progress * (1.14 + (i % 4) * 0.05) + i * 0.089) % 1;
-      final fade = sin(local * pi).clamp(0.0, 1.0).toDouble();
-      final color = colors[(i + 1) % colors.length];
-      final start = Offset(
-        size.width * (1.20 - local * 1.62),
-        size.height * (0.02 + ((i * 0.173) % 0.72) + local * 0.12),
-      );
-      final end = start + Offset(-48 - (i % 5) * 8, 16 + (i % 3) * 4);
-      final alpha = ((intense ? 0.50 : 0.32) * fade).clamp(0.0, 1.0).toDouble();
-      canvas.drawLine(
-        start,
-        end,
-        Paint()
-          ..shader = LinearGradient(
-            colors: [
-              Colors.white.withValues(alpha: 0),
-              color.withValues(alpha: alpha),
-              Colors.white.withValues(alpha: 0),
-            ],
-          ).createShader(Rect.fromPoints(start, end))
-          ..strokeWidth = 0.85
-          ..strokeCap = StrokeCap.round,
-      );
-    }
+    final hairlinePaint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          Colors.transparent,
+          const Color(0xFF7F8BFF).withValues(alpha: 0.42),
+          const Color(0xFFB16DFF).withValues(alpha: 0.48),
+          const Color(0xFF00E5FF).withValues(alpha: 0.32),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromLTWH(0, horizon, size.width, 1.6))
+      ..strokeWidth = 1.1;
+    canvas.drawLine(
+      Offset(0, horizon),
+      Offset(size.width, horizon),
+      hairlinePaint,
+    );
   }
 
   @override
@@ -1460,7 +1561,24 @@ class HomeTopBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 12),
-        const RobotLogo(size: 38),
+        const BrandMark(size: 38, radius: 12),
+        const SizedBox(width: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+          ),
+          child: const Text(
+            'BETA',
+            style: TextStyle(
+              color: Color(0xFFD9DDF0),
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0,
+            ),
+          ),
+        ),
         const SizedBox(width: 10),
         const Expanded(
           child: Text(
@@ -1476,9 +1594,24 @@ class HomeTopBar extends StatelessWidget {
         ),
         Tooltip(
           message: '位置入口',
-          child: GlassIconButton(
-            icon: Icons.location_on_rounded,
-            onPressed: () {},
+          child: Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(999),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () {},
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Text(
+                  '定位',
+                  style: TextStyle(
+                    color: Color(0xFF090A10),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ],
@@ -1494,45 +1627,35 @@ class HomeHeroPrompt extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const RobotLogo(size: 62),
-        const SizedBox(height: 20),
-        ShaderMask(
-          shaderCallback: (rect) => const LinearGradient(
-            colors: [
-              Color(0xFFFFFFFF),
-              Color(0xFFBDFBFF),
-              Color(0xFFFFC6DF),
-              Color(0xFFFFE49E),
-            ],
-          ).createShader(rect),
-          child: const Text(
-            '今天想找什么好物？',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 34,
-              height: 1.12,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 0,
-              shadows: [
-                Shadow(
-                  color: Color(0x99071335),
-                  blurRadius: 18,
-                  offset: Offset(0, 7),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          '拍一张图，或者直接描述你想要的。',
+        const BrandMark(size: 82, radius: 26),
+        const SizedBox(height: 24),
+        const Text(
+          'Shopping at the\nspeed of AI',
           textAlign: TextAlign.center,
           style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.78),
-            fontSize: 14,
+            color: Colors.white,
+            fontSize: 40,
+            height: 1.06,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 0,
+            shadows: [
+              Shadow(
+                color: Color(0xAA000000),
+                blurRadius: 20,
+                offset: Offset(0, 8),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          '拍照、语音或文字，生成可比较的商品候选。',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.72),
+            fontSize: 15,
             fontWeight: FontWeight.w700,
-            height: 1.35,
+            height: 1.45,
           ),
         ),
       ],
@@ -1765,80 +1888,107 @@ class _HomeSearchDockState extends State<HomeSearchDock>
         );
       },
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(36),
+        borderRadius: BorderRadius.circular(30),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
           child: Container(
-            constraints: const BoxConstraints(minHeight: 82),
-            padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+            constraints: const BoxConstraints(minHeight: 188),
+            padding: const EdgeInsets.fromLTRB(20, 18, 16, 16),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.90),
-              borderRadius: BorderRadius.circular(36),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  const Color(0xFF303B72).withValues(alpha: 0.72),
+                  const Color(0xFF111423).withValues(alpha: 0.88),
+                  const Color(0xFF2D275E).withValues(alpha: 0.76),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.14),
+              ),
               boxShadow: [
                 BoxShadow(
-                  color: const Color(0xFF071335).withValues(alpha: 0.30),
-                  blurRadius: 34,
-                  offset: const Offset(0, 18),
+                  color: Colors.black.withValues(alpha: 0.48),
+                  blurRadius: 42,
+                  offset: const Offset(0, 22),
                 ),
                 BoxShadow(
-                  color: const Color(0xFF8DFFF1).withValues(alpha: 0.18),
-                  blurRadius: 28,
+                  color: const Color(0xFF675DFF).withValues(alpha: 0.34),
+                  blurRadius: 64,
                 ),
               ],
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(
-                  Icons.search_rounded,
-                  color: Color(0xFF617085),
-                  size: 25,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
+                SizedBox(
+                  height: 92,
                   child: TextField(
                     controller: widget.controller,
                     focusNode: widget.focusNode,
-                    minLines: 1,
+                    minLines: 2,
                     maxLines: 3,
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => widget.onSubmit(),
                     style: const TextStyle(
-                      color: Color(0xFF15243C),
-                      fontSize: 16.5,
-                      height: 1.28,
+                      color: Color(0xFFF7F8FF),
+                      fontSize: 17,
+                      height: 1.34,
                       fontWeight: FontWeight.w700,
                     ),
-                    decoration: const InputDecoration(
-                      hintText: '描述商品、型号、预算或穿搭场景',
+                    decoration: InputDecoration(
+                      hintText: '',
                       hintStyle: TextStyle(
-                        color: Color(0xFF718091),
-                        fontWeight: FontWeight.w600,
+                        color: Colors.white.withValues(alpha: 0.42),
+                        fontWeight: FontWeight.w700,
                       ),
                       border: InputBorder.none,
                       isDense: true,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                HomeSearchActionButton(
-                  tooltip: '拍照搜索',
-                  icon: Icons.photo_camera_rounded,
-                  isLoading: widget.isPicking,
-                  onPressed: widget.isPicking ? null : widget.onCameraPressed,
+                Container(
+                  height: 1,
+                  margin: const EdgeInsets.only(bottom: 16),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        Colors.white.withValues(alpha: 0),
+                        Colors.white.withValues(alpha: 0.12),
+                        const Color(0xFF6B56FF).withValues(alpha: 0.28),
+                        Colors.white.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
                 ),
-                HomeSearchActionButton(
-                  tooltip: '语音搜索',
-                  icon: widget.isListening
-                      ? Icons.graphic_eq_rounded
-                      : Icons.mic_rounded,
-                  isActive: widget.isListening,
-                  onPressed: widget.isListening ? null : widget.onVoicePressed,
-                ),
-                HomeSearchActionButton(
-                  tooltip: '提交搜索',
-                  icon: Icons.arrow_upward_rounded,
-                  isPrimary: true,
-                  onPressed: widget.onSubmit,
+                Row(
+                  children: [
+                    HomeSearchActionButton(
+                      tooltip: '拍照或上传图片',
+                      icon: Icons.photo_camera_rounded,
+                      isLoading: widget.isPicking,
+                      onPressed:
+                          widget.isPicking ? null : widget.onCameraPressed,
+                    ),
+                    const Spacer(),
+                    HomeSearchActionButton(
+                      tooltip: '语音搜索',
+                      icon: widget.isListening
+                          ? Icons.graphic_eq_rounded
+                          : Icons.mic_rounded,
+                      isActive: widget.isListening,
+                      onPressed:
+                          widget.isListening ? null : widget.onVoicePressed,
+                    ),
+                    HomeSearchActionButton(
+                      tooltip: '提交搜索',
+                      icon: Icons.arrow_upward_rounded,
+                      isPrimary: true,
+                      onPressed: widget.onSubmit,
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1870,7 +2020,7 @@ class HomeSearchActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final foreground =
-        isPrimary ? const Color(0xFF061513) : const Color(0xFF26364E);
+        isPrimary ? const Color(0xFFF7FAFF) : const Color(0xFFEAF2FF);
     return Padding(
       padding: const EdgeInsets.only(left: 4),
       child: Tooltip(
@@ -1889,17 +2039,17 @@ class HomeSearchActionButton extends StatelessWidget {
                 gradient: isPrimary || isActive
                     ? const LinearGradient(
                         colors: [
-                          Color(0xFF8DFFF1),
-                          Color(0xFFFFC1E1),
-                          Color(0xFFFFE18A),
+                          Color(0xFF006BFF),
+                          Color(0xFF5147FF),
+                          Color(0xFF8A5BFF),
                         ],
                       )
                     : null,
                 color: isPrimary || isActive
                     ? null
-                    : const Color(0xFFEAF2F7).withValues(alpha: 0.92),
+                    : Colors.white.withValues(alpha: 0.10),
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.70),
+                  color: Colors.white.withValues(alpha: 0.16),
                 ),
               ),
               child: Center(
@@ -1922,6 +2072,44 @@ class HomeSearchActionButton extends StatelessWidget {
   }
 }
 
+class HomeSearchModeChip extends StatelessWidget {
+  const HomeSearchModeChip({
+    required this.icon,
+    required this.label,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: Colors.white.withValues(alpha: 0.64)),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.72),
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class SearchDockBorderPainter extends CustomPainter {
   SearchDockBorderPainter({
     required this.progress,
@@ -1936,21 +2124,19 @@ class SearchDockBorderPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final rrect = RRect.fromRectAndRadius(
       rect.deflate(2),
-      const Radius.circular(36),
+      const Radius.circular(30),
     );
     final colors = [
-      const Color(0xFF8DFFF1).withValues(alpha: active ? 0.98 : 0.78),
-      const Color(0xFF8EA7FF).withValues(alpha: active ? 0.95 : 0.72),
-      const Color(0xFFFF90CA).withValues(alpha: active ? 0.95 : 0.70),
-      const Color(0xFFFFD36C).withValues(alpha: active ? 0.95 : 0.72),
-      const Color(0xFFA6FF80).withValues(alpha: active ? 0.90 : 0.66),
-      const Color(0xFF8DFFF1).withValues(alpha: active ? 0.98 : 0.78),
+      const Color(0xFF24E8FF).withValues(alpha: active ? 0.72 : 0.42),
+      const Color(0xFF5961FF).withValues(alpha: active ? 0.86 : 0.56),
+      const Color(0xFF9B6DFF).withValues(alpha: active ? 0.74 : 0.46),
+      const Color(0xFF24E8FF).withValues(alpha: active ? 0.72 : 0.42),
     ];
 
     final glow = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = active ? 12 : 9
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 13)
+      ..strokeWidth = active ? 9 : 7
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 16)
       ..shader = SweepGradient(
         colors: colors,
         transform: GradientRotation(progress * 2 * pi),
@@ -1959,7 +2145,7 @@ class SearchDockBorderPainter extends CustomPainter {
 
     final stroke = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = active ? 2.8 : 2.2
+      ..strokeWidth = active ? 1.6 : 1.1
       ..shader = SweepGradient(
         colors: colors,
         transform: GradientRotation((progress + 0.18) * 2 * pi),
@@ -2270,113 +2456,159 @@ class RobotLogoPainter extends CustomPainter {
     final glowPaint = Paint()
       ..shader = RadialGradient(
         colors: [
-          const Color(0xFF78FFE6).withValues(alpha: 0.36),
-          const Color(0xFF8D7DFF).withValues(alpha: 0),
+          const Color(0xFF22F4FF).withValues(alpha: 0.40),
+          const Color(0xFF7F6DFF).withValues(alpha: 0.16),
+          const Color(0xFF020309).withValues(alpha: 0),
         ],
-      ).createShader(rect.inflate(shortSide * 0.22));
-    canvas.drawCircle(rect.center, shortSide * 0.60, glowPaint);
+      ).createShader(rect.inflate(shortSide * 0.20));
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        rect.deflate(shortSide * 0.02),
+        Radius.circular(shortSide * 0.34),
+      ),
+      glowPaint,
+    );
 
     final badge = RRect.fromRectAndRadius(
-      rect.deflate(shortSide * 0.04),
-      Radius.circular(shortSide * 0.30),
+      rect.deflate(shortSide * 0.08),
+      Radius.circular(shortSide * 0.28),
     );
     final badgePaint = Paint()
       ..shader = const LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          Color(0xFFF7FDFF),
-          Color(0xFFB6F5FF),
-          Color(0xFF8F83FF),
+          Color(0xFF11182D),
+          Color(0xFF090C17),
+          Color(0xFF1E1638),
         ],
       ).createShader(rect);
     canvas.drawRRect(badge, badgePaint);
 
     final rimPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = shortSide * 0.025
-      ..color = Colors.white.withValues(alpha: 0.60);
+      ..strokeWidth = shortSide * 0.026
+      ..shader = const LinearGradient(
+        colors: [
+          Color(0xFF22F4FF),
+          Color(0xFF7F6DFF),
+          Color(0xFFFF9BE7),
+        ],
+      ).createShader(rect);
     canvas.drawRRect(badge, rimPaint);
 
-    final head = RRect.fromRectAndRadius(
+    final visor = RRect.fromRectAndRadius(
       Rect.fromLTWH(
-        size.width * 0.20,
-        size.height * 0.30,
-        size.width * 0.60,
-        size.height * 0.42,
+        size.width * 0.22,
+        size.height * 0.33,
+        size.width * 0.56,
+        size.height * 0.25,
       ),
-      Radius.circular(shortSide * 0.17),
+      Radius.circular(shortSide * 0.13),
     );
-    final headPaint = Paint()
+    final visorPaint = Paint()
       ..shader = const LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
           Color(0xFFFFFFFF),
-          Color(0xFFEAFBFF),
-          Color(0xFFD7E1FF),
+          Color(0xFFE9FCFF),
+          Color(0xFFD8DAFF),
         ],
-      ).createShader(head.outerRect);
-    canvas.drawRRect(head, headPaint);
+      ).createShader(visor.outerRect);
+    canvas.drawRRect(visor, visorPaint);
 
-    final antennaPaint = Paint()
-      ..color = const Color(0xFF226D86)
-      ..strokeWidth = shortSide * 0.035
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(size.width * 0.50, size.height * 0.30),
-      Offset(size.width * 0.50, size.height * 0.19),
-      antennaPaint,
-    );
+    final eyePaint = Paint()..color = const Color(0xFF030713);
     canvas.drawCircle(
-      Offset(size.width * 0.50, size.height * 0.17),
-      shortSide * 0.045,
-      Paint()..color = const Color(0xFF78FFE6),
-    );
-
-    final eyePaint = Paint()
-      ..shader = const LinearGradient(
-        colors: [Color(0xFF12BEE8), Color(0xFF1268E8)],
-      ).createShader(head.outerRect);
-    canvas.drawCircle(
-      Offset(size.width * 0.39, size.height * 0.49),
-      shortSide * 0.045,
+      Offset(size.width * 0.42, size.height * 0.455),
+      shortSide * 0.038,
       eyePaint,
     );
     canvas.drawCircle(
-      Offset(size.width * 0.61, size.height * 0.49),
-      shortSide * 0.045,
+      Offset(size.width * 0.58, size.height * 0.455),
+      shortSide * 0.038,
       eyePaint,
     );
 
-    final smilePaint = Paint()
-      ..color = const Color(0xFF3C4E82).withValues(alpha: 0.64)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = shortSide * 0.025
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(size.width * 0.43, size.height * 0.60),
-      Offset(size.width * 0.57, size.height * 0.60),
-      smilePaint,
+    final core = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        size.width * 0.30,
+        size.height * 0.66,
+        size.width * 0.40,
+        size.height * 0.08,
+      ),
+      Radius.circular(shortSide * 0.04),
     );
-
-    final fold = Path()
-      ..moveTo(size.width * 0.46, size.height * 0.76)
-      ..lineTo(size.width * 0.68, size.height * 0.76)
-      ..lineTo(size.width * 0.54, size.height * 0.88)
-      ..lineTo(size.width * 0.32, size.height * 0.88)
-      ..close();
-    canvas.drawPath(
-      fold,
+    canvas.drawRRect(
+      core,
       Paint()
         ..shader = const LinearGradient(
-          colors: [Color(0xFF16BFE6), Color(0xFF3348A4)],
-        ).createShader(fold.getBounds()),
+          colors: [
+            Color(0xFF22F4FF),
+            Color(0xFF7F6DFF),
+            Color(0xFFFF9BE7),
+          ],
+        ).createShader(core.outerRect),
+    );
+
+    final sparkPaint = Paint()
+      ..color = const Color(0xFF22F4FF).withValues(alpha: 0.88)
+      ..strokeWidth = shortSide * 0.018
+      ..strokeCap = StrokeCap.round;
+    final sparkCenter = Offset(size.width * 0.78, size.height * 0.25);
+    canvas.drawLine(
+      sparkCenter + Offset(-shortSide * 0.08, 0),
+      sparkCenter + Offset(shortSide * 0.08, 0),
+      sparkPaint,
+    );
+    canvas.drawLine(
+      sparkCenter + Offset(0, -shortSide * 0.08),
+      sparkCenter + Offset(0, shortSide * 0.08),
+      sparkPaint,
+    );
+    canvas.drawCircle(
+      Offset(size.width * 0.22, size.height * 0.74),
+      shortSide * 0.025,
+      Paint()..color = const Color(0xFFFF9BE7).withValues(alpha: 0.90),
     );
   }
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class BrandMark extends StatelessWidget {
+  const BrandMark({
+    required this.size,
+    this.radius = 18,
+    super.key,
+  });
+
+  final double size;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.30),
+            blurRadius: 20,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Image.asset(
+        'assets/images/app_mark.jpg',
+        fit: BoxFit.cover,
+      ),
+    );
+  }
 }
 
 class CaptureLaunchPanel extends StatelessWidget {
@@ -4943,7 +5175,7 @@ class AssistantBubble extends StatelessWidget {
             duration: const Duration(milliseconds: 320),
             child: GlassPanel(
               key: ValueKey(message),
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Text(
                 message,
                 maxLines: 1,
@@ -4963,12 +5195,74 @@ class AssistantBubble extends StatelessWidget {
           message: '使用答疑',
           child: GestureDetector(
             onTap: onAssistantTap,
-            child: const RobotLogo(size: 50),
+            child: const BrandMark(size: 48, radius: 16),
           ),
         ),
       ],
     );
   }
+}
+
+class HomeAssistantIcon extends StatelessWidget {
+  const HomeAssistantIcon({required this.size, super.key});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF12C8FF),
+            Color(0xFF006BFF),
+            Color(0xFF5048FF),
+          ],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF006BFF).withValues(alpha: 0.52),
+            blurRadius: 22,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: CustomPaint(painter: HomeAssistantIconPainter()),
+    );
+  }
+}
+
+class HomeAssistantIconPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.92)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.065
+      ..strokeCap = StrokeCap.round;
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width * 0.16;
+
+    for (var i = 0; i < 4; i += 1) {
+      final angle = pi / 4 + i * pi / 2;
+      final dot = center + Offset(cos(angle), sin(angle)) * radius;
+      canvas.drawCircle(dot, size.width * 0.055, Paint()..color = Colors.white);
+      canvas.drawLine(center, dot, paint);
+    }
+    canvas.drawCircle(
+      center,
+      size.width * 0.065,
+      Paint()..color = Colors.white.withValues(alpha: 0.98),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class AssistantHelpSheet extends StatefulWidget {
