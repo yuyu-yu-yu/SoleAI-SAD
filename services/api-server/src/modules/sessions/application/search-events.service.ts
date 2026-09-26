@@ -1,0 +1,119 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { PrismaService } from '../../../persistence/prisma/prisma.service';
+import { fromJson } from '../../../common/utils/json';
+
+export interface SessionSearchEvent {
+  type: string;
+  sessionId: string;
+  data: Record<string, unknown>;
+}
+
+@Injectable()
+export class SearchEventsService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async buildReplayEvents(sessionId: string): Promise<SessionSearchEvent[]> {
+    const session = await this.prisma.querySession.findUnique({
+      where: { id: sessionId },
+      include: {
+        profileSnapshot: true,
+        candidateSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          include: { items: true },
+        },
+      },
+    });
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const candidateSnapshot = session.candidateSnapshots[0] ?? null;
+    const profileRaw = session.profileSnapshot
+      ? fromJson<Record<string, unknown>>(session.profileSnapshot.rawJson, {})
+      : {};
+    const candidateItems = candidateSnapshot?.items ?? [];
+
+    return [
+      {
+        type: 'search_started',
+        sessionId,
+        data: {
+          status: session.status,
+          stage: session.stage,
+          startedAt: session.startedAt.toISOString(),
+        },
+      },
+      {
+        type: 'profile_ready',
+        sessionId,
+        data: {
+          productProfile: session.profileSnapshot
+            ? {
+                category: session.profileSnapshot.category,
+                brand: session.profileSnapshot.brand,
+                modelLine: profileRaw.modelLine ?? null,
+                colorFamily: profileRaw.colorFamily ?? null,
+                colorway: profileRaw.colorway ?? null,
+                shoeType: profileRaw.shoeType ?? null,
+                size: session.profileSnapshot.size,
+                color: session.profileSnapshot.color,
+                keywords: fromJson<string[]>(session.profileSnapshot.keywordsJson, []),
+                confidence: session.profileSnapshot.confidence,
+              }
+            : null,
+        },
+      },
+      {
+        type: 'recall_completed',
+        sessionId,
+        data: {
+          candidateSnapshotId: candidateSnapshot?.id ?? null,
+          candidateCount: candidateItems.length,
+          degraded: candidateSnapshot?.degraded ?? session.degraded,
+        },
+      },
+      {
+        type: 'embedding_ready',
+        sessionId,
+        data: {
+          source: 'replay',
+          note: 'User image embedding is generated during session search when the active provider is configured.',
+        },
+      },
+      {
+        type: 'verify_progress',
+        sessionId,
+        data: {
+          verifiedCount: candidateItems.length,
+          totalSelectedForVerification: candidateItems.length,
+        },
+      },
+      {
+        type: 'candidate_batch',
+        sessionId,
+        data: {
+          candidateSnapshotId: candidateSnapshot?.id ?? null,
+          items: candidateItems.map((item) => ({
+            candidateItemId: item.id,
+            title: item.title,
+            platformName: item.platformName,
+            price: { amount: item.amount, currency: item.currency },
+            stockStatus: item.stockStatus,
+            coverImageUrl: item.coverImageUrl,
+            productUrl: item.productUrl,
+            matchSummary: fromJson<Record<string, unknown>>(item.matchSummaryJson, {}),
+          })),
+        },
+      },
+      {
+        type: 'search_completed',
+        sessionId,
+        data: {
+          candidateSnapshotId: candidateSnapshot?.id ?? null,
+          candidateCount: candidateItems.length,
+          degraded: candidateSnapshot?.degraded ?? session.degraded,
+          completedAt: new Date().toISOString(),
+        },
+      },
+    ];
+  }
+}

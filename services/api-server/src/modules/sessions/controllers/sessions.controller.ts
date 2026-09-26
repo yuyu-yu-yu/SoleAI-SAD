@@ -1,6 +1,8 @@
-import { Body, Controller, Get, Headers, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Sse } from '@nestjs/common';
+import { Observable } from 'rxjs';
 import { ok } from '../../../common/dto/api-response.dto';
 import { AuthService } from '../../auth/application/auth.service';
+import { SearchEventsService, SessionSearchEvent } from '../application/search-events.service';
 import { SessionsService } from '../application/sessions.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 
@@ -8,6 +10,7 @@ import { CreateSessionDto } from '../dto/create-session.dto';
 export class SessionsController {
   constructor(
     private readonly sessionsService: SessionsService,
+    private readonly searchEvents: SearchEventsService,
     private readonly auth: AuthService,
   ) {}
 
@@ -20,5 +23,20 @@ export class SessionsController {
   @Get(':sessionId')
   async getSession(@Param('sessionId') sessionId: string) {
     return ok(await this.sessionsService.getSession(sessionId));
+  }
+
+  @Sse(':sessionId/search-events')
+  searchEventStream(@Param('sessionId') sessionId: string): Observable<{ type: string; data: SessionSearchEvent }> {
+    return new Observable((subscriber) => {
+      this.searchEvents
+        .buildReplayEvents(sessionId)
+        .then((events) => {
+          for (const event of events) {
+            subscriber.next({ type: event.type, data: event });
+          }
+          subscriber.complete();
+        })
+        .catch((error) => subscriber.error(error));
+    });
   }
 }
