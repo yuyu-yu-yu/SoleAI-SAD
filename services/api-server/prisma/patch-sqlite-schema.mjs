@@ -4,6 +4,7 @@ const prisma = new PrismaClient();
 
 try {
   await ensureQuerySessionUserId();
+  await ensureProductImageEmbeddingMetadata();
   await ensureIndexes();
 } finally {
   await prisma.$disconnect();
@@ -32,9 +33,30 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_userId_createdAt_idx" ON "UserMemoryAuditLog"("userId", "createdAt")',
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_blockId_idx" ON "UserMemoryAuditLog"("blockId")',
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_proposalId_idx" ON "UserMemoryAuditLog"("proposalId")',
+    'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_styleId_idx" ON "ProductImageEmbedding"("productId", "styleId")',
   ];
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
+  }
+}
+
+async function ensureProductImageEmbeddingMetadata() {
+  if (!(await tableExists('ProductImageEmbedding'))) return;
+  const columns = await prisma.$queryRawUnsafe('PRAGMA table_info("ProductImageEmbedding")');
+  const names = Array.isArray(columns) ? new Set(columns.map((column) => column.name)) : new Set();
+  const statements = [
+    ['styleId', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "styleId" TEXT'],
+    ['imageRole', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageRole" TEXT NOT NULL DEFAULT \'main\''],
+    ['sourceImageUrl', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "sourceImageUrl" TEXT'],
+    ['imageBucketGroup', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageBucketGroup" TEXT'],
+    ['imageObjectKey', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageObjectKey" TEXT'],
+    ['qualityScore', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "qualityScore" REAL'],
+  ];
+
+  for (const [name, statement] of statements) {
+    if (!names.has(name)) {
+      await prisma.$executeRawUnsafe(statement);
+    }
   }
 }
 

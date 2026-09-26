@@ -328,17 +328,24 @@ model ProductTagAudit {
 }
 
 model ProductImageEmbedding {
-  id         String   @id
-  productId  String
-  provider   String
-  modelName  String?
-  dimension  Int
-  vectorJson String
-  vectorHash String?
-  createdAt  DateTime @default(now())
-  product    Product  @relation(fields: [productId], references: [id])
+  id               String   @id
+  productId        String
+  styleId          String?
+  imageRole        String   @default("main")
+  sourceImageUrl   String?
+  imageBucketGroup String?
+  imageObjectKey   String?
+  provider         String
+  modelName        String?
+  dimension        Int
+  vectorJson       String
+  vectorHash       String?
+  qualityScore     Float?
+  createdAt        DateTime @default(now())
+  product          Product  @relation(fields: [productId], references: [id])
 
   @@index([productId])
+  @@index([productId, styleId])
   @@index([provider])
 }
 
