@@ -12,7 +12,11 @@ export class ProductPoolController {
   ) {}
 
   @Post('import')
-  async importProducts(@Body() dto: ImportProductsDto) {
+  async importProducts(
+    @Body() dto: ImportProductsDto,
+    @Headers('x-maintenance-token') maintenanceToken?: string,
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
     return ok(await this.productPoolService.importProducts(dto));
   }
 
