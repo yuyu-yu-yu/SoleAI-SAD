@@ -60,7 +60,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
         annScore: scoreByProductId.get(product.id) ?? 0,
       }))
       .sort((a, b) => this.compareProducts(a, b, input.filters ?? {}))
-      .slice(0, 20);
+      .slice(0, 30);
 
     const candidates: CandidateSeed[] = [];
     for (const product of rankedProducts) {
