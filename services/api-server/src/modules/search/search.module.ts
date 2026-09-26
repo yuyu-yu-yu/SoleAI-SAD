@@ -36,18 +36,22 @@ import { SearchController } from './controllers/search.controller';
           config.get<string>('searchProvider') ??
           process.env.PRODUCT_DATA_PROVIDER ??
           process.env.SEARCH_PROVIDER ??
-          'mock';
+          'local_product_pool';
+        const allowMockProviders = config.get<boolean>('runtime.allowMockProviders') === true;
 
         if (provider === 'local_product_pool') return localProductPoolProvider;
         if (provider === 'marketplace') return marketplaceProvider;
-        return mockProvider;
+        if (provider === 'mock' && allowMockProviders) return mockProvider;
+        if (provider === 'mock') {
+          throw new Error('MOCK_SEARCH_PROVIDER_DISABLED_OUTSIDE_DEV');
+        }
+        throw new Error(`UNSUPPORTED_PRODUCT_DATA_PROVIDER:${provider}`);
       },
     },
   ],
   exports: [
     SEARCH_PROVIDER,
     MockSearchProviderService,
-    LocalProductSearchProviderService,
     MarketplaceAggregateSearchProviderService,
   ],
 })
