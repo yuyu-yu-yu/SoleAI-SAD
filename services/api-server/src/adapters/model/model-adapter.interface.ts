@@ -38,6 +38,7 @@ export interface ProductTagInput {
 
 export interface CandidateVisualVerificationInput {
   queryProfile: ProductProfileResult;
+  queryImageUrl?: string | null;
   candidate: {
     title: string;
     brand?: string | null;

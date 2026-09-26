@@ -1,7 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
-import { EmbeddingInput, EmbeddingProvider, EmbeddingResult } from './embedding-provider.interface';
+import {
+  EmbeddingInput,
+  EmbeddingProvider,
+  EmbeddingResult,
+  ImageEmbeddingInput,
+  TextEmbeddingInput,
+} from './embedding-provider.interface';
 
 @Injectable()
 export class HashEmbeddingProviderService implements EmbeddingProvider {
@@ -31,6 +37,21 @@ export class HashEmbeddingProviderService implements EmbeddingProvider {
       vector: normalized,
       vectorHash: createHash('sha256').update(JSON.stringify(normalized)).digest('hex'),
     };
+  }
+
+  async embedImage(input: ImageEmbeddingInput): Promise<EmbeddingResult> {
+    return this.embed({
+      text: input.textHint ?? '',
+      imageUrl: input.imageUrl,
+      tags: input.tags,
+    });
+  }
+
+  async embedText(input: TextEmbeddingInput): Promise<EmbeddingResult> {
+    return this.embed({
+      text: input.text,
+      tags: input.tags,
+    });
   }
 
   private resolveDimension() {
