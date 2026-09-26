@@ -228,7 +228,10 @@ class BackendCandidateItem {
     required this.platformName,
     required this.amount,
     required this.currency,
+    required this.shopName,
     required this.stockStatus,
+    required this.coverImageUrl,
+    required this.productUrl,
     required this.recommendationReason,
     required this.matchSummary,
     required this.normalizedAttributes,
@@ -241,7 +244,10 @@ class BackendCandidateItem {
   final String platformName;
   final double amount;
   final String currency;
+  final String shopName;
   final String stockStatus;
+  final String coverImageUrl;
+  final String productUrl;
   final List<String> recommendationReason;
   final Map<String, dynamic> matchSummary;
   final Map<String, dynamic> normalizedAttributes;
@@ -261,7 +267,10 @@ class BackendCandidateItem {
       currency: price['currency']?.toString() ??
           json['currency']?.toString() ??
           'CNY',
+      shopName: json['shopName']?.toString() ?? '',
       stockStatus: json['stockStatus']?.toString() ?? 'unknown',
+      coverImageUrl: json['coverImageUrl']?.toString() ?? '',
+      productUrl: json['productUrl']?.toString() ?? '',
       recommendationReason: [
         for (final item in _asList(json['recommendationReason']))
           item.toString(),

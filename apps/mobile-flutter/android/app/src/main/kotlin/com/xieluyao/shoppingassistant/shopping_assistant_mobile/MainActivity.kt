@@ -3,8 +3,12 @@ package com.xieluyao.shoppingassistant.shopping_assistant_mobile
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
@@ -17,10 +21,13 @@ import java.util.Locale
 
 class MainActivity : FlutterActivity() {
     private val voiceChannelName = "shopping_assistant/voice"
+    private val locationChannelName = "shopping_assistant/location"
     private val recordAudioRequestCode = 7301
     private val speechActivityRequestCode = 7302
+    private val locationRequestCode = 7303
     private var permissionResult: MethodChannel.Result? = null
     private var permissionMode: String? = null
+    private var locationResult: MethodChannel.Result? = null
     private var activeResult: MethodChannel.Result? = null
     private var speechRecognizer: SpeechRecognizer? = null
 
@@ -31,6 +38,13 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "ensurePermission" -> ensureVoicePermission(result)
                     "listen" -> startVoiceInput(result)
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, locationChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "currentCity" -> resolveCurrentCity(result)
                     else -> result.notImplemented()
                 }
             }
@@ -78,6 +92,84 @@ class MainActivity : FlutterActivity() {
     private fun requestRecordAudioPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), recordAudioRequestCode)
+        }
+    }
+
+    private fun resolveCurrentCity(result: MethodChannel.Result) {
+        if (!hasLocationPermission()) {
+            if (locationResult != null) {
+                result.error("busy", "正在处理定位权限，请稍等。", null)
+                return
+            }
+            locationResult = result
+            requestLocationPermission()
+            return
+        }
+        finishWithCurrentCity(result)
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestLocationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ),
+                locationRequestCode
+            )
+        }
+    }
+
+    private fun finishWithCurrentCity(result: MethodChannel.Result) {
+        val location = lastKnownLocation()
+        if (location == null) {
+            result.error("location_unavailable", "暂时没有可用定位，请确认已打开手机定位。", null)
+            return
+        }
+
+        val city = cityFromLocation(location)
+        result.success(city.ifBlank { "当前位置" })
+    }
+
+    private fun lastKnownLocation(): Location? {
+        val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val providers = listOf(
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )
+        return providers
+            .filter { provider -> manager.isProviderEnabled(provider) }
+            .mapNotNull { provider ->
+                try {
+                    manager.getLastKnownLocation(provider)
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+            .maxByOrNull { it.time }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun cityFromLocation(location: Location): String {
+        return try {
+            val geocoder = Geocoder(this, Locale.getDefault())
+            val address = geocoder.getFromLocation(location.latitude, location.longitude, 1)
+                ?.firstOrNull()
+            address?.locality
+                ?: address?.subAdminArea
+                ?: address?.adminArea
+                ?: "当前位置"
+        } catch (_: Exception) {
+            "当前位置"
         }
     }
 
@@ -196,6 +288,17 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == locationRequestCode) {
+            val result = locationResult ?: return
+            locationResult = null
+            if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
+                finishWithCurrentCity(result)
+            } else {
+                result.error("permission_denied", "需要定位权限才能显示当前城市。", null)
+            }
+            return
+        }
+
         if (requestCode != recordAudioRequestCode) return
 
         val result = permissionResult ?: return

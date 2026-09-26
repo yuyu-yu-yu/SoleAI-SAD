@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
@@ -17,6 +18,7 @@ const apiBaseUrl = String.fromEnvironment(
 const backendEnabled = bool.fromEnvironment('ENABLE_BACKEND');
 
 const voiceChannel = MethodChannel('shopping_assistant/voice');
+const locationChannel = MethodChannel('shopping_assistant/location');
 
 final requirementSubmitter = RequirementSubmitter(
   apiBaseUrl: apiBaseUrl,
@@ -137,6 +139,9 @@ class RequirementSubmitter {
       title: item.title,
       platform: item.platformName,
       amount: item.amount,
+      shopName: item.shopName,
+      imageUrl: item.coverImageUrl,
+      productUrl: item.productUrl,
       stockStatus: _stockStatusFromBackend(item.stockStatus),
       reason: reason,
       matchScore: matchScore,
@@ -206,12 +211,45 @@ class UserPreferenceMemory {
 enum CandidateSortMode {
   match('匹配', Icons.verified_rounded),
   price('价格', Icons.currency_yen_rounded),
-  rating('好评', Icons.star_rounded);
+  rating('好评', Icons.star_rounded),
+  delivery('送达', Icons.local_shipping_rounded);
 
   const CandidateSortMode(this.label, this.icon);
 
   final String label;
   final IconData icon;
+}
+
+String platformDisplayName(String platform) {
+  final normalized = platform.trim().toLowerCase();
+  if (normalized.contains('taobao')) return '淘宝';
+  if (normalized.contains('tmall')) return '天猫';
+  if (normalized.contains('dewu')) return '得物';
+  if (normalized.contains('jd')) return '京东';
+  if (normalized.contains('pdd')) return '拼多多';
+  if (normalized.contains('douyin')) return '抖音';
+  if (normalized.contains('mock_platform_a') || platform.contains('平台 A')) {
+    return '淘宝';
+  }
+  if (normalized.contains('mock_platform_b') || platform.contains('平台 B')) {
+    return '得物';
+  }
+  if (normalized.contains('mock_platform_c') || platform.contains('平台 C')) {
+    return '京东';
+  }
+  return platform.isEmpty ? '平台' : platform;
+}
+
+Color platformAccentColor(String platform) {
+  return switch (platformDisplayName(platform)) {
+    '淘宝' => const Color(0xFFFFB35C),
+    '天猫' => const Color(0xFFFF6E8A),
+    '得物' => const Color(0xFF8BFFD9),
+    '京东' => const Color(0xFFFFD37B),
+    '拼多多' => const Color(0xFFFF8FB8),
+    '抖音' => const Color(0xFF8EA7FF),
+    _ => const Color(0xFFE9D4FF),
+  };
 }
 
 void main() {
@@ -262,6 +300,8 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
   int _tipIndex = 0;
   bool _isPicking = false;
   bool _isListening = false;
+  bool _isLocating = false;
+  String _cityLabel = '定位';
   double _assistantBottomOffset = 106;
 
   @override
@@ -271,6 +311,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       if (!mounted) return;
       setState(() => _tipIndex = (_tipIndex + 1) % _tips.length);
     });
+    unawaited(_loadCurrentCity(silent: true));
   }
 
   @override
@@ -368,6 +409,30 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       backgroundColor: Colors.transparent,
       builder: (context) => const AssistantHelpSheet(),
     );
+  }
+
+  Future<void> _loadCurrentCity({bool silent = false}) async {
+    if (_isLocating) return;
+    setState(() => _isLocating = true);
+    try {
+      final city = await locationChannel.invokeMethod<String>('currentCity');
+      if (!mounted) return;
+      final normalized = city?.trim();
+      setState(() {
+        _cityLabel =
+            normalized == null || normalized.isEmpty ? '未知城市' : normalized;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() => _cityLabel = '定位');
+      if (!silent) _showVoiceMessage(error.message ?? '暂时无法获取定位。');
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() => _cityLabel = '定位');
+      if (!silent) _showVoiceMessage('当前平台暂不支持定位。');
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
   }
 
   void _showVoiceMessage(String message) {
@@ -470,6 +535,9 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
                           builder: (context) => HomeTopBar(
                             onMenuPressed: () =>
                                 Scaffold.of(context).openDrawer(),
+                            cityLabel: _cityLabel,
+                            isLocating: _isLocating,
+                            onLocationPressed: () => _loadCurrentCity(),
                           ),
                         ),
                         const Spacer(flex: 2),
@@ -714,6 +782,7 @@ class _ResultsPageState extends State<ResultsPage>
   int _streamRunId = 0;
   bool _isStreaming = true;
   bool _isListening = false;
+  String? _activePlatform;
   MvpFilterSpec _filterSpec = const MvpFilterSpec();
   CandidateSortMode _sortMode = CandidateSortMode.match;
   String? _selectedShoeSize;
@@ -730,8 +799,20 @@ class _ResultsPageState extends State<ResultsPage>
         sorted.sort((a, b) => a.amount.compareTo(b.amount));
       case CandidateSortMode.rating:
         sorted.sort((a, b) => b.rating.compareTo(a.rating));
+      case CandidateSortMode.delivery:
+        sorted.sort((a, b) => a.deliveryDays.compareTo(b.deliveryDays));
     }
     return sorted;
+  }
+
+  List<DemoCandidate> get _presentationCandidates {
+    final grouped = <String, List<DemoCandidate>>{};
+    for (final candidate in _filteredCandidates) {
+      grouped.putIfAbsent(candidate.platform, () => []).add(candidate);
+    }
+    return [
+      for (final group in grouped.values) ...group,
+    ];
   }
 
   List<DemoSuggestion> get _suggestions {
@@ -806,7 +887,8 @@ class _ResultsPageState extends State<ResultsPage>
     _selectedShoeSize = UserPreferenceMemory.shoeSize;
     if (widget.initialPrompt.isNotEmpty) {
       _filterSpec = _filterSpec.mergePrompt(widget.initialPrompt);
-      if (_filterSpec.cheapestFirst) _sortMode = CandidateSortMode.price;
+      _sortMode = _sortModeFromPrompt(widget.initialPrompt) ??
+          (_filterSpec.cheapestFirst ? CandidateSortMode.price : _sortMode);
     }
     _promptController = TextEditingController();
     _streamController = AnimationController(
@@ -830,20 +912,28 @@ class _ResultsPageState extends State<ResultsPage>
 
   Future<void> _streamCards() async {
     final runId = ++_streamRunId;
-    final count = _filteredCandidates.length;
+    final streamCandidates = _presentationCandidates;
+    final count = streamCandidates.length;
     setState(() {
       _visibleCount = count == 0 ? 0 : 1;
       _isStreaming = true;
+      _activePlatform = count == 0 ? null : streamCandidates.first.platform;
     });
 
     for (var index = _visibleCount; index < count; index += 1) {
-      await Future<void>.delayed(const Duration(milliseconds: 360));
+      await Future<void>.delayed(const Duration(milliseconds: 220));
       if (!mounted || runId != _streamRunId) return;
-      setState(() => _visibleCount = index + 1);
+      setState(() {
+        _visibleCount = index + 1;
+        _activePlatform = streamCandidates[index].platform;
+      });
     }
 
     if (!mounted || runId != _streamRunId) return;
-    setState(() => _isStreaming = false);
+    setState(() {
+      _isStreaming = false;
+      _activePlatform = null;
+    });
   }
 
   void _submitPrompt([String? quickPrompt]) {
@@ -856,7 +946,8 @@ class _ResultsPageState extends State<ResultsPage>
     );
     setState(() {
       _filterSpec = _filterSpec.mergePrompt(prompt);
-      if (_filterSpec.cheapestFirst) _sortMode = CandidateSortMode.price;
+      _sortMode = _sortModeFromPrompt(prompt) ??
+          (_filterSpec.cheapestFirst ? CandidateSortMode.price : _sortMode);
       _promptController.clear();
     });
     unawaited(_streamCards());
@@ -883,6 +974,26 @@ class _ResultsPageState extends State<ResultsPage>
     if (_sortMode == mode) return;
     setState(() => _sortMode = mode);
     unawaited(_streamCards());
+  }
+
+  CandidateSortMode? _sortModeFromPrompt(String prompt) {
+    if (prompt.contains('好评') ||
+        prompt.contains('评分') ||
+        prompt.contains('评价')) {
+      return CandidateSortMode.rating;
+    }
+    if (prompt.contains('送达') ||
+        prompt.contains('到货') ||
+        prompt.contains('最快')) {
+      return CandidateSortMode.delivery;
+    }
+    if (prompt.contains('最低') ||
+        prompt.contains('低价') ||
+        prompt.contains('便宜') ||
+        prompt.contains('价格优先')) {
+      return CandidateSortMode.price;
+    }
+    return null;
   }
 
   Future<void> _saveShoeSize(String? shoeSize) async {
@@ -942,7 +1053,17 @@ class _ResultsPageState extends State<ResultsPage>
         sessionId: _sessionId,
         isCompared: _isCompared(candidate),
         onCompareToggle: () => _toggleCompare(candidate),
+        onPay: () => _openPaymentSheet(candidate),
       ),
+    );
+  }
+
+  void _openPaymentSheet(DemoCandidate candidate) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => PaymentActionSheet(candidate: candidate),
     );
   }
 
@@ -970,7 +1091,8 @@ class _ResultsPageState extends State<ResultsPage>
 
   @override
   Widget build(BuildContext context) {
-    final visibleCandidates = _filteredCandidates.take(_visibleCount).toList();
+    final visibleCandidates =
+        _presentationCandidates.take(_visibleCount).toList();
     final suggestions = _suggestions;
     return Scaffold(
       resizeToAvoidBottomInset: true,
@@ -990,22 +1112,11 @@ class _ResultsPageState extends State<ResultsPage>
                   controller: _promptController,
                   hintText: '继续收敛：500以内，只看有货',
                   onSubmit: () => _submitPrompt(),
+                  onVoicePressed: _startVoiceInput,
+                  isListening: _isListening,
                 ),
                 const SizedBox(height: 8),
                 QuickPromptRow(onSelected: _submitPrompt),
-                const SizedBox(height: 10),
-                VoiceCommandPanel(
-                  isListening: _isListening,
-                  title: '语音继续查找',
-                  subtitle: '说“只看有货”“黑白配色”“500以内”等要求',
-                  onPressed: _startVoiceInput,
-                  compact: true,
-                ),
-                const SizedBox(height: 10),
-                ResultAssistantRecommendations(
-                  imageFile: widget.imageFile,
-                  onPromptSelected: _submitPrompt,
-                ),
                 const SizedBox(height: 12),
                 ShoeRequiredInfoPanel(
                   selectedSize: _selectedShoeSize,
@@ -1027,19 +1138,13 @@ class _ResultsPageState extends State<ResultsPage>
                 AnimatedBuilder(
                   animation: _streamController,
                   builder: (context, _) {
-                    return Column(
-                      children: [
-                        for (var index = 0;
-                            index < visibleCandidates.length;
-                            index += 1)
-                          AnimatedProductCard(
-                            candidate: visibleCandidates[index],
-                            index: index,
-                            shimmer: _streamController.value,
-                            onTap: () =>
-                                _openCandidate(visibleCandidates[index]),
-                          ),
-                      ],
+                    return PlatformStreamedCandidateList(
+                      candidates: visibleCandidates,
+                      activePlatform: _activePlatform,
+                      isStreaming: _isStreaming,
+                      shimmer: _streamController.value,
+                      onOpen: _openCandidate,
+                      onPay: _openPaymentSheet,
                     );
                   },
                 ),
@@ -1544,10 +1649,16 @@ class MeteorPainter extends CustomPainter {
 class HomeTopBar extends StatelessWidget {
   const HomeTopBar({
     required this.onMenuPressed,
+    required this.cityLabel,
+    required this.isLocating,
+    required this.onLocationPressed,
     super.key,
   });
 
   final VoidCallback onMenuPressed;
+  final String cityLabel;
+  final bool isLocating;
+  final VoidCallback onLocationPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -1561,54 +1672,48 @@ class HomeTopBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 12),
-        const BrandMark(size: 38, radius: 12),
-        const SizedBox(width: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
-          ),
-          child: const Text(
-            'BETA',
-            style: TextStyle(
-              color: Color(0xFFD9DDF0),
-              fontSize: 11,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 0,
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        const Expanded(
-          child: Text(
-            'Shopping Assistant',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Color(0xFFF4FFFC),
-              fontSize: 19,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-        ),
+        const Spacer(),
         Tooltip(
-          message: '位置入口',
+          message: '获取当前位置',
           child: Material(
-            color: Colors.white,
+            color: Colors.white.withValues(alpha: 0.92),
             borderRadius: BorderRadius.circular(999),
             child: InkWell(
               borderRadius: BorderRadius.circular(999),
-              onTap: () {},
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                child: Text(
-                  '定位',
-                  style: TextStyle(
-                    color: Color(0xFF090A10),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w900,
-                  ),
+              onTap: onLocationPressed,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isLocating)
+                      const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFF090A10),
+                        ),
+                      )
+                    else
+                      const Icon(
+                        Icons.location_on_rounded,
+                        color: Color(0xFF090A10),
+                        size: 17,
+                      ),
+                    const SizedBox(width: 5),
+                    Text(
+                      cityLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF090A10),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1628,25 +1733,6 @@ class HomeHeroPrompt extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const BrandMark(size: 82, radius: 26),
-        const SizedBox(height: 24),
-        const Text(
-          'Shopping at the\nspeed of AI',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: 40,
-            height: 1.06,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 0,
-            shadows: [
-              Shadow(
-                color: Color(0xAA000000),
-                blurRadius: 20,
-                offset: Offset(0, 8),
-              ),
-            ],
-          ),
-        ),
         const SizedBox(height: 18),
         Text(
           '拍照、语音或文字，生成可比较的商品候选。',
@@ -2197,7 +2283,7 @@ class HomeHistoryDrawer extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const RobotLogo(size: 40),
+                        const BrandMark(size: 40, radius: 13),
                         const SizedBox(width: 10),
                         const Expanded(
                           child: Text(
@@ -3821,57 +3907,82 @@ class ProductListToolbar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: PopupMenuButton<CandidateSortMode>(
-        tooltip: '排序方式',
-        initialValue: sortMode,
-        color: const Color(0xFF302645),
-        onSelected: onSortChanged,
-        itemBuilder: (context) => [
-          for (final mode in CandidateSortMode.values)
-            PopupMenuItem(
-              value: mode,
+    final hint = switch (sortMode) {
+      CandidateSortMode.match => '默认承接后端相似度排序，最像的先出现',
+      CandidateSortMode.price => '已由前端按价格从低到高重排',
+      CandidateSortMode.rating => '已由前端按评分从高到低重排',
+      CandidateSortMode.delivery => '已由前端按预计送达时间重排',
+    };
+
+    return GlassPanel(
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+      child: Row(
+        children: [
+          PopupMenuButton<CandidateSortMode>(
+            tooltip: '排序方式',
+            initialValue: sortMode,
+            color: const Color(0xFF302645),
+            onSelected: onSortChanged,
+            itemBuilder: (context) => [
+              for (final mode in CandidateSortMode.values)
+                PopupMenuItem(
+                  value: mode,
+                  child: Row(
+                    children: [
+                      Icon(mode.icon, size: 16, color: const Color(0xFFFFE7A8)),
+                      const SizedBox(width: 8),
+                      Text('按${mode.label}排序'),
+                    ],
+                  ),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFE7A8).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFFFFE7A8).withValues(alpha: 0.30),
+                ),
+              ),
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(mode.icon, size: 16, color: const Color(0xFFFFE7A8)),
-                  const SizedBox(width: 8),
-                  Text('按${mode.label}排序'),
+                  Icon(sortMode.icon, size: 15, color: const Color(0xFFFFE7A8)),
+                  const SizedBox(width: 5),
+                  Text(
+                    '按${sortMode.label}',
+                    style: const TextStyle(
+                      color: Color(0xFFFFE7A8),
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: Color(0xFFFFE7A8),
+                  ),
                 ],
               ),
             ),
-        ],
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFE7A8).withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: const Color(0xFFFFE7A8).withValues(alpha: 0.30),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              hint,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.70),
+                fontSize: 11.5,
+                height: 1.25,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(sortMode.icon, size: 15, color: const Color(0xFFFFE7A8)),
-              const SizedBox(width: 5),
-              Text(
-                '按${sortMode.label}',
-                style: const TextStyle(
-                  color: Color(0xFFFFE7A8),
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              const SizedBox(width: 2),
-              const Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 16,
-                color: Color(0xFFFFE7A8),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }
@@ -4595,12 +4706,175 @@ class CompareValue extends StatelessWidget {
   }
 }
 
+class PlatformStreamedCandidateList extends StatelessWidget {
+  const PlatformStreamedCandidateList({
+    required this.candidates,
+    required this.activePlatform,
+    required this.isStreaming,
+    required this.shimmer,
+    required this.onOpen,
+    required this.onPay,
+    super.key,
+  });
+
+  final List<DemoCandidate> candidates;
+  final String? activePlatform;
+  final bool isStreaming;
+  final double shimmer;
+  final ValueChanged<DemoCandidate> onOpen;
+  final ValueChanged<DemoCandidate> onPay;
+
+  @override
+  Widget build(BuildContext context) {
+    final grouped = <String, List<DemoCandidate>>{};
+    for (final candidate in candidates) {
+      grouped.putIfAbsent(candidate.platform, () => []).add(candidate);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (isStreaming && activePlatform != null) ...[
+          PlatformSearchProgressBanner(platform: activePlatform!),
+          const SizedBox(height: 10),
+        ],
+        for (final entry in grouped.entries) ...[
+          PlatformResultSection(
+            platform: entry.key,
+            candidates: entry.value,
+            active: isStreaming && entry.key == activePlatform,
+            shimmer: shimmer,
+            onOpen: onOpen,
+            onPay: onPay,
+          ),
+          const SizedBox(height: 6),
+        ],
+      ],
+    );
+  }
+}
+
+class PlatformSearchProgressBanner extends StatelessWidget {
+  const PlatformSearchProgressBanner({required this.platform, super.key});
+
+  final String platform;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = platformAccentColor(platform);
+    return GlassPanel(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.4,
+              color: accent,
+              backgroundColor: Colors.white.withValues(alpha: 0.12),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '正在搜索 ${platformDisplayName(platform)}，结果会逐条出现',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFFFF6D8),
+                fontSize: 13,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class PlatformResultSection extends StatelessWidget {
+  const PlatformResultSection({
+    required this.platform,
+    required this.candidates,
+    required this.active,
+    required this.shimmer,
+    required this.onOpen,
+    required this.onPay,
+    super.key,
+  });
+
+  final String platform;
+  final List<DemoCandidate> candidates;
+  final bool active;
+  final double shimmer;
+  final ValueChanged<DemoCandidate> onOpen;
+  final ValueChanged<DemoCandidate> onPay;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = platformAccentColor(platform);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
+          child: Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: accent,
+                  boxShadow: [
+                    BoxShadow(
+                      color: accent.withValues(alpha: 0.52),
+                      blurRadius: 12,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                active
+                    ? '正在搜索 ${platformDisplayName(platform)}'
+                    : '${platformDisplayName(platform)} 结果',
+                style: const TextStyle(
+                  color: Color(0xFFFFF6D8),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _MiniTag(
+                icon: Icons.inventory_2_rounded,
+                label: '${candidates.length} 件',
+              ),
+            ],
+          ),
+        ),
+        for (var index = 0; index < candidates.length; index += 1)
+          AnimatedProductCard(
+            candidate: candidates[index],
+            index: index,
+            shimmer: (shimmer + index * 0.11) % 1,
+            onTap: () => onOpen(candidates[index]),
+            onPay: () => onPay(candidates[index]),
+          ),
+      ],
+    );
+  }
+}
+
 class AnimatedProductCard extends StatelessWidget {
   const AnimatedProductCard({
     required this.candidate,
     required this.index,
     required this.shimmer,
     required this.onTap,
+    required this.onPay,
     super.key,
   });
 
@@ -4608,6 +4882,7 @@ class AnimatedProductCard extends StatelessWidget {
   final int index;
   final double shimmer;
   final VoidCallback onTap;
+  final VoidCallback onPay;
 
   @override
   Widget build(BuildContext context) {
@@ -4634,6 +4909,7 @@ class AnimatedProductCard extends StatelessWidget {
             CandidateCard(
               candidate: candidate,
               onTap: onTap,
+              onPay: onPay,
             ),
             Positioned.fill(
               child: IgnorePointer(
@@ -4732,15 +5008,65 @@ class CardSparkPainter extends CustomPainter {
   }
 }
 
+class ProductThumbnail extends StatelessWidget {
+  const ProductThumbnail({
+    required this.imageUrl,
+    required this.accentColor,
+    required this.iconSize,
+    super.key,
+  });
+
+  final String? imageUrl;
+  final Color accentColor;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = imageUrl?.trim();
+    if (url == null || url.isEmpty || url.startsWith('mock://')) {
+      return _fallbackIcon();
+    }
+    if (url.startsWith('data:image')) {
+      final commaIndex = url.indexOf(',');
+      if (commaIndex > 0) {
+        try {
+          final bytes = base64Decode(url.substring(commaIndex + 1));
+          return Image.memory(bytes, fit: BoxFit.cover);
+        } catch (_) {
+          return _fallbackIcon();
+        }
+      }
+    }
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return Image.network(
+        url,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _fallbackIcon(),
+      );
+    }
+    return _fallbackIcon();
+  }
+
+  Widget _fallbackIcon() {
+    return Icon(
+      Icons.directions_run_rounded,
+      color: accentColor,
+      size: iconSize,
+    );
+  }
+}
+
 class CandidateCard extends StatelessWidget {
   const CandidateCard({
     required this.candidate,
     required this.onTap,
+    required this.onPay,
     super.key,
   });
 
   final DemoCandidate candidate;
   final VoidCallback onTap;
+  final VoidCallback onPay;
 
   @override
   Widget build(BuildContext context) {
@@ -4754,6 +5080,7 @@ class CandidateCard extends StatelessWidget {
             Container(
               width: 64,
               height: 74,
+              clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(17),
                 gradient: LinearGradient(
@@ -4766,10 +5093,10 @@ class CandidateCard extends StatelessWidget {
                 ),
                 border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
               ),
-              child: Icon(
-                Icons.directions_run_rounded,
-                color: candidate.accentColor,
-                size: 32,
+              child: ProductThumbnail(
+                imageUrl: candidate.imageUrl,
+                accentColor: candidate.accentColor,
+                iconSize: 32,
               ),
             ),
             const SizedBox(width: 12),
@@ -4778,7 +5105,9 @@ class CandidateCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    candidate.title,
+                    candidate.shopName?.isNotEmpty == true
+                        ? '${candidate.title} · ${candidate.shopName}'
+                        : candidate.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -4837,10 +5166,53 @@ class CandidateCard extends StatelessWidget {
                     children: [
                       _MiniTag(
                           icon: Icons.storefront_rounded,
-                          label: candidate.platform),
+                          label: platformDisplayName(candidate.platform)),
                       _MiniTag(
                           icon: Icons.verified_rounded,
                           label: '匹配 ${(candidate.matchScore * 100).round()}%'),
+                      _MiniTag(
+                          icon: Icons.local_shipping_rounded,
+                          label: candidate.deliveryLabel),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: onPay,
+                          icon: const Icon(Icons.payment_rounded, size: 16),
+                          label: const Text('去付款'),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            backgroundColor: const Color(0xFFFFE7A8),
+                            foregroundColor: const Color(0xFF1C1428),
+                            textStyle: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: onTap,
+                        icon: const Icon(Icons.info_outline_rounded, size: 16),
+                        label: const Text('详情'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          foregroundColor: Colors.white.withValues(alpha: 0.86),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.22),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -4920,6 +5292,7 @@ class CandidateDetailSheet extends StatelessWidget {
     required this.sessionId,
     required this.isCompared,
     required this.onCompareToggle,
+    required this.onPay,
     super.key,
   });
 
@@ -4927,6 +5300,7 @@ class CandidateDetailSheet extends StatelessWidget {
   final String sessionId;
   final bool isCompared;
   final VoidCallback onCompareToggle;
+  final VoidCallback onPay;
 
   @override
   Widget build(BuildContext context) {
@@ -4967,6 +5341,7 @@ class CandidateDetailSheet extends StatelessWidget {
                       Container(
                         width: 86,
                         height: 106,
+                        clipBehavior: Clip.antiAlias,
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(22),
                           gradient: LinearGradient(
@@ -4981,10 +5356,10 @@ class CandidateDetailSheet extends StatelessWidget {
                             color: Colors.white.withValues(alpha: 0.14),
                           ),
                         ),
-                        child: Icon(
-                          Icons.directions_run_rounded,
-                          color: candidate.accentColor,
-                          size: 42,
+                        child: ProductThumbnail(
+                          imageUrl: candidate.imageUrl,
+                          accentColor: candidate.accentColor,
+                          iconSize: 42,
                         ),
                       ),
                       const SizedBox(width: 14),
@@ -5008,7 +5383,8 @@ class CandidateDetailSheet extends StatelessWidget {
                                 _StockChip(status: candidate.stockStatus),
                                 _SoftChip(
                                   icon: Icons.storefront_rounded,
-                                  label: candidate.platform,
+                                  label:
+                                      platformDisplayName(candidate.platform),
                                   color: const Color(0xFF93B8FF),
                                 ),
                                 _SoftChip(
@@ -5129,11 +5505,20 @@ class CandidateDetailSheet extends StatelessWidget {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () {
+                            final url = candidate.productUrl;
+                            if (url != null && url.isNotEmpty) {
+                              unawaited(
+                                  Clipboard.setData(ClipboardData(text: url)));
+                            }
                             ScaffoldMessenger.of(context)
                               ..hideCurrentSnackBar()
                               ..showSnackBar(
-                                const SnackBar(
-                                  content: Text('后端接入后打开商品来源页。'),
+                                SnackBar(
+                                  content: Text(
+                                    candidate.productUrl?.isNotEmpty == true
+                                        ? '已复制商城链接，后续可接外跳打开。'
+                                        : '后端暂未返回商品来源链接。',
+                                  ),
                                   behavior: SnackBarBehavior.floating,
                                 ),
                               );
@@ -5144,8 +5529,216 @@ class CandidateDetailSheet extends StatelessWidget {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: onPay,
+                    icon: const Icon(Icons.payment_rounded),
+                    label: const Text('选择支付方式'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      backgroundColor: const Color(0xFFFFE7A8),
+                      foregroundColor: const Color(0xFF1C1428),
+                    ),
+                  ),
                 ],
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class PaymentActionSheet extends StatefulWidget {
+  const PaymentActionSheet({required this.candidate, super.key});
+
+  final DemoCandidate candidate;
+
+  @override
+  State<PaymentActionSheet> createState() => _PaymentActionSheetState();
+}
+
+class _PaymentActionSheetState extends State<PaymentActionSheet> {
+  String _method = '微信';
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    final candidate = widget.candidate;
+    const methods = [
+      ('微信', Icons.chat_rounded),
+      ('支付宝', Icons.account_balance_wallet_rounded),
+      ('银联', Icons.credit_card_rounded),
+    ];
+
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(18, 12, 18, 18 + bottomPadding),
+          decoration: BoxDecoration(
+            color: const Color(0xFF081A2D).withValues(alpha: 0.96),
+            border: Border(
+              top: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.32),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  '确认支付',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 12),
+                GlassPanel(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              candidate.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              '${platformDisplayName(candidate.platform)} · ${candidate.shopName?.isNotEmpty == true ? candidate.shopName : '店铺待确认'}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.68),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        '¥${candidate.amount.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          color: Color(0xFF95FFE0),
+                          fontSize: 24,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final method in methods)
+                      ChoiceChip(
+                        selected: _method == method.$1,
+                        label: Text(method.$1),
+                        avatar: Icon(method.$2, size: 17),
+                        onSelected: (_) => setState(() => _method = method.$1),
+                      ),
+                  ],
+                ),
+                if (candidate.productUrl?.isNotEmpty == true) ...[
+                  const SizedBox(height: 14),
+                  GlassPanel(
+                    padding: const EdgeInsets.all(11),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.link_rounded, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            candidate.productUrl!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.72),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () {
+                          final url = candidate.productUrl;
+                          if (url != null && url.isNotEmpty) {
+                            unawaited(
+                              Clipboard.setData(ClipboardData(text: url)),
+                            );
+                          }
+                          ScaffoldMessenger.of(context)
+                            ..hideCurrentSnackBar()
+                            ..showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  url != null && url.isNotEmpty
+                                      ? '已复制商城链接。'
+                                      : '后端暂未返回商城链接。',
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                        },
+                        icon: const Icon(Icons.copy_rounded),
+                        label: const Text('复制链接'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          ScaffoldMessenger.of(context)
+                            ..hideCurrentSnackBar()
+                            ..showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  '已选择 $_method，支付接口后续接入真实平台。',
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                              ),
+                            );
+                        },
+                        icon: const Icon(Icons.lock_rounded),
+                        label: const Text('模拟支付'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
@@ -5195,7 +5788,7 @@ class AssistantBubble extends StatelessWidget {
           message: '使用答疑',
           child: GestureDetector(
             onTap: onAssistantTap,
-            child: const BrandMark(size: 48, radius: 16),
+            child: const RobotLogo(size: 50),
           ),
         ),
       ],
@@ -5731,6 +6324,12 @@ class MvpFilterSpec {
   }
 
   static String? _extractPlatform(String prompt) {
+    if (prompt.contains('淘宝')) return 'taobao';
+    if (prompt.contains('天猫')) return 'tmall';
+    if (prompt.contains('得物')) return 'dewu';
+    if (prompt.contains('京东')) return 'jd';
+    if (prompt.contains('拼多多')) return 'pdd';
+    if (prompt.contains('抖音')) return 'douyin';
     final platformMatch = RegExp(r'平台\s*([A-Ca-c])').firstMatch(prompt);
     if (platformMatch == null) return null;
     return '平台 ${platformMatch.group(1)!.toUpperCase()}';
@@ -5743,6 +6342,9 @@ class DemoCandidate {
     required this.title,
     required this.platform,
     required this.amount,
+    this.shopName,
+    this.imageUrl,
+    this.productUrl,
     required this.stockStatus,
     required this.reason,
     required this.matchScore,
@@ -5760,6 +6362,9 @@ class DemoCandidate {
   final String title;
   final String platform;
   final double amount;
+  final String? shopName;
+  final String? imageUrl;
+  final String? productUrl;
   final StockStatus stockStatus;
   final String reason;
   final double matchScore;
@@ -5786,6 +6391,20 @@ class DemoCandidate {
       StockStatus.unknown => 54,
       StockStatus.outOfStock => 18,
     };
+  }
+
+  int get deliveryDays {
+    final normalized = platformDisplayName(platform);
+    if (normalized == '京东') return 1;
+    if (normalized == '得物' || normalized == '天猫') return 2;
+    if (normalized == '淘宝' || normalized == '拼多多') return 3;
+    return 2 + candidateItemId.hashCode.abs() % 3;
+  }
+
+  String get deliveryLabel {
+    final days = deliveryDays;
+    if (days <= 1) return '最快明日达';
+    return '预计 $days 天';
   }
 }
 
