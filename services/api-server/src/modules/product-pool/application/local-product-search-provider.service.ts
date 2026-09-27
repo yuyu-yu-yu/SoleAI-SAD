@@ -11,8 +11,6 @@ import {
   CandidateSeed,
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
-import { CandidateSeed, SearchProvider } from '../../../adapters/search-provider/search-provider.interface';
-import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
 import { fromJson } from '../../../common/utils/json';
@@ -126,9 +124,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
         this.fusionKey(candidate.product.id, candidate.styleId),
       ),
     );
-    const topCandidates = fusedCandidates
-      .sort((a, b) => b.initialScore - a.initialScore)
-      .slice(0, this.visualVerifyMaxCandidates());
 
     const fastPath = await Promise.all(
       fusedCandidates
@@ -172,7 +167,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
       .slice(0, Math.max(this.annTopK(), this.globalCandidateLimit() * 2));
 
     return candidates.map((candidate) => ({
-    return tagResults.map((candidate) => ({
       ...candidate,
       initialScore: this.scoreInitial(candidate),
     }));
@@ -360,7 +354,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
     products: Product[],
     filters: Record<string, unknown>,
   ) {
-  private applyUserFilters(products: Product[], filters: Record<string, unknown>) {
     const priceMin = this.toOptionalNumber(filters.priceMin);
     const priceMax = this.toOptionalNumber(filters.priceMax);
     const platformsInclude = this.toStringArray(filters.platformsInclude);
@@ -398,14 +391,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
       ) {
         return false;
       }
-      if (priceMin !== null && Number.isFinite(amount) && amount < priceMin) return false;
-      if (priceMax !== null && Number.isFinite(amount) && amount > priceMax) return false;
-      if (platformsInclude.length > 0 && !platformsInclude.includes(product.platform)) return false;
-      if (platformsExclude.includes(product.platform)) return false;
-      if (platform && product.platform !== platform) return false;
-      if (stockOnly && product.stockStatus !== 'in_stock') return false;
-      if (brand && this.normalize(product.brand) !== this.normalize(brand)) return false;
-      if (color && !this.normalize(product.colorFamily)?.includes(this.normalize(color) ?? '')) return false;
       return true;
     });
   }
@@ -496,6 +481,14 @@ export class LocalProductSearchProviderService implements SearchProvider {
         colorFamily: product.colorFamily,
         colorway: product.colorway,
         shoeType: product.shoeType,
+        material:
+          this.toString(attributes.upperMaterial) ??
+          this.toString(attributes.soleMaterial),
+        upperMaterial: this.toString(attributes.upperMaterial),
+        soleMaterial: this.toString(attributes.soleMaterial),
+        availableSizes: this.toStringArray(attributes.availableSizes),
+        colorOptions: this.toStringArray(attributes.colorOptions),
+        articleNumber: this.toString(attributes.articleNumber),
         keywords: fromJson<string[]>(product.keywordsJson, []),
       },
       rawPayload: {
@@ -519,7 +512,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
           finalScore: candidate.finalScore,
           visualVerification: candidate.verification.raw,
         },
-        productRawPayload: fromJson<Record<string, unknown>>(product.rawPayloadJson, {}),
+        productRawPayload,
       },
       recommendationReason: this.buildRecommendationReason(candidate),
     };
@@ -549,18 +542,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (signedUrl && !signedUrl.startsWith('mock://')) return signedUrl;
     }
     return product.imagePublicUrl ?? product.sourceImageUrl ?? '';
-  }
-
-  private async getImageUrlForAsset(assetId: string) {
-    const asset = await this.prisma.imageAsset.findUnique({ where: { id: assetId } });
-    if (!asset || asset.uploadStatus !== 'uploaded') return null;
-    return (
-      (await this.storage.getSignedReadUrl?.({
-        bucketGroup: asset.bucketGroup,
-        objectKey: asset.objectKey,
-        expiresSeconds: 900,
-      })) ?? null
-    );
   }
 
   private compareVerifiedCandidates(
@@ -825,11 +806,19 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private toStringArray(value: unknown) {
     if (!Array.isArray(value)) return [];
-    return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+    return value.filter(
+      (item): item is string => typeof item === 'string' && item.length > 0,
+    );
   }
 
   private toString(value: unknown) {
     return typeof value === 'string' && value.length > 0 ? value : null;
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
   }
 
   private match(left?: string | null, right?: string | null) {
@@ -838,7 +827,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const normalizedLeft = this.normalize(left);
     const normalizedRight = this.normalize(right);
     if (!normalizedLeft || !normalizedRight) return false;
-    return normalizedLeft.includes(normalizedRight) || normalizedRight.includes(normalizedLeft);
+    return (
+      normalizedLeft.includes(normalizedRight) ||
+      normalizedRight.includes(normalizedLeft)
+    );
   }
 
   private normalize(value?: string | null) {

@@ -77,11 +77,15 @@ export class ProductPoolService {
     const importedProductIds: string[] = [];
     let succeededCount = 0;
     let failedCount = 0;
+    let createdCount = 0;
+    let updatedCount = 0;
 
     for (const item of dto.items) {
       try {
-        const productId = await this.importOneProduct(batchId, item);
-        importedProductIds.push(productId);
+        const result = await this.importOneProduct(batchId, item);
+        importedProductIds.push(result.productId);
+        if (result.action === 'updated') updatedCount += 1;
+        else createdCount += 1;
         succeededCount += 1;
       } catch (error) {
         failedCount += 1;
@@ -114,6 +118,9 @@ export class ProductPoolService {
       totalCount: dto.items.length,
       succeededCount,
       failedCount,
+      createdCount,
+      updatedCount,
+      duplicateStrategy: 'upsert_by_platform_externalId',
       importedProductIds,
     };
   }
@@ -246,8 +253,13 @@ export class ProductPoolService {
   private async importOneProduct(batchId: string, item: ProductImportItemDto) {
     this.validateItem(item);
 
+    const existingProduct = item.externalId
+      ? await this.prisma.product.findFirst({
+          where: { platform: item.platform, externalId: item.externalId },
+        })
+      : null;
     const imageContent = await this.loadImageContent(item);
-    const productId = createId('product');
+    const productId = existingProduct?.id ?? createId('product');
     const storedImage = imageContent
       ? await this.storage.putImage({
           assetId: createId('product_asset'),
@@ -280,43 +292,58 @@ export class ProductPoolService {
       ? this.buildSourceAttributeConsensus(sourceTag)
       : this.buildConsensus(modelA);
 
-    const product = await this.prisma.product.create({
-      data: {
-        id: productId,
-        importBatchId: batchId,
-        externalId: item.externalId,
-        platform: item.platform,
-        title: item.title,
-        priceAmount: item.price,
-        currency: item.currency,
-        stockStatus: item.stockStatus,
-        shopName: item.shopName,
-        shopType: item.shopType,
-        productUrl: item.productUrl,
-        sourceImageUrl: item.imageUrl,
-        imageBucketGroup: storedImage?.bucketGroup,
-        imageObjectKey: storedImage?.objectKey,
-        imagePublicUrl: storedImage?.publicUrl,
-        tagStatus: consensus.accepted ? 'verified' : 'review_needed',
-        brand: consensus.tag.brand,
+    const productData = {
+      importBatchId: batchId,
+      externalId: item.externalId,
+      platform: item.platform,
+      title: item.title,
+      priceAmount: item.price,
+      currency: item.currency,
+      stockStatus: item.stockStatus,
+      shopName: item.shopName,
+      shopType: item.shopType,
+      productUrl: item.productUrl,
+      sourceImageUrl: this.resolveSourceImageUrl(item),
+      imageBucketGroup: storedImage?.bucketGroup,
+      imageObjectKey: storedImage?.objectKey,
+      imagePublicUrl: storedImage?.publicUrl,
+      tagStatus: consensus.accepted ? 'verified' : 'review_needed',
+      brand: consensus.tag.brand,
+      category: consensus.tag.category,
+      modelLine: consensus.tag.modelLine,
+      colorFamily: consensus.tag.colorFamily,
+      colorway: consensus.tag.colorway,
+      shoeType: consensus.tag.shoeType,
+      keywordsJson: toJsonArrayString(consensus.tag.keywords),
+      normalizedTagsJson: toJsonString({
         category: consensus.tag.category,
+        brand: consensus.tag.brand,
         modelLine: consensus.tag.modelLine,
         colorFamily: consensus.tag.colorFamily,
         colorway: consensus.tag.colorway,
         shoeType: consensus.tag.shoeType,
-        keywordsJson: toJsonArrayString(consensus.tag.keywords),
-        normalizedTagsJson: toJsonString({
-          category: consensus.tag.category,
-          brand: consensus.tag.brand,
-          modelLine: consensus.tag.modelLine,
-          colorFamily: consensus.tag.colorFamily,
-          colorway: consensus.tag.colorway,
-          shoeType: consensus.tag.shoeType,
-        }),
-        rawPayloadJson: toJsonString(item.rawPayload ?? {}),
-        tagConfidence: consensus.tag.confidence,
-      },
-    });
+      }),
+      rawPayloadJson: toJsonString(item.rawPayload ?? {}),
+      tagConfidence: consensus.tag.confidence,
+    };
+
+    if (existingProduct) {
+      await this.prisma.productImageEmbedding.deleteMany({
+        where: { productId: existingProduct.id },
+      });
+    }
+
+    const product = existingProduct
+      ? await this.prisma.product.update({
+          where: { id: existingProduct.id },
+          data: productData,
+        })
+      : await this.prisma.product.create({
+          data: {
+            id: productId,
+            ...productData,
+          },
+        });
 
     await this.prisma.productTagAudit.create({
       data: {
