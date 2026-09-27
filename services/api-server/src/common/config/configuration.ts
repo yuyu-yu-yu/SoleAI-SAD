@@ -9,9 +9,7 @@ export default () => ({
   },
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-before-deploy',
-    jwtExpiresSeconds: Number(
-      process.env.JWT_EXPIRES_SECONDS ?? 60 * 60 * 24 * 30,
-    ),
+    jwtExpiresSeconds: Number(process.env.JWT_EXPIRES_SECONDS ?? 60 * 60 * 24 * 30),
   },
   searchProvider: process.env.SEARCH_PROVIDER ?? 'local_product_pool',
   productDataProvider:
@@ -20,8 +18,7 @@ export default () => ({
     'local_product_pool',
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture',
-    enabledPlatforms:
-      process.env.MARKETPLACE_ENABLED_PLATFORMS ?? 'taobao,douyin,pdd,dewu,jd',
+    enabledPlatforms: process.env.MARKETPLACE_ENABLED_PLATFORMS ?? 'taobao,douyin,pdd,dewu,jd',
     taobao: {
       apiBaseUrl: process.env.MARKETPLACE_TAOBAO_API_BASE_URL,
       apiKey: process.env.MARKETPLACE_TAOBAO_API_KEY,
@@ -70,14 +67,14 @@ export default () => ({
     baseUrl: process.env.EMBEDDING_API_BASE_URL,
     apiKey: process.env.EMBEDDING_API_KEY,
     dimension: Number(process.env.EMBEDDING_DIMENSION ?? 1024),
+    localWorkerBaseUrl: process.env.LOCAL_IMAGE_WORKER_BASE_URL ?? 'http://127.0.0.1:7800',
+    localWorkerTimeoutMs: Number(process.env.LOCAL_IMAGE_WORKER_TIMEOUT_MS ?? 60000),
   },
   modelProviders: {
     vision: {
       provider:
         process.env.VISION_PROVIDER ??
-        (process.env.MODEL_3
-          ? 'volcengine_ark'
-          : (process.env.MODEL_PROVIDER ?? 'mock')),
+        (process.env.MODEL_3 ? 'volcengine_ark' : process.env.MODEL_PROVIDER ?? 'mock'),
       baseUrl: process.env.VISION_MODEL_BASE_URL ?? process.env.BASE_URL_3,
       modelName: process.env.VISION_MODEL_NAME ?? process.env.MODEL_3,
       apiKey: process.env.VISION_MODEL_API_KEY ?? process.env.OPENAI_API_KEY_3,
@@ -85,9 +82,7 @@ export default () => ({
     chat: {
       provider:
         process.env.CHAT_PROVIDER ??
-        (process.env.MODEL_2
-          ? 'deepseek'
-          : (process.env.MODEL_PROVIDER ?? 'mock')),
+        (process.env.MODEL_2 ? 'deepseek' : process.env.MODEL_PROVIDER ?? 'mock'),
       baseUrl: process.env.CHAT_MODEL_BASE_URL ?? process.env.BASE_URL_2,
       modelName: process.env.CHAT_MODEL_NAME ?? process.env.MODEL_2,
       apiKey: process.env.CHAT_MODEL_API_KEY ?? process.env.OPENAI_API_KEY_2,
@@ -100,8 +95,7 @@ export default () => ({
     secretId: process.env.OBJECT_STORAGE_ACCESS_KEY_ID,
     secretKey: process.env.OBJECT_STORAGE_ACCESS_KEY_SECRET,
     buckets: {
-      compressedRecognition:
-        process.env.OBJECT_STORAGE_BUCKET_COMPRESSED_RECOGNITION,
+      compressedRecognition: process.env.OBJECT_STORAGE_BUCKET_COMPRESSED_RECOGNITION,
       originalSource: process.env.OBJECT_STORAGE_BUCKET_ORIGINAL_SOURCE,
       demoAssets: process.env.OBJECT_STORAGE_BUCKET_DEMO_ASSETS,
     },

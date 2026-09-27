@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { fromJson } from '../../../common/utils/json';
@@ -30,6 +30,7 @@ export class AnnSearchService {
     const embeddings = await this.prisma.productImageEmbedding.findMany({
       where: productIds.length > 0 ? { productId: { in: productIds } } : undefined,
     });
+    this.assertCompatibleEmbeddings(input.queryVector, embeddings);
 
     const scored = new Map<string, AnnSearchResult>();
     for (const embedding of embeddings) {
@@ -72,5 +73,23 @@ export class AnnSearchService {
     }
     if (normA === 0 || normB === 0) return 0;
     return Number((dot / (Math.sqrt(normA) * Math.sqrt(normB))).toFixed(6));
+  }
+
+  private assertCompatibleEmbeddings(
+    queryVector: number[],
+    embeddings: Array<{ provider: string; dimension: number; productId: string; id: string }>,
+  ) {
+    const expectedProvider = this.config.get<string>('embedding.provider');
+    const expectedDimension = this.config.get<number>('embedding.dimension') ?? queryVector.length;
+    if (queryVector.length !== expectedDimension) {
+      throw new InternalServerErrorException('ANN_QUERY_VECTOR_DIMENSION_MISMATCH');
+    }
+    const incompatible = embeddings.find((embedding) => (
+      (expectedProvider && embedding.provider !== expectedProvider) ||
+      embedding.dimension !== expectedDimension
+    ));
+    if (incompatible) {
+      throw new InternalServerErrorException('ANN_EMBEDDING_REBUILD_REQUIRED');
+    }
   }
 }

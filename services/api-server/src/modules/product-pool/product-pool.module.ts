@@ -12,6 +12,10 @@ import {
   ImageEmbeddingPreprocessor,
 } from './application/image-embedding-preprocessor.interface';
 import { LocalProductSearchProviderService } from './application/local-product-search-provider.service';
+import { LocalGpuEmbeddingProviderService } from './application/local-gpu-embedding-provider.service';
+import { LocalGpuImagePreprocessorService } from './application/local-gpu-image-preprocessor.service';
+import { LocalImageWorkerClientService } from './application/local-image-worker-client.service';
+import { LocalImageWorkerHealthService } from './application/local-image-worker-health.service';
 import { NoopImageEmbeddingPreprocessorService } from './application/noop-image-embedding-preprocessor.service';
 import { ProductPoolService } from './application/product-pool.service';
 import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengine-doubao-embedding-provider.service';
@@ -23,6 +27,10 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
     ProductPoolService,
     HashEmbeddingProviderService,
     VolcengineDoubaoEmbeddingProviderService,
+    LocalGpuEmbeddingProviderService,
+    LocalGpuImagePreprocessorService,
+    LocalImageWorkerClientService,
+    LocalImageWorkerHealthService,
     NoopImageEmbeddingPreprocessorService,
     {
       provide: EMBEDDING_PROVIDER,
@@ -30,13 +38,16 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
         ConfigService,
         HashEmbeddingProviderService,
         VolcengineDoubaoEmbeddingProviderService,
+        LocalGpuEmbeddingProviderService,
       ],
       useFactory: (
         config: ConfigService,
         hashProvider: HashEmbeddingProviderService,
         doubaoProvider: VolcengineDoubaoEmbeddingProviderService,
+        localGpuProvider: LocalGpuEmbeddingProviderService,
       ): EmbeddingProvider => {
         const provider = config.get<string>('embedding.provider') ?? 'hash';
+        if (provider === 'local_gpu_worker') return localGpuProvider;
         const allowMockProviders = config.get<boolean>('runtime.allowMockProviders') === true;
         if (provider === 'volcengine_doubao_vision') return doubaoProvider;
         if (provider === 'hash' && allowMockProviders) return hashProvider;
@@ -48,12 +59,18 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
     },
     {
       provide: IMAGE_EMBEDDING_PREPROCESSOR,
-      inject: [ConfigService, NoopImageEmbeddingPreprocessorService],
+      inject: [
+        ConfigService,
+        NoopImageEmbeddingPreprocessorService,
+        LocalGpuImagePreprocessorService,
+      ],
       useFactory: (
         config: ConfigService,
         noopPreprocessor: NoopImageEmbeddingPreprocessorService,
+        localGpuPreprocessor: LocalGpuImagePreprocessorService,
       ): ImageEmbeddingPreprocessor => {
         const preprocessor = config.get<string>('embedding.imagePreprocessor') ?? 'none';
+        if (preprocessor === 'local_gpu_worker') return localGpuPreprocessor;
         if (preprocessor === 'none') return noopPreprocessor;
         throw new Error(`UNSUPPORTED_IMAGE_EMBEDDING_PREPROCESSOR:${preprocessor}`);
       },
