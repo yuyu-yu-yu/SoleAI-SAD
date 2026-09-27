@@ -44,9 +44,9 @@ export default () => ({
   },
   search: {
     globalCandidateLimit: Number(process.env.SEARCH_GLOBAL_CANDIDATE_LIMIT ?? 30),
-    visualVerifyMaxCandidates: Number(process.env.VISUAL_VERIFY_MAX_CANDIDATES ?? 8),
+    visualVerifyMaxCandidates: Number(process.env.VISUAL_VERIFY_MAX_CANDIDATES ?? 3),
     visualVerifyConcurrency: Number(process.env.VISUAL_VERIFY_CONCURRENCY ?? 10),
-    visualVerifyTimeoutMs: Number(process.env.VISUAL_VERIFY_TIMEOUT_MS ?? 20000),
+    visualVerifyTimeoutMs: Number(process.env.VISUAL_VERIFY_TIMEOUT_MS ?? 30000),
     timeoutMs: Number(process.env.SEARCH_TIMEOUT_MS ?? 12000),
     earlyResultMinCount: Number(process.env.SEARCH_EARLY_RESULT_MIN_COUNT ?? 3),
   },
