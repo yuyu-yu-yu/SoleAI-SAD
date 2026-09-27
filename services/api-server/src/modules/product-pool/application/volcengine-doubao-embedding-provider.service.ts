@@ -84,7 +84,9 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
   }
 
   private buildEmbeddingEndpoint(baseUrl: string) {
-    const normalized = baseUrl.replace(/\/+$/g, '');
+    const normalized = baseUrl
+      .replace(/\/api\/coding\/v3\/?$/g, '/api/v3')
+      .replace(/\/+$/g, '');
     if (normalized.endsWith('/embeddings/multimodal')) return normalized;
     if (normalized.endsWith('/embeddings')) return `${normalized}/multimodal`;
     return `${normalized}/embeddings/multimodal`;
