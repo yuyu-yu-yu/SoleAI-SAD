@@ -44,12 +44,14 @@ export default () => ({
   },
   search: {
     globalCandidateLimit: Number(process.env.SEARCH_GLOBAL_CANDIDATE_LIMIT ?? 30),
+    visualVerifyMaxCandidates: Number(process.env.VISUAL_VERIFY_MAX_CANDIDATES ?? 8),
     visualVerifyConcurrency: Number(process.env.VISUAL_VERIFY_CONCURRENCY ?? 10),
     timeoutMs: Number(process.env.SEARCH_TIMEOUT_MS ?? 12000),
     earlyResultMinCount: Number(process.env.SEARCH_EARLY_RESULT_MIN_COUNT ?? 3),
   },
   embedding: {
     provider: process.env.EMBEDDING_PROVIDER ?? 'volcengine_doubao_vision',
+    imagePreprocessor: process.env.IMAGE_EMBEDDING_PREPROCESSOR ?? 'none',
     modelName: process.env.EMBEDDING_MODEL_NAME ?? 'doubao-embedding-vision',
     baseUrl: process.env.EMBEDDING_API_BASE_URL,
     apiKey: process.env.EMBEDDING_API_KEY,

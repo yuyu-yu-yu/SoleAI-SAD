@@ -15,6 +15,10 @@ import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { AnnSearchResult, AnnSearchService } from './ann-search.service';
 import { EMBEDDING_PROVIDER } from './embedding.constants';
 import { EmbeddingProvider } from './embedding-provider.interface';
+import {
+  IMAGE_EMBEDDING_PREPROCESSOR,
+  ImageEmbeddingPreprocessor,
+} from './image-embedding-preprocessor.interface';
 
 interface RecallCandidate {
   product: Product;
@@ -48,6 +52,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
     private readonly annSearch: AnnSearchService,
     @Inject(EMBEDDING_PROVIDER)
     private readonly embeddingProvider: EmbeddingProvider,
+    @Inject(IMAGE_EMBEDDING_PREPROCESSOR)
+    private readonly imagePreprocessor: ImageEmbeddingPreprocessor,
     @Inject(MODEL_ADAPTER)
     private readonly model: ModelAdapter,
     @Inject(OBJECT_STORAGE_ADAPTER)
@@ -101,7 +107,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
     const topCandidates = fusedCandidates
       .sort((a, b) => b.initialScore - a.initialScore)
-      .slice(0, this.globalCandidateLimit());
+      .slice(0, this.visualVerifyMaxCandidates());
 
     const verified = await this.verifyConcurrently(topCandidates, profile, queryImageUrl);
     return verified
@@ -306,16 +312,37 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const tags = input.profile.raw;
     const embedding =
       input.queryImageUrl && !input.queryImageUrl.startsWith('mock://')
-        ? await this.embeddingProvider.embedImage({
-            imageUrl: input.queryImageUrl,
-            textHint,
-            tags,
-          })
+        ? await this.embedQueryImage(input.queryImageUrl, textHint, tags)
         : await this.embeddingProvider.embedText({
             text: textHint,
             tags,
           });
     return embedding.vector;
+  }
+
+  private async embedQueryImage(
+    imageUrl: string,
+    textHint: string,
+    tags: Record<string, unknown>,
+  ) {
+    const preprocessed = await this.imagePreprocessor.preprocess({
+      imageUrl,
+      role: 'query',
+      tags,
+    });
+
+    return this.embeddingProvider.embedImage({
+      imageUrl: preprocessed.embeddingImageUrl,
+      textHint,
+      tags: {
+        ...tags,
+        embeddingPreprocess: {
+          strategy: preprocessed.strategy,
+          usedOriginalImage: preprocessed.usedOriginalImage,
+          metadata: preprocessed.metadata,
+        },
+      },
+    });
   }
 
   private toCandidateSeed(candidate: VerifiedCandidate): CandidateSeed {
@@ -526,6 +553,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private globalCandidateLimit() {
     return this.config.get<number>('search.globalCandidateLimit') ?? 30;
+  }
+
+  private visualVerifyMaxCandidates() {
+    const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? this.globalCandidateLimit();
+    return Math.max(1, Math.min(this.globalCandidateLimit(), configured));
   }
 
   private visualVerifyConcurrency() {

@@ -16,6 +16,11 @@ import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.consta
 import { EMBEDDING_PROVIDER } from './embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from './embedding-provider.interface';
 import {
+  IMAGE_EMBEDDING_PREPROCESSOR,
+  ImageEmbeddingPreprocessor,
+  ImageEmbeddingRole,
+} from './image-embedding-preprocessor.interface';
+import {
   ImportProductsDto,
   PRODUCT_PLATFORMS,
   PRODUCT_STOCK_STATUSES,
@@ -46,6 +51,8 @@ export class ProductPoolService {
     private readonly storage: StorageAdapter,
     @Inject(EMBEDDING_PROVIDER)
     private readonly embeddingProvider: EmbeddingProvider,
+    @Inject(IMAGE_EMBEDDING_PREPROCESSOR)
+    private readonly imagePreprocessor: ImageEmbeddingPreprocessor,
   ) {}
 
   async importProducts(dto: ImportProductsDto) {
@@ -372,10 +379,12 @@ export class ProductPoolService {
 
     try {
       const embedding = imageUrl
-        ? await this.embeddingProvider.embedImage({
+        ? await this.embedImageForVector({
             imageUrl,
             textHint,
             tags,
+            role: 'product_main',
+            productId: input.productId,
           })
         : await this.embeddingProvider.embedText({
             text: textHint,
@@ -445,7 +454,7 @@ export class ProductPoolService {
           signedStyleImageUrl && !signedStyleImageUrl.startsWith('mock://')
             ? signedStyleImageUrl
             : styleImage.imageUrl;
-        const embedding = await this.embeddingProvider.embedImage({
+        const embedding = await this.embedImageForVector({
           imageUrl,
           textHint: [baseText, styleImage.styleName].filter(Boolean).join(' '),
           tags: {
@@ -457,6 +466,9 @@ export class ProductPoolService {
             styleId: styleImage.styleId,
             styleName: styleImage.styleName,
           },
+          role: 'product_style',
+          productId: input.productId,
+          styleId: styleImage.styleId,
         });
 
         await this.prisma.productImageEmbedding.create({
@@ -513,10 +525,12 @@ export class ProductPoolService {
     }
 
     const created: EmbeddingResult[] = [];
-    const mainEmbedding = await this.embeddingProvider.embedImage({
+    const mainEmbedding = await this.embedImageForVector({
       imageUrl: mainImageUrl,
       textHint: baseText,
       tags,
+      role: 'product_main',
+      productId: product.id,
     });
     await this.prisma.productImageEmbedding.create({
       data: {
@@ -553,7 +567,7 @@ export class ProductPoolService {
       const imageUrl = signedStyleImageUrl && !signedStyleImageUrl.startsWith('mock://')
         ? signedStyleImageUrl
         : styleImage.imageUrl;
-      const embedding = await this.embeddingProvider.embedImage({
+      const embedding = await this.embedImageForVector({
         imageUrl,
         textHint: [baseText, styleImage.styleName].filter(Boolean).join(' '),
         tags: {
@@ -561,6 +575,9 @@ export class ProductPoolService {
           styleId: styleImage.styleId,
           styleName: styleImage.styleName,
         },
+        role: 'product_style',
+        productId: product.id,
+        styleId: styleImage.styleId,
       });
       await this.prisma.productImageEmbedding.create({
         data: {
@@ -583,6 +600,36 @@ export class ProductPoolService {
     }
 
     return created;
+  }
+
+  private async embedImageForVector(input: {
+    imageUrl: string;
+    textHint: string;
+    tags: Record<string, unknown>;
+    role: ImageEmbeddingRole;
+    productId?: string | null;
+    styleId?: string | null;
+  }) {
+    const preprocessed = await this.imagePreprocessor.preprocess({
+      imageUrl: input.imageUrl,
+      role: input.role,
+      productId: input.productId ?? null,
+      styleId: input.styleId ?? null,
+      tags: input.tags,
+    });
+
+    return this.embeddingProvider.embedImage({
+      imageUrl: preprocessed.embeddingImageUrl,
+      textHint: input.textHint,
+      tags: {
+        ...input.tags,
+        embeddingPreprocess: {
+          strategy: preprocessed.strategy,
+          usedOriginalImage: preprocessed.usedOriginalImage,
+          metadata: preprocessed.metadata,
+        },
+      },
+    });
   }
 
   private productTagFromProduct(product: Product): ProductTagResult {
