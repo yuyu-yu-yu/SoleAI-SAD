@@ -74,6 +74,24 @@ class ShoppingApiClient {
     return _getJson('/api/v1/sessions/$sessionId/suggestions');
   }
 
+  Future<String?> getShoeSizePreference(
+      {String deviceId = 'mobile_mvp'}) async {
+    final data =
+        await _getJson('/api/v1/preferences/shoe-size?deviceId=$deviceId');
+    final shoeSize = data['shoeSize'];
+    return shoeSize?.toString();
+  }
+
+  Future<void> saveShoeSizePreference({
+    required String shoeSize,
+    String deviceId = 'mobile_mvp',
+  }) async {
+    await _postJson('/api/v1/preferences/shoe-size', {
+      'deviceId': deviceId,
+      'shoeSize': shoeSize,
+    });
+  }
+
   Future<CandidateListResponse> submitTurn({
     required String sessionId,
     required String message,
@@ -229,12 +247,15 @@ class BackendCandidateItem {
     required this.amount,
     required this.currency,
     required this.shopName,
+    required this.shopType,
     required this.stockStatus,
     required this.coverImageUrl,
     required this.productUrl,
     required this.recommendationReason,
     required this.matchSummary,
     required this.normalizedAttributes,
+    required this.commerceMeta,
+    required this.sortSignals,
     required this.decisionTags,
     required this.decisionSupport,
   });
@@ -245,12 +266,15 @@ class BackendCandidateItem {
   final double amount;
   final String currency;
   final String shopName;
+  final String shopType;
   final String stockStatus;
   final String coverImageUrl;
   final String productUrl;
   final List<String> recommendationReason;
   final Map<String, dynamic> matchSummary;
   final Map<String, dynamic> normalizedAttributes;
+  final Map<String, dynamic> commerceMeta;
+  final Map<String, dynamic> sortSignals;
   final List<String> decisionTags;
   final Map<String, dynamic> decisionSupport;
 
@@ -268,6 +292,7 @@ class BackendCandidateItem {
           json['currency']?.toString() ??
           'CNY',
       shopName: json['shopName']?.toString() ?? '',
+      shopType: json['shopType']?.toString() ?? '',
       stockStatus: json['stockStatus']?.toString() ?? 'unknown',
       coverImageUrl: json['coverImageUrl']?.toString() ?? '',
       productUrl: json['productUrl']?.toString() ?? '',
@@ -277,6 +302,8 @@ class BackendCandidateItem {
       ],
       matchSummary: _asMap(json['matchSummary']),
       normalizedAttributes: _asMap(json['normalizedAttributes']),
+      commerceMeta: _asMap(json['commerceMeta']),
+      sortSignals: _asMap(json['sortSignals']),
       decisionTags: [
         for (final item in rawDecisionTags)
           if (item is Map && item['label'] != null)

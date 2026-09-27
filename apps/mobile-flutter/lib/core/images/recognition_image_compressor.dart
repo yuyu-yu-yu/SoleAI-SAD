@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 
@@ -22,6 +24,81 @@ class CompressedRecognitionImage {
   double get ratio {
     if (originalBytes <= 0) return 1;
     return compressedBytes / originalBytes;
+  }
+}
+
+class RecognitionImageSelection {
+  const RecognitionImageSelection({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+  });
+
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+
+  ui.Rect get normalizedRect => ui.Rect.fromLTWH(left, top, width, height);
+}
+
+class RecognitionImageCropper {
+  const RecognitionImageCropper._();
+
+  static Future<File> cropToSelection({
+    required File source,
+    required RecognitionImageSelection selection,
+  }) async {
+    final bytes = await source.readAsBytes();
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    final normalized = selection.normalizedRect;
+    final sourceRect = ui.Rect.fromLTWH(
+      (normalized.left * image.width).clamp(0, image.width - 1).toDouble(),
+      (normalized.top * image.height).clamp(0, image.height - 1).toDouble(),
+      (normalized.width * image.width).clamp(1, image.width).toDouble(),
+      (normalized.height * image.height).clamp(1, image.height).toDouble(),
+    );
+    final boundedSourceRect = sourceRect.intersect(
+      ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+    );
+
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    final targetRect = ui.Rect.fromLTWH(
+      0,
+      0,
+      boundedSourceRect.width,
+      boundedSourceRect.height,
+    );
+    canvas.drawImageRect(image, boundedSourceRect, targetRect, ui.Paint());
+    final picture = recorder.endRecording();
+    final cropped = await picture.toImage(
+      boundedSourceRect.width.round(),
+      boundedSourceRect.height.round(),
+    );
+    final pngBytes = await cropped.toByteData(format: ui.ImageByteFormat.png);
+
+    image.dispose();
+    cropped.dispose();
+    picture.dispose();
+    codec.dispose();
+
+    if (pngBytes == null) return source;
+    final targetFile = File(_targetPath('subject-crop', 'png'));
+    await targetFile.writeAsBytes(
+      Uint8List.view(pngBytes.buffer),
+      flush: true,
+    );
+    return targetFile;
+  }
+
+  static String _targetPath(String prefix, String extension) {
+    final separator = Platform.pathSeparator;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    return '${Directory.systemTemp.path}${separator}shopping-assistant-$prefix-$stamp.$extension';
   }
 }
 

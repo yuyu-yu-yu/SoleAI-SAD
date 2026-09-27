@@ -36,7 +36,10 @@
         },
         "excludedProductIds": { "type": "array", "items": { "type": "string" } },
         "excludedCandidateItemIds": { "type": "array", "items": { "type": "string" } },
-        "sortRule": { "type": "string", "enum": ["price_asc", "price_desc", "relevance_desc"] },
+        "sortRule": {
+          "type": "string",
+          "enum": ["price_asc", "price_desc", "relevance_desc", "rating_desc", "delivery_asc"]
+        },
         "stockOnly": { "type": "boolean" },
         "urgentDeliveryPreferred": { "type": "boolean" },
         "timeConstraintDays": { "type": ["integer", "null"] },

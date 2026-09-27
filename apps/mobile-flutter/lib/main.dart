@@ -100,8 +100,13 @@ class RequirementSubmitter {
   }
 
   Future<void> saveShoeSizePreference(String shoeSize) async {
-    // TODO: Replace with POST /api/v1/users/me/preferences or equivalent.
     debugPrint('save shoe size preference to $apiBaseUrl: $shoeSize');
+    if (!backendEnabled) return;
+    try {
+      await _api.saveShoeSizePreference(shoeSize: shoeSize);
+    } catch (error) {
+      debugPrint('shoe size preference save failed: $error');
+    }
   }
 
   List<DemoCandidate> _toDemoCandidates(List<BackendCandidateItem> items) {
@@ -121,7 +126,12 @@ class RequirementSubmitter {
 
   DemoCandidate _toDemoCandidate(BackendCandidateItem item, Color accent) {
     final matchScore = _scoreFromSummary(item.matchSummary);
+    final commerceMeta = item.commerceMeta;
+    final rating =
+        _ratingFromCommerce(commerceMeta) ?? _ratingFromScore(matchScore);
+    final deliveryDays = _deliveryDaysFromCommerce(commerceMeta);
     final material = item.normalizedAttributes['material']?.toString() ??
+        item.normalizedAttributes['upperMaterial']?.toString() ??
         item.normalizedAttributes['shoeType']?.toString() ??
         '材质待确认';
     final reason = item.recommendationReason.isNotEmpty
@@ -139,17 +149,20 @@ class RequirementSubmitter {
       title: item.title,
       platform: item.platformName,
       amount: item.amount,
+      brand: item.normalizedAttributes['brand']?.toString(),
       shopName: item.shopName,
+      shopType: item.shopType,
       imageUrl: item.coverImageUrl,
       productUrl: item.productUrl,
       stockStatus: _stockStatusFromBackend(item.stockStatus),
       reason: reason,
       matchScore: matchScore,
-      rating: _ratingFromScore(matchScore),
+      rating: rating,
       material: material,
       materialScore: (matchScore * 85 + 8).clamp(60, 96),
       breathabilityScore: 76,
       dailyScore: (matchScore * 80 + 12).clamp(58, 95),
+      deliveryDaysOverride: deliveryDays,
       decisionTags: decisionTags,
       detailBullets: _detailBullets(item, matchScore),
       accentColor: accent,
@@ -192,6 +205,31 @@ class RequirementSubmitter {
   double _ratingFromScore(double score) {
     return (3.8 + score.clamp(0, 1) * 1.1).clamp(3.8, 4.9);
   }
+
+  double? _ratingFromCommerce(Map<String, dynamic> commerceMeta) {
+    final rating = _asNestedMap(commerceMeta, 'rating')['overall'];
+    if (rating is num) return rating.toDouble().clamp(0, 5).toDouble();
+    if (rating is String) {
+      return double.tryParse(rating)?.clamp(0, 5).toDouble();
+    }
+    return null;
+  }
+
+  int? _deliveryDaysFromCommerce(Map<String, dynamic> commerceMeta) {
+    final deliveryDays = _asNestedMap(commerceMeta, 'delivery')['deliveryDays'];
+    if (deliveryDays is num) return deliveryDays.round();
+    if (deliveryDays is String) return int.tryParse(deliveryDays);
+    return null;
+  }
+
+  Map<String, dynamic> _asNestedMap(Map<String, dynamic> source, String key) {
+    final value = source[key];
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) {
+      return value.map((key, item) => MapEntry(key.toString(), item));
+    }
+    return const {};
+  }
 }
 
 class RemoteSessionDraft {
@@ -209,8 +247,9 @@ class UserPreferenceMemory {
 }
 
 enum CandidateSortMode {
-  match('匹配', Icons.verified_rounded),
-  price('价格', Icons.currency_yen_rounded),
+  match('相似度', Icons.verified_rounded),
+  price('低价', Icons.currency_yen_rounded),
+  priceHigh('高价', Icons.north_rounded),
   rating('好评', Icons.star_rounded),
   delivery('送达', Icons.local_shipping_rounded);
 
@@ -249,6 +288,30 @@ Color platformAccentColor(String platform) {
     '拼多多' => const Color(0xFFFF8FB8),
     '抖音' => const Color(0xFF8EA7FF),
     _ => const Color(0xFFE9D4FF),
+  };
+}
+
+String platformLogoText(String platform) {
+  return switch (platformDisplayName(platform)) {
+    '淘宝' => '淘',
+    '天猫' => '猫',
+    '得物' => '得',
+    '京东' => '京',
+    '拼多多' => '拼',
+    '抖音' => '抖',
+    _ => '商',
+  };
+}
+
+Color platformLogoBackground(String platform) {
+  return switch (platformDisplayName(platform)) {
+    '淘宝' => const Color(0xFFFF6A00),
+    '天猫' => const Color(0xFFE60012),
+    '得物' => const Color(0xFF111827),
+    '京东' => const Color(0xFFE1251B),
+    '拼多多' => const Color(0xFFE02E24),
+    '抖音' => const Color(0xFF101014),
+    _ => const Color(0xFF5B5AF7),
   };
 }
 
@@ -354,14 +417,14 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
     if (!mounted || text == null) return;
     _promptController.text = text;
     _promptController.selection = TextSelection.collapsed(offset: text.length);
-    final remoteCandidates = await requirementSubmitter.submitVoiceSearch(text);
+    final remoteCandidates = requirementSubmitter.submitVoiceSearch(text);
     if (!mounted) return;
     _showVoiceMessage('正在按语音描述搜索。');
     await _openResultsWithLoading(
       ResultsPage(
         imageFile: null,
         initialPrompt: text,
-        remoteCandidates: remoteCandidates,
+        pendingRemoteCandidates: remoteCandidates,
       ),
     );
   }
@@ -373,14 +436,15 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       return;
     }
     FocusScope.of(context).unfocus();
-    final remoteCandidates =
-        await requirementSubmitter.submitInitialRequirement(prompt);
+    final remoteCandidates = requirementSubmitter.submitInitialRequirement(
+      prompt,
+    );
     if (!mounted) return;
     await _openResultsWithLoading(
       ResultsPage(
         imageFile: null,
         initialPrompt: prompt,
-        remoteCandidates: remoteCandidates,
+        pendingRemoteCandidates: remoteCandidates,
       ),
     );
   }
@@ -480,8 +544,24 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       );
       if (!mounted || picked == null) return;
 
+      final selection =
+          await Navigator.of(context).push<RecognitionImageSelection>(
+        PageRouteBuilder<RecognitionImageSelection>(
+          transitionDuration: const Duration(milliseconds: 280),
+          pageBuilder: (_, animation, __) => FadeTransition(
+            opacity: animation,
+            child: ProductSubjectSelectionPage(imageFile: File(picked.path)),
+          ),
+        ),
+      );
+      if (!mounted || selection == null) return;
+
+      final croppedSubject = await RecognitionImageCropper.cropToSelection(
+        source: File(picked.path),
+        selection: selection,
+      );
       final compressedImage = await RecognitionImageCompressor.compress(
-        File(picked.path),
+        croppedSubject,
       );
       debugPrint(
         'recognition image ${compressedImage.originalBytes} -> '
@@ -491,7 +571,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
         'fallback=${compressedImage.usedFallback}',
       );
       final imageFile = compressedImage.file;
-      final remoteSession = await requirementSubmitter.createSessionFromImage(
+      final remoteSession = requirementSubmitter.createSessionFromImage(
         imageFile: imageFile,
         source: source,
       );
@@ -501,8 +581,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
         ResultsPage(
           imageFile: imageFile,
           initialPrompt: _promptController.text.trim(),
-          remoteSessionId: remoteSession?.sessionId,
-          remoteCandidates: remoteSession?.candidates,
+          pendingRemoteSession: remoteSession,
         ),
       );
     } finally {
@@ -602,17 +681,17 @@ class _SearchTransitionPageState extends State<SearchTransitionPage>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1450),
+      duration: const Duration(milliseconds: 1050),
     )..forward();
     unawaited(_goNext());
   }
 
   Future<void> _goNext() async {
-    await Future<void>.delayed(const Duration(milliseconds: 1320));
+    await Future<void>.delayed(const Duration(milliseconds: 960));
     if (!mounted) return;
     await Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 520),
+        transitionDuration: const Duration(milliseconds: 320),
         pageBuilder: (_, animation, __) => FadeTransition(
           opacity: animation,
           child: widget.nextPage,
@@ -759,6 +838,8 @@ class ResultsPage extends StatefulWidget {
     required this.initialPrompt,
     this.remoteSessionId,
     this.remoteCandidates,
+    this.pendingRemoteSession,
+    this.pendingRemoteCandidates,
     super.key,
   });
 
@@ -766,6 +847,8 @@ class ResultsPage extends StatefulWidget {
   final String initialPrompt;
   final String? remoteSessionId;
   final List<DemoCandidate>? remoteCandidates;
+  final Future<RemoteSessionDraft?>? pendingRemoteSession;
+  final Future<List<DemoCandidate>?>? pendingRemoteCandidates;
 
   @override
   State<ResultsPage> createState() => _ResultsPageState();
@@ -776,12 +859,13 @@ class _ResultsPageState extends State<ResultsPage>
   late final TextEditingController _promptController;
   late final AnimationController _streamController;
   late final AnimationController _skyController;
-  late final String _sessionId;
+  late String _sessionId;
   late List<DemoCandidate> _candidates;
   int _visibleCount = 0;
   int _streamRunId = 0;
   bool _isStreaming = true;
   bool _isListening = false;
+  bool _waitingForInitialRemote = false;
   String? _activePlatform;
   MvpFilterSpec _filterSpec = const MvpFilterSpec();
   CandidateSortMode _sortMode = CandidateSortMode.match;
@@ -797,6 +881,8 @@ class _ResultsPageState extends State<ResultsPage>
         sorted.sort((a, b) => b.matchScore.compareTo(a.matchScore));
       case CandidateSortMode.price:
         sorted.sort((a, b) => a.amount.compareTo(b.amount));
+      case CandidateSortMode.priceHigh:
+        sorted.sort((a, b) => b.amount.compareTo(a.amount));
       case CandidateSortMode.rating:
         sorted.sort((a, b) => b.rating.compareTo(a.rating));
       case CandidateSortMode.delivery:
@@ -881,9 +967,13 @@ class _ResultsPageState extends State<ResultsPage>
     super.initState();
     _sessionId = widget.remoteSessionId ??
         'LOCAL-${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+    _waitingForInitialRemote = widget.pendingRemoteSession != null ||
+        widget.pendingRemoteCandidates != null;
     _candidates = widget.remoteCandidates?.isNotEmpty == true
         ? widget.remoteCandidates!
-        : demoCandidates;
+        : _waitingForInitialRemote
+            ? const []
+            : demoCandidates;
     _selectedShoeSize = UserPreferenceMemory.shoeSize;
     if (widget.initialPrompt.isNotEmpty) {
       _filterSpec = _filterSpec.mergePrompt(widget.initialPrompt);
@@ -900,6 +990,12 @@ class _ResultsPageState extends State<ResultsPage>
       duration: const Duration(seconds: 9),
     )..repeat();
     unawaited(_streamCards());
+    if (widget.pendingRemoteSession != null) {
+      unawaited(_applyRemoteSession(widget.pendingRemoteSession!));
+    }
+    if (widget.pendingRemoteCandidates != null) {
+      unawaited(_applyRemoteCandidates(widget.pendingRemoteCandidates!));
+    }
   }
 
   @override
@@ -914,6 +1010,14 @@ class _ResultsPageState extends State<ResultsPage>
     final runId = ++_streamRunId;
     final streamCandidates = _presentationCandidates;
     final count = streamCandidates.length;
+    if (count == 0 && _waitingForInitialRemote) {
+      setState(() {
+        _visibleCount = 0;
+        _isStreaming = true;
+        _activePlatform = '商品池';
+      });
+      return;
+    }
     setState(() {
       _visibleCount = count == 0 ? 0 : 1;
       _isStreaming = true;
@@ -958,9 +1062,44 @@ class _ResultsPageState extends State<ResultsPage>
     Future<List<DemoCandidate>?> remoteCandidates,
   ) async {
     final candidates = await remoteCandidates;
-    if (!mounted || candidates == null || candidates.isEmpty) return;
+    if (!mounted) return;
+    if (candidates == null || candidates.isEmpty) {
+      setState(() {
+        _waitingForInitialRemote = false;
+        if (_candidates.isEmpty) _candidates = demoCandidates;
+      });
+      unawaited(_streamCards());
+      return;
+    }
     setState(() {
+      _waitingForInitialRemote = false;
       _candidates = candidates;
+      _comparePool.removeWhere(
+        (item) => !_candidates.any(
+          (candidate) => candidate.candidateItemId == item.candidateItemId,
+        ),
+      );
+    });
+    unawaited(_streamCards());
+  }
+
+  Future<void> _applyRemoteSession(
+    Future<RemoteSessionDraft?> remoteSession,
+  ) async {
+    final session = await remoteSession;
+    if (!mounted) return;
+    if (session == null || session.candidates.isEmpty) {
+      setState(() {
+        _waitingForInitialRemote = false;
+        if (_candidates.isEmpty) _candidates = demoCandidates;
+      });
+      unawaited(_streamCards());
+      return;
+    }
+    setState(() {
+      _waitingForInitialRemote = false;
+      _sessionId = session.sessionId;
+      _candidates = session.candidates;
       _comparePool.removeWhere(
         (item) => !_candidates.any(
           (candidate) => candidate.candidateItemId == item.candidateItemId,
@@ -974,6 +1113,47 @@ class _ResultsPageState extends State<ResultsPage>
     if (_sortMode == mode) return;
     setState(() => _sortMode = mode);
     unawaited(_streamCards());
+  }
+
+  void _applyFilterSpec(MvpFilterSpec spec) {
+    setState(() {
+      _filterSpec = spec;
+      if (spec.cheapestFirst) _sortMode = CandidateSortMode.price;
+    });
+    unawaited(_streamCards());
+  }
+
+  Future<void> _openSortSheet() async {
+    final selected = await showModalBottomSheet<CandidateSortMode>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => SortModeSheet(current: _sortMode),
+    );
+    if (selected != null) _changeSortMode(selected);
+  }
+
+  Future<void> _openPlatformSheet() async {
+    final selected = await showModalBottomSheet<String?>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => PlatformFilterSheet(current: _filterSpec.platform),
+    );
+    if (!mounted) return;
+    if (selected == '__clear__') {
+      _applyFilterSpec(_filterSpec.withPlatform(null));
+    } else if (selected != null) {
+      _applyFilterSpec(_filterSpec.withPlatform(selected));
+    }
+  }
+
+  Future<void> _openAdvancedFilterSheet() async {
+    final selected = await showModalBottomSheet<MvpFilterSpec>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => AdvancedFilterSheet(initial: _filterSpec),
+    );
+    if (selected != null) _applyFilterSpec(selected);
   }
 
   CandidateSortMode? _sortModeFromPrompt(String prompt) {
@@ -992,6 +1172,11 @@ class _ResultsPageState extends State<ResultsPage>
         prompt.contains('便宜') ||
         prompt.contains('价格优先')) {
       return CandidateSortMode.price;
+    }
+    if (prompt.contains('最高价') ||
+        prompt.contains('高价优先') ||
+        prompt.contains('贵的优先')) {
+      return CandidateSortMode.priceHigh;
     }
     return null;
   }
@@ -1132,7 +1317,10 @@ class _ResultsPageState extends State<ResultsPage>
                 const SizedBox(height: 12),
                 ProductListToolbar(
                   sortMode: _sortMode,
-                  onSortChanged: _changeSortMode,
+                  filterSpec: _filterSpec,
+                  onSortPressed: _openSortSheet,
+                  onPlatformPressed: _openPlatformSheet,
+                  onFilterPressed: _openAdvancedFilterSheet,
                 ),
                 const SizedBox(height: 8),
                 AnimatedBuilder(
@@ -1746,6 +1934,524 @@ class HomeHeroPrompt extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+enum _SelectionHandle {
+  topLeft,
+  topRight,
+  bottomLeft,
+  bottomRight,
+  top,
+  right,
+  bottom,
+  left,
+}
+
+class ProductSubjectSelectionPage extends StatefulWidget {
+  const ProductSubjectSelectionPage({required this.imageFile, super.key});
+
+  final File imageFile;
+
+  @override
+  State<ProductSubjectSelectionPage> createState() =>
+      _ProductSubjectSelectionPageState();
+}
+
+class _ProductSubjectSelectionPageState
+    extends State<ProductSubjectSelectionPage> {
+  static const _minSelectionSize = 0.16;
+
+  Size? _imageSize;
+  Rect _selection = const Rect.fromLTWH(0.18, 0.10, 0.64, 0.78);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadImageSize());
+  }
+
+  Future<void> _loadImageSize() async {
+    final bytes = await widget.imageFile.readAsBytes();
+    final codec = await instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    if (!mounted) {
+      image.dispose();
+      codec.dispose();
+      return;
+    }
+
+    setState(() {
+      _imageSize = Size(image.width.toDouble(), image.height.toDouble());
+      _selection = _defaultSubjectRect(_imageSize!);
+    });
+    image.dispose();
+    codec.dispose();
+  }
+
+  Rect _defaultSubjectRect(Size imageSize) {
+    if (imageSize.height >= imageSize.width) {
+      return const Rect.fromLTWH(0.18, 0.10, 0.64, 0.78);
+    }
+    return const Rect.fromLTWH(0.14, 0.16, 0.72, 0.68);
+  }
+
+  Rect _imageRectFor(Size boxSize) {
+    final imageSize = _imageSize ?? const Size(3, 4);
+    final fitted = applyBoxFit(BoxFit.contain, imageSize, boxSize);
+    return Alignment.center.inscribe(fitted.destination, Offset.zero & boxSize);
+  }
+
+  Rect _selectionRectFor(Rect imageRect) {
+    return Rect.fromLTWH(
+      imageRect.left + _selection.left * imageRect.width,
+      imageRect.top + _selection.top * imageRect.height,
+      _selection.width * imageRect.width,
+      _selection.height * imageRect.height,
+    );
+  }
+
+  void _moveSelection(DragUpdateDetails details, Rect imageRect) {
+    if (imageRect.width <= 0 || imageRect.height <= 0) return;
+    final nextLeft = (_selection.left + details.delta.dx / imageRect.width)
+        .clamp(0.0, 1.0 - _selection.width)
+        .toDouble();
+    final nextTop = (_selection.top + details.delta.dy / imageRect.height)
+        .clamp(0.0, 1.0 - _selection.height)
+        .toDouble();
+    setState(() {
+      _selection = Rect.fromLTWH(
+        nextLeft,
+        nextTop,
+        _selection.width,
+        _selection.height,
+      );
+    });
+  }
+
+  void _resizeSelection(
+    DragUpdateDetails details,
+    Rect imageRect,
+    _SelectionHandle handle,
+  ) {
+    if (imageRect.width <= 0 || imageRect.height <= 0) return;
+    final dx = details.delta.dx / imageRect.width;
+    final dy = details.delta.dy / imageRect.height;
+    var left = _selection.left;
+    var top = _selection.top;
+    var right = _selection.right;
+    var bottom = _selection.bottom;
+
+    switch (handle) {
+      case _SelectionHandle.topLeft:
+        left += dx;
+        top += dy;
+      case _SelectionHandle.topRight:
+        right += dx;
+        top += dy;
+      case _SelectionHandle.bottomLeft:
+        left += dx;
+        bottom += dy;
+      case _SelectionHandle.bottomRight:
+        right += dx;
+        bottom += dy;
+      case _SelectionHandle.top:
+        top += dy;
+      case _SelectionHandle.right:
+        right += dx;
+      case _SelectionHandle.bottom:
+        bottom += dy;
+      case _SelectionHandle.left:
+        left += dx;
+    }
+
+    left = left.clamp(0.0, 1.0).toDouble();
+    top = top.clamp(0.0, 1.0).toDouble();
+    right = right.clamp(0.0, 1.0).toDouble();
+    bottom = bottom.clamp(0.0, 1.0).toDouble();
+
+    if (right - left < _minSelectionSize) {
+      if (_isLeftHandle(handle)) {
+        left = (right - _minSelectionSize).clamp(0.0, 1.0).toDouble();
+      } else {
+        right = (left + _minSelectionSize).clamp(0.0, 1.0).toDouble();
+      }
+    }
+    if (bottom - top < _minSelectionSize) {
+      if (_isTopHandle(handle)) {
+        top = (bottom - _minSelectionSize).clamp(0.0, 1.0).toDouble();
+      } else {
+        bottom = (top + _minSelectionSize).clamp(0.0, 1.0).toDouble();
+      }
+    }
+
+    setState(() => _selection = Rect.fromLTRB(left, top, right, bottom));
+  }
+
+  bool _isLeftHandle(_SelectionHandle handle) {
+    return handle == _SelectionHandle.topLeft ||
+        handle == _SelectionHandle.bottomLeft ||
+        handle == _SelectionHandle.left;
+  }
+
+  bool _isTopHandle(_SelectionHandle handle) {
+    return handle == _SelectionHandle.topLeft ||
+        handle == _SelectionHandle.topRight ||
+        handle == _SelectionHandle.top;
+  }
+
+  void _confirmSelection() {
+    Navigator.of(context).pop(
+      RecognitionImageSelection(
+        left: _selection.left,
+        top: _selection.top,
+        width: _selection.width,
+        height: _selection.height,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF050507),
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final boxSize = constraints.biggest;
+                  final imageRect = _imageRectFor(boxSize);
+                  final selectionRect = _selectionRectFor(imageRect);
+                  return Stack(
+                    children: [
+                      Positioned.fromRect(
+                        rect: imageRect,
+                        child:
+                            Image.file(widget.imageFile, fit: BoxFit.contain),
+                      ),
+                      Positioned.fill(
+                        child: CustomPaint(
+                          painter: SubjectSelectionPainter(
+                            selectionRect: selectionRect,
+                          ),
+                        ),
+                      ),
+                      Positioned.fromRect(
+                        rect: selectionRect,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onPanUpdate: (details) =>
+                              _moveSelection(details, imageRect),
+                        ),
+                      ),
+                      ..._buildHandles(imageRect, selectionRect),
+                    ],
+                  );
+                },
+              ),
+            ),
+            Positioned(
+              left: 14,
+              right: 14,
+              top: 12,
+              child: Row(
+                children: [
+                  IconButton.filledTonal(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                    tooltip: '取消',
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '调整识别主体',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.94),
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 16,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(26),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF090A10).withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(26),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.16),
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.auto_awesome_rounded,
+                              color: Color(0xFFFFE7A8),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                '已先圈定画面中央较明显主体，可拖动整体或拖拽白色边界微调。',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.78),
+                                  fontSize: 12.5,
+                                  height: 1.35,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () => Navigator.of(context).pop(),
+                                icon: const Icon(Icons.refresh_rounded),
+                                label: const Text('重选图片'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  side: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.26),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: _confirmSelection,
+                                icon: const Icon(Icons.search_rounded),
+                                label: const Text('确认搜索'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Colors.white,
+                                  foregroundColor: const Color(0xFF090A10),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildHandles(Rect imageRect, Rect selectionRect) {
+    const size = 34.0;
+    return [
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.left, selectionRect.top),
+        _SelectionHandle.topLeft,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.right, selectionRect.top),
+        _SelectionHandle.topRight,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.left, selectionRect.bottom),
+        _SelectionHandle.bottomLeft,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.right, selectionRect.bottom),
+        _SelectionHandle.bottomRight,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.center.dx, selectionRect.top),
+        _SelectionHandle.top,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.right, selectionRect.center.dy),
+        _SelectionHandle.right,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.center.dx, selectionRect.bottom),
+        _SelectionHandle.bottom,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.left, selectionRect.center.dy),
+        _SelectionHandle.left,
+        size,
+      ),
+    ];
+  }
+
+  Widget _buildHandle(
+    Rect imageRect,
+    Offset center,
+    _SelectionHandle handle,
+    double size,
+  ) {
+    return Positioned(
+      left: center.dx - size / 2,
+      top: center.dy - size / 2,
+      width: size,
+      height: size,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onPanUpdate: (details) => _resizeSelection(details, imageRect, handle),
+        child: Center(
+          child: Container(
+            width: 15,
+            height: 15,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(5),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SubjectSelectionPainter extends CustomPainter {
+  const SubjectSelectionPainter({required this.selectionRect});
+
+  final Rect selectionRect;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final full = Offset.zero & size;
+    final dimPaint = Paint()..color = Colors.black.withValues(alpha: 0.52);
+    canvas
+      ..drawRect(Rect.fromLTRB(0, 0, size.width, selectionRect.top), dimPaint)
+      ..drawRect(
+        Rect.fromLTRB(0, selectionRect.bottom, size.width, size.height),
+        dimPaint,
+      )
+      ..drawRect(
+        Rect.fromLTRB(
+            0, selectionRect.top, selectionRect.left, selectionRect.bottom),
+        dimPaint,
+      )
+      ..drawRect(
+        Rect.fromLTRB(
+          selectionRect.right,
+          selectionRect.top,
+          size.width,
+          selectionRect.bottom,
+        ),
+        dimPaint,
+      );
+
+    canvas.drawRect(
+      selectionRect,
+      Paint()..color = Colors.white.withValues(alpha: 0.10),
+    );
+
+    final borderPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = Colors.white.withValues(alpha: 0.50);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(selectionRect, const Radius.circular(18)),
+      borderPaint,
+    );
+
+    final cornerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.white;
+    const corner = 44.0;
+    const inset = 3.0;
+    final left = selectionRect.left + inset;
+    final top = selectionRect.top + inset;
+    final right = selectionRect.right - inset;
+    final bottom = selectionRect.bottom - inset;
+
+    canvas
+      ..drawLine(
+          Offset(left, top + corner), Offset(left, top + 14), cornerPaint)
+      ..drawLine(
+          Offset(left + 14, top), Offset(left + corner, top), cornerPaint)
+      ..drawLine(
+          Offset(right - corner, top), Offset(right - 14, top), cornerPaint)
+      ..drawLine(
+          Offset(right, top + 14), Offset(right, top + corner), cornerPaint)
+      ..drawLine(
+          Offset(left, bottom - corner), Offset(left, bottom - 14), cornerPaint)
+      ..drawLine(
+          Offset(left + 14, bottom), Offset(left + corner, bottom), cornerPaint)
+      ..drawLine(Offset(right - corner, bottom), Offset(right - 14, bottom),
+          cornerPaint)
+      ..drawLine(Offset(right, bottom - corner), Offset(right, bottom - 14),
+          cornerPaint);
+
+    final centerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = Colors.white.withValues(alpha: 0.28);
+    canvas
+      ..drawLine(
+        Offset(selectionRect.center.dx, selectionRect.top + 12),
+        Offset(selectionRect.center.dx, selectionRect.bottom - 12),
+        centerPaint,
+      )
+      ..drawLine(
+        Offset(selectionRect.left + 12, selectionRect.center.dy),
+        Offset(selectionRect.right - 12, selectionRect.center.dy),
+        centerPaint,
+      );
+
+    canvas.drawRect(full, Paint()..color = Colors.transparent);
+  }
+
+  @override
+  bool shouldRepaint(covariant SubjectSelectionPainter oldDelegate) {
+    return oldDelegate.selectionRect != selectionRect;
   }
 }
 
@@ -3898,91 +4604,644 @@ class ShoeRequiredInfoPanel extends StatelessWidget {
 class ProductListToolbar extends StatelessWidget {
   const ProductListToolbar({
     required this.sortMode,
-    required this.onSortChanged,
+    required this.filterSpec,
+    required this.onSortPressed,
+    required this.onPlatformPressed,
+    required this.onFilterPressed,
     super.key,
   });
 
   final CandidateSortMode sortMode;
-  final ValueChanged<CandidateSortMode> onSortChanged;
+  final MvpFilterSpec filterSpec;
+  final VoidCallback onSortPressed;
+  final VoidCallback onPlatformPressed;
+  final VoidCallback onFilterPressed;
 
   @override
   Widget build(BuildContext context) {
     final hint = switch (sortMode) {
       CandidateSortMode.match => '默认承接后端相似度排序，最像的先出现',
       CandidateSortMode.price => '已由前端按价格从低到高重排',
+      CandidateSortMode.priceHigh => '已由前端按价格从高到低重排',
       CandidateSortMode.rating => '已由前端按评分从高到低重排',
       CandidateSortMode.delivery => '已由前端按预计送达时间重排',
     };
 
     return GlassPanel(
-      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          PopupMenuButton<CandidateSortMode>(
-            tooltip: '排序方式',
-            initialValue: sortMode,
-            color: const Color(0xFF302645),
-            onSelected: onSortChanged,
-            itemBuilder: (context) => [
-              for (final mode in CandidateSortMode.values)
-                PopupMenuItem(
-                  value: mode,
-                  child: Row(
-                    children: [
-                      Icon(mode.icon, size: 16, color: const Color(0xFFFFE7A8)),
-                      const SizedBox(width: 8),
-                      Text('按${mode.label}排序'),
-                    ],
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                ResultFilterButton(
+                  icon: Icons.place_rounded,
+                  label: '附近',
+                  value: '当前城市',
+                  active: false,
+                  onPressed: () {},
+                ),
+                const SizedBox(width: 8),
+                ResultFilterButton(
+                  icon: Icons.storefront_rounded,
+                  label: filterSpec.platform == null
+                      ? '全部平台'
+                      : platformDisplayName(filterSpec.platform!),
+                  active: filterSpec.platform != null,
+                  onPressed: onPlatformPressed,
+                ),
+                const SizedBox(width: 8),
+                ResultFilterButton(
+                  icon: sortMode.icon,
+                  label: sortMode == CandidateSortMode.match
+                      ? '智能排序'
+                      : '${sortMode.label}优先',
+                  active: sortMode != CandidateSortMode.match,
+                  onPressed: onSortPressed,
+                ),
+                const SizedBox(width: 8),
+                ResultFilterButton(
+                  icon: Icons.filter_alt_rounded,
+                  label: filterSpec.activeCount == 0
+                      ? '筛选'
+                      : '筛选 ${filterSpec.activeCount}',
+                  active: filterSpec.activeCount > 0,
+                  onPressed: onFilterPressed,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            hint,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.66),
+              fontSize: 11.5,
+              height: 1.25,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (filterSpec.labels.length > 1) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final label in filterSpec.labels.skip(1))
+                  _MiniTag(icon: Icons.check_rounded, label: label),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class ResultFilterButton extends StatelessWidget {
+  const ResultFilterButton({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onPressed,
+    this.value,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+  final String? value;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = active ? const Color(0xFFFF7A2F) : Colors.white;
+    return Material(
+      color: active
+          ? const Color(0xFFFF7A2F).withValues(alpha: 0.15)
+          : Colors.white.withValues(alpha: 0.09),
+      borderRadius: BorderRadius.circular(15),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(15),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(
+              color: active
+                  ? const Color(0xFFFF7A2F).withValues(alpha: 0.55)
+                  : Colors.white.withValues(alpha: 0.14),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: color),
+              const SizedBox(width: 5),
+              Text(
+                value == null ? label : '$label $value',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: color),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SortModeSheet extends StatelessWidget {
+  const SortModeSheet({required this.current, super.key});
+
+  final CandidateSortMode current;
+
+  @override
+  Widget build(BuildContext context) {
+    final options = [
+      CandidateSortMode.match,
+      CandidateSortMode.price,
+      CandidateSortMode.priceHigh,
+      CandidateSortMode.rating,
+      CandidateSortMode.delivery,
+    ];
+    return FilterBottomSheetFrame(
+      title: '智能排序',
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final mode in options)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                mode.icon,
+                color: mode == current
+                    ? const Color(0xFFFF7A2F)
+                    : Colors.white.withValues(alpha: 0.72),
+              ),
+              title: Text(_sortSheetTitle(mode)),
+              subtitle: Text(
+                _sortSheetSubtitle(mode),
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.55),
+                  fontSize: 12,
+                ),
+              ),
+              trailing: mode == current
+                  ? const Icon(Icons.check_circle_rounded,
+                      color: Color(0xFFFF7A2F))
+                  : null,
+              onTap: () => Navigator.of(context).pop(mode),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _sortSheetTitle(CandidateSortMode mode) {
+    return switch (mode) {
+      CandidateSortMode.match => '相似度优先',
+      CandidateSortMode.price => '低价优先',
+      CandidateSortMode.priceHigh => '高价优先',
+      CandidateSortMode.rating => '好评优先',
+      CandidateSortMode.delivery => '送达优先',
+    };
+  }
+
+  String _sortSheetSubtitle(CandidateSortMode mode) {
+    return switch (mode) {
+      CandidateSortMode.match => '沿用后端标签 + 图像检索排序',
+      CandidateSortMode.price => '前端按价格从低到高重排',
+      CandidateSortMode.priceHigh => '前端按价格从高到低重排',
+      CandidateSortMode.rating => '优先展示评分更高的商品',
+      CandidateSortMode.delivery => '优先展示预计更快送达的商品',
+    };
+  }
+}
+
+class PlatformFilterSheet extends StatelessWidget {
+  const PlatformFilterSheet({required this.current, super.key});
+
+  final String? current;
+
+  @override
+  Widget build(BuildContext context) {
+    const platforms = ['taobao', 'tmall', 'jd', 'dewu', 'pdd', 'douyin'];
+    return FilterBottomSheetFrame(
+      title: '选择平台',
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          PlatformChoiceTile(
+            platform: null,
+            label: '全部平台',
+            selected: current == null,
+            onTap: () => Navigator.of(context).pop('__clear__'),
+          ),
+          for (final platform in platforms)
+            PlatformChoiceTile(
+              platform: platform,
+              label: platformDisplayName(platform),
+              selected: current == platform,
+              onTap: () => Navigator.of(context).pop(platform),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class PlatformChoiceTile extends StatelessWidget {
+  const PlatformChoiceTile({
+    required this.platform,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+
+  final String? platform;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = platform == null
+        ? const Color(0xFFFF7A2F)
+        : platformAccentColor(platform!);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        width: 104,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected
+                ? accent.withValues(alpha: 0.65)
+                : Colors.white.withValues(alpha: 0.12),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (platform == null)
+              Icon(Icons.all_inclusive_rounded, size: 20, color: accent)
+            else
+              PlatformLogoBadge(platform: platform!, size: 22),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AdvancedFilterSheet extends StatefulWidget {
+  const AdvancedFilterSheet({required this.initial, super.key});
+
+  final MvpFilterSpec initial;
+
+  @override
+  State<AdvancedFilterSheet> createState() => _AdvancedFilterSheetState();
+}
+
+class _AdvancedFilterSheetState extends State<AdvancedFilterSheet> {
+  late RangeValues _priceRange;
+  late bool _stockOnly;
+  String? _brand;
+  String? _shopType;
+  String? _platform;
+
+  @override
+  void initState() {
+    super.initState();
+    _priceRange = RangeValues(
+      widget.initial.priceMin ?? 0,
+      widget.initial.priceMax ?? 1500,
+    );
+    _stockOnly = widget.initial.stockOnly;
+    _brand = widget.initial.brand;
+    _shopType = widget.initial.shopType;
+    _platform = widget.initial.platform;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return FilterBottomSheetFrame(
+      title: '筛选',
+      bottomPadding: bottomPadding,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const _FilterSectionTitle('平台'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final platform in const [
+                null,
+                'taobao',
+                'tmall',
+                'jd',
+                'dewu',
+                'pdd',
+                'douyin',
+              ])
+                FilterSelectChip(
+                  label:
+                      platform == null ? '全部' : platformDisplayName(platform),
+                  selected: _platform == platform,
+                  onSelected: () => setState(() => _platform = platform),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          const _FilterSectionTitle('品牌'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final brand in popularShoeBrands)
+                FilterSelectChip(
+                  label: brand,
+                  selected: _brand == brand,
+                  onSelected: () => setState(() {
+                    _brand = _brand == brand ? null : brand;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          const _FilterSectionTitle('价格区间'),
+          Row(
+            children: [
+              Text(
+                '¥${_priceRange.start.round()}',
+                style: const TextStyle(
+                  color: Color(0xFFFF7A2F),
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                _priceRange.end >= 1500
+                    ? '¥1500+'
+                    : '¥${_priceRange.end.round()}',
+                style: const TextStyle(
+                  color: Color(0xFFFF7A2F),
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+          RangeSlider(
+            values: _priceRange,
+            min: 0,
+            max: 1500,
+            divisions: 30,
+            activeColor: const Color(0xFFFF5B22),
+            inactiveColor: Colors.white.withValues(alpha: 0.15),
+            onChanged: (value) => setState(() => _priceRange = value),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final range in const [
+                (0.0, 300.0, '300元以下'),
+                (300.0, 600.0, '300-600元'),
+                (600.0, 1000.0, '600-1000元'),
+                (1000.0, 1500.0, '1000元以上'),
+              ])
+                FilterSelectChip(
+                  label: range.$3,
+                  selected: _priceRange.start == range.$1 &&
+                      _priceRange.end == range.$2,
+                  onSelected: () => setState(
+                    () => _priceRange = RangeValues(range.$1, range.$2),
                   ),
                 ),
             ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFE7A8).withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: const Color(0xFFFFE7A8).withValues(alpha: 0.30),
+          ),
+          const SizedBox(height: 18),
+          const _FilterSectionTitle('店铺与服务'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final shopType in const ['旗舰店', '官方店', '授权店'])
+                FilterSelectChip(
+                  label: shopType,
+                  selected: _shopType == shopType,
+                  onSelected: () => setState(() {
+                    _shopType = _shopType == shopType ? null : shopType;
+                  }),
+                ),
+              FilterSelectChip(
+                label: '只看有货',
+                selected: _stockOnly,
+                onSelected: () => setState(() => _stockOnly = !_stockOnly),
+              ),
+            ],
+          ),
+          const SizedBox(height: 22),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () {
+                    setState(() {
+                      _priceRange = const RangeValues(0, 1500);
+                      _stockOnly = false;
+                      _brand = null;
+                      _shopType = null;
+                      _platform = null;
+                    });
+                  },
+                  child: const Text('重置'),
                 ),
               ),
-              child: Row(
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () {
+                    Navigator.of(context).pop(
+                      MvpFilterSpec(
+                        priceMin:
+                            _priceRange.start <= 0 ? null : _priceRange.start,
+                        priceMax:
+                            _priceRange.end >= 1500 ? null : _priceRange.end,
+                        stockOnly: _stockOnly,
+                        platform: _platform,
+                        brand: _brand,
+                        shopType: _shopType,
+                        cheapestFirst: widget.initial.cheapestFirst,
+                      ),
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF5B22),
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('完成'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FilterBottomSheetFrame extends StatelessWidget {
+  const FilterBottomSheetFrame({
+    required this.title,
+    required this.child,
+    this.bottomPadding = 0,
+    super.key,
+  });
+
+  final String title;
+  final Widget child;
+  final double bottomPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.82,
+          ),
+          padding: EdgeInsets.fromLTRB(18, 12, 18, 18 + bottomPadding),
+          decoration: BoxDecoration(
+            color: const Color(0xFF11101A).withValues(alpha: 0.96),
+            border: Border(
+              top: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+            ),
+          ),
+          child: SingleChildScrollView(
+            child: SafeArea(
+              top: false,
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(sortMode.icon, size: 15, color: const Color(0xFFFFE7A8)),
-                  const SizedBox(width: 5),
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.28),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
                   Text(
-                    '按${sortMode.label}',
+                    title,
                     style: const TextStyle(
-                      color: Color(0xFFFFE7A8),
-                      fontSize: 11.5,
+                      fontSize: 20,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
-                  const SizedBox(width: 2),
-                  const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: Color(0xFFFFE7A8),
-                  ),
+                  const SizedBox(height: 14),
+                  child,
                 ],
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              hint,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.70),
-                fontSize: 11.5,
-                height: 1.25,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterSectionTitle extends StatelessWidget {
+  const _FilterSectionTitle(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 9),
+      child: Text(
+        title,
+        style: const TextStyle(
+          fontSize: 15,
+          fontWeight: FontWeight.w900,
+          color: Color(0xFFFFF4E6),
+        ),
+      ),
+    );
+  }
+}
+
+class FilterSelectChip extends StatelessWidget {
+  const FilterSelectChip({
+    required this.label,
+    required this.selected,
+    required this.onSelected,
+    super.key,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return ChoiceChip(
+      selected: selected,
+      onSelected: (_) => onSelected(),
+      label: Text(label),
+      showCheckmark: false,
+      selectedColor: const Color(0xFFFF5B22).withValues(alpha: 0.22),
+      backgroundColor: Colors.white.withValues(alpha: 0.08),
+      side: BorderSide(
+        color: selected
+            ? const Color(0xFFFF7A2F).withValues(alpha: 0.72)
+            : Colors.white.withValues(alpha: 0.12),
+      ),
+      labelStyle: TextStyle(
+        color: selected ? const Color(0xFFFFA65C) : Colors.white,
+        fontWeight: FontWeight.w900,
       ),
     );
   }
@@ -4766,14 +6025,20 @@ class PlatformSearchProgressBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
-          SizedBox(
-            width: 24,
-            height: 24,
-            child: CircularProgressIndicator(
-              strokeWidth: 2.4,
-              color: accent,
-              backgroundColor: Colors.white.withValues(alpha: 0.12),
-            ),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox(
+                width: 32,
+                height: 32,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.4,
+                  color: accent,
+                  backgroundColor: Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              PlatformLogoBadge(platform: platform, size: 22),
+            ],
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -4814,7 +6079,6 @@ class PlatformResultSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = platformAccentColor(platform);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -4822,20 +6086,7 @@ class PlatformResultSection extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
           child: Row(
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: accent,
-                  boxShadow: [
-                    BoxShadow(
-                      color: accent.withValues(alpha: 0.52),
-                      blurRadius: 12,
-                    ),
-                  ],
-                ),
-              ),
+              PlatformLogoBadge(platform: platform, size: 24),
               const SizedBox(width: 8),
               Text(
                 active
@@ -5056,6 +6307,49 @@ class ProductThumbnail extends StatelessWidget {
   }
 }
 
+class PlatformLogoBadge extends StatelessWidget {
+  const PlatformLogoBadge({
+    required this.platform,
+    this.size = 26,
+    super.key,
+  });
+
+  final String platform;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final background = platformLogoBackground(platform);
+    final accent = platformAccentColor(platform);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(size * 0.28),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.72)),
+        boxShadow: [
+          BoxShadow(
+            color: accent.withValues(alpha: 0.35),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Text(
+        platformLogoText(platform),
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: size * 0.48,
+          fontWeight: FontWeight.w900,
+          height: 1,
+        ),
+      ),
+    );
+  }
+}
+
 class CandidateCard extends StatelessWidget {
   const CandidateCard({
     required this.candidate,
@@ -5093,10 +6387,23 @@ class CandidateCard extends StatelessWidget {
                 ),
                 border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
               ),
-              child: ProductThumbnail(
-                imageUrl: candidate.imageUrl,
-                accentColor: candidate.accentColor,
-                iconSize: 32,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ProductThumbnail(
+                    imageUrl: candidate.imageUrl,
+                    accentColor: candidate.accentColor,
+                    iconSize: 32,
+                  ),
+                  Positioned(
+                    left: 6,
+                    top: 6,
+                    child: PlatformLogoBadge(
+                      platform: candidate.platform,
+                      size: 23,
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(width: 12),
@@ -5560,16 +6867,34 @@ class PaymentActionSheet extends StatefulWidget {
 }
 
 class _PaymentActionSheetState extends State<PaymentActionSheet> {
-  String _method = '微信';
+  String _method = 'wechat_pay';
 
   @override
   Widget build(BuildContext context) {
     final bottomPadding = MediaQuery.of(context).padding.bottom;
     final candidate = widget.candidate;
     const methods = [
-      ('微信', Icons.chat_rounded),
-      ('支付宝', Icons.account_balance_wallet_rounded),
-      ('银联', Icons.credit_card_rounded),
+      PaymentMethodOption(
+        code: 'wechat_pay',
+        label: '微信支付',
+        shortLabel: '微',
+        color: Color(0xFF21C05E),
+        icon: Icons.chat_bubble_rounded,
+      ),
+      PaymentMethodOption(
+        code: 'alipay',
+        label: '支付宝',
+        shortLabel: '支',
+        color: Color(0xFF1677FF),
+        icon: Icons.account_balance_wallet_rounded,
+      ),
+      PaymentMethodOption(
+        code: 'unionpay',
+        label: '银联支付',
+        shortLabel: '联',
+        color: Color(0xFF005BAC),
+        icon: Icons.credit_card_rounded,
+      ),
     ];
 
     return ClipRRect(
@@ -5610,6 +6935,8 @@ class _PaymentActionSheetState extends State<PaymentActionSheet> {
                   padding: const EdgeInsets.all(12),
                   child: Row(
                     children: [
+                      PlatformLogoBadge(platform: candidate.platform, size: 34),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -5650,17 +6977,20 @@ class _PaymentActionSheetState extends State<PaymentActionSheet> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
+                Row(
                   children: [
-                    for (final method in methods)
-                      ChoiceChip(
-                        selected: _method == method.$1,
-                        label: Text(method.$1),
-                        avatar: Icon(method.$2, size: 17),
-                        onSelected: (_) => setState(() => _method = method.$1),
+                    for (var index = 0; index < methods.length; index += 1) ...[
+                      Expanded(
+                        child: PaymentMethodTile(
+                          option: methods[index],
+                          selected: _method == methods[index].code,
+                          onTap: () => setState(
+                            () => _method = methods[index].code,
+                          ),
+                        ),
                       ),
+                      if (index != methods.length - 1) const SizedBox(width: 8),
+                    ],
                   ],
                 ),
                 if (candidate.productUrl?.isNotEmpty == true) ...[
@@ -5726,7 +7056,7 @@ class _PaymentActionSheetState extends State<PaymentActionSheet> {
                             ..showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  '已选择 $_method，支付接口后续接入真实平台。',
+                                  '已选择 ${_selectedPaymentLabel(methods)}，支付接口后续接入真实平台。',
                                 ),
                                 behavior: SnackBarBehavior.floating,
                               ),
@@ -5741,6 +7071,101 @@ class _PaymentActionSheetState extends State<PaymentActionSheet> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  String _selectedPaymentLabel(List<PaymentMethodOption> methods) {
+    return methods
+        .firstWhere(
+          (method) => method.code == _method,
+          orElse: () => methods.first,
+        )
+        .label;
+  }
+}
+
+class PaymentMethodOption {
+  const PaymentMethodOption({
+    required this.code,
+    required this.label,
+    required this.shortLabel,
+    required this.color,
+    required this.icon,
+  });
+
+  final String code;
+  final String label;
+  final String shortLabel;
+  final Color color;
+  final IconData icon;
+}
+
+class PaymentMethodTile extends StatelessWidget {
+  const PaymentMethodTile({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+    super.key,
+  });
+
+  final PaymentMethodOption option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected
+              ? option.color.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected
+                ? option.color.withValues(alpha: 0.70)
+                : Colors.white.withValues(alpha: 0.12),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: option.color,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                option.shortLabel,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              option.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: selected
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.78),
+                fontSize: 11,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -6266,23 +7691,48 @@ const styleRecommendations = [
   ),
 ];
 
+const popularShoeBrands = [
+  'Nike',
+  'adidas',
+  'Air Jordan',
+  'New Balance',
+  'ASICS',
+  'PUMA',
+  'HOKA',
+  'On',
+  'Salomon',
+  'Converse',
+  'Vans',
+  '李宁',
+  '安踏',
+  '特步',
+  '361°',
+];
+
 class MvpFilterSpec {
   const MvpFilterSpec({
+    this.priceMin,
     this.priceMax,
     this.stockOnly = false,
     this.platform,
+    this.brand,
+    this.shopType,
     this.cheapestFirst = false,
   });
 
+  final double? priceMin;
   final double? priceMax;
   final bool stockOnly;
   final String? platform;
+  final String? brand;
+  final String? shopType;
   final bool cheapestFirst;
 
   MvpFilterSpec mergePrompt(String prompt) {
     final normalized = prompt.trim();
     final nextPrice = _extractPriceMax(normalized);
     final nextPlatform = _extractPlatform(normalized);
+    final nextBrand = _extractBrand(normalized);
     final clearsStock = normalized.contains('保留未知') ||
         normalized.contains('不限货源') ||
         normalized.contains('不限库存');
@@ -6293,28 +7743,65 @@ class MvpFilterSpec {
         normalized.contains('价格优先');
 
     return MvpFilterSpec(
+      priceMin: priceMin,
       priceMax: nextPrice ?? priceMax,
       stockOnly: clearsStock ? false : (wantsStock || stockOnly),
       platform: nextPlatform ?? platform,
+      brand: nextBrand ?? brand,
+      shopType: shopType,
       cheapestFirst: wantsCheapest || cheapestFirst,
     );
   }
 
+  MvpFilterSpec withPlatform(String? nextPlatform) {
+    return MvpFilterSpec(
+      priceMin: priceMin,
+      priceMax: priceMax,
+      stockOnly: stockOnly,
+      platform: nextPlatform,
+      brand: brand,
+      shopType: shopType,
+      cheapestFirst: cheapestFirst,
+    );
+  }
+
   bool matches(DemoCandidate candidate) {
+    if (priceMin != null && candidate.amount < priceMin!) return false;
     if (priceMax != null && candidate.amount > priceMax!) return false;
     if (stockOnly && candidate.stockStatus != StockStatus.inStock) return false;
-    if (platform != null && candidate.platform != platform) return false;
+    if (platform != null &&
+        platformDisplayName(candidate.platform) !=
+            platformDisplayName(platform!)) {
+      return false;
+    }
+    if (brand != null && !_candidateContains(candidate, brand!)) return false;
+    if (shopType != null && !_candidateContains(candidate, shopType!)) {
+      return false;
+    }
     return true;
   }
 
   List<String> get labels {
     final chips = <String>[];
     chips.add('鞋类同款');
+    if (priceMin != null) chips.add('¥${priceMin!.round()}以上');
     if (priceMax != null) chips.add('¥${priceMax!.round()}以内');
     if (stockOnly) chips.add('只看有货');
-    if (platform != null) chips.add(platform!);
+    if (platform != null) chips.add(platformDisplayName(platform!));
+    if (brand != null) chips.add(brand!);
+    if (shopType != null) chips.add(shopType!);
     if (cheapestFirst) chips.add('低价优先');
     return chips;
+  }
+
+  int get activeCount {
+    var count = 0;
+    if (priceMin != null || priceMax != null) count += 1;
+    if (stockOnly) count += 1;
+    if (platform != null) count += 1;
+    if (brand != null) count += 1;
+    if (shopType != null) count += 1;
+    return count;
   }
 
   static double? _extractPriceMax(String prompt) {
@@ -6334,6 +7821,27 @@ class MvpFilterSpec {
     if (platformMatch == null) return null;
     return '平台 ${platformMatch.group(1)!.toUpperCase()}';
   }
+
+  static String? _extractBrand(String prompt) {
+    final normalized = prompt.toLowerCase();
+    for (final brand in popularShoeBrands) {
+      if (normalized.contains(brand.toLowerCase())) return brand;
+    }
+    return null;
+  }
+
+  static bool _candidateContains(DemoCandidate candidate, String needle) {
+    final normalizedNeedle = needle.toLowerCase();
+    final haystack = [
+      candidate.title,
+      candidate.brand ?? '',
+      candidate.shopName ?? '',
+      candidate.shopType ?? '',
+      candidate.material,
+      ...candidate.decisionTags,
+    ].join(' ').toLowerCase();
+    return haystack.contains(normalizedNeedle);
+  }
 }
 
 class DemoCandidate {
@@ -6342,7 +7850,9 @@ class DemoCandidate {
     required this.title,
     required this.platform,
     required this.amount,
+    this.brand,
     this.shopName,
+    this.shopType,
     this.imageUrl,
     this.productUrl,
     required this.stockStatus,
@@ -6353,6 +7863,7 @@ class DemoCandidate {
     required this.materialScore,
     required this.breathabilityScore,
     required this.dailyScore,
+    this.deliveryDaysOverride,
     required this.decisionTags,
     required this.detailBullets,
     required this.accentColor,
@@ -6362,7 +7873,9 @@ class DemoCandidate {
   final String title;
   final String platform;
   final double amount;
+  final String? brand;
   final String? shopName;
+  final String? shopType;
   final String? imageUrl;
   final String? productUrl;
   final StockStatus stockStatus;
@@ -6373,6 +7886,7 @@ class DemoCandidate {
   final double materialScore;
   final double breathabilityScore;
   final double dailyScore;
+  final int? deliveryDaysOverride;
   final List<String> decisionTags;
   final List<String> detailBullets;
   final Color accentColor;
@@ -6394,6 +7908,7 @@ class DemoCandidate {
   }
 
   int get deliveryDays {
+    if (deliveryDaysOverride != null) return deliveryDaysOverride!;
     final normalized = platformDisplayName(platform);
     if (normalized == '京东') return 1;
     if (normalized == '得物' || normalized == '天猫') return 2;
