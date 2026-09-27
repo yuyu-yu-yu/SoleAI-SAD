@@ -255,8 +255,11 @@ export class ProductPoolService {
       imageUrl: signedImageUrl ?? item.imageUrl ?? null,
       rawPayload: item.rawPayload,
     };
-    const modelA = await this.model.tagProduct(tagInput);
-    const consensus = this.buildConsensus(modelA);
+    const sourceTag = this.buildTagFromSourceAttributes(item);
+    const modelA = sourceTag ?? (await this.model.tagProduct(tagInput));
+    const consensus = sourceTag
+      ? this.buildSourceAttributeConsensus(sourceTag)
+      : this.buildConsensus(modelA);
 
     const product = await this.prisma.product.create({
       data: {
@@ -302,8 +305,17 @@ export class ProductPoolService {
         productId: product.id,
         importBatchId: batchId,
         status: consensus.status,
-        modelAJson: toJsonString(modelA),
-        modelBJson: toJsonString({ skipped: true, reason: 'final_link_uses_single_real_vision_model' }),
+        modelAJson: toJsonString(
+          sourceTag
+            ? { source: 'rawPayload.attributes', result: sourceTag }
+            : modelA,
+        ),
+        modelBJson: toJsonString({
+          skipped: true,
+          reason: sourceTag
+            ? 'source_attributes_already_normalized'
+            : 'final_link_uses_single_real_vision_model',
+        }),
         consensusJson: toJsonString(consensus.tag),
         conflictJson: toJsonString(consensus.conflict),
       },
@@ -731,6 +743,75 @@ export class ProductPoolService {
       tag,
       conflict,
     };
+  }
+
+  private buildSourceAttributeConsensus(tag: ProductTagResult): ConsensusResult {
+    return {
+      accepted: true,
+      status: 'accepted_source_attributes',
+      tag,
+      conflict: {},
+    };
+  }
+
+  private buildTagFromSourceAttributes(item: ProductImportItemDto): ProductTagResult | null {
+    const attributes = this.getRawPayloadRecord(item.rawPayload, 'attributes');
+    if (!attributes) return null;
+
+    const brand = this.readString(attributes.brand) ?? item.brandHint ?? null;
+    const category =
+      this.readString(attributes.category) ??
+      this.readString(attributes.normalizedCategory) ??
+      'shoe';
+    if (!brand || !category) return null;
+
+    const modelLine = this.readString(attributes.modelLine);
+    const colorOptions = Array.isArray(attributes.colorOptions)
+      ? attributes.colorOptions.filter((value): value is string => typeof value === 'string')
+      : [];
+    const colorFamily =
+      this.readString(attributes.colorFamily) ??
+      this.readString(attributes.color) ??
+      colorOptions[0] ??
+      null;
+
+    const keywords = [
+      item.title,
+      brand,
+      modelLine,
+      colorFamily,
+      this.readString(attributes.shoeType),
+      this.readString(attributes.scene),
+    ].filter((value): value is string => Boolean(value));
+
+    return {
+      category,
+      brand,
+      modelLine,
+      colorFamily,
+      colorway: this.readString(attributes.colorway) ?? colorFamily,
+      shoeType: this.readString(attributes.shoeType) ?? this.readString(attributes.normalizedCategory),
+      keywords: [...new Set(keywords)],
+      confidence: 0.95,
+      raw: {
+        provider: 'source_attributes',
+        source: 'rawPayload.attributes',
+      },
+    };
+  }
+
+  private getRawPayloadRecord(
+    rawPayload: Record<string, unknown> | undefined,
+    key: string,
+  ): Record<string, unknown> | null {
+    const value = rawPayload?.[key];
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  }
+
+  private readString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
   private buildEmbeddingText(input: {
