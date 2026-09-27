@@ -63,6 +63,7 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
       body: JSON.stringify({
         model: modelName,
         input,
+        dimensions: this.config.get<number>('embedding.dimension') ?? 1024,
       }),
     });
 
@@ -97,6 +98,10 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
     if (Array.isArray(data) && data.length > 0) {
       const first = data[0] as Record<string, unknown>;
       const embedding = first.embedding;
+      if (Array.isArray(embedding)) return this.normalizeVector(embedding);
+    }
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      const embedding = (data as Record<string, unknown>).embedding;
       if (Array.isArray(embedding)) return this.normalizeVector(embedding);
     }
 
