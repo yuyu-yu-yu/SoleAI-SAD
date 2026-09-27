@@ -5,6 +5,7 @@ const prisma = new PrismaClient();
 try {
   await ensureQuerySessionUserId();
   await ensureProductImageEmbeddingMetadata();
+  await ensureQueryImagePreprocessSnapshot();
   await ensureIndexes();
 } finally {
   await prisma.$disconnect();
@@ -34,10 +35,38 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_blockId_idx" ON "UserMemoryAuditLog"("blockId")',
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_proposalId_idx" ON "UserMemoryAuditLog"("proposalId")',
     'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_styleId_idx" ON "ProductImageEmbedding"("productId", "styleId")',
+    'CREATE INDEX IF NOT EXISTS "QueryImagePreprocessSnapshot_sessionId_createdAt_idx" ON "QueryImagePreprocessSnapshot"("sessionId", "createdAt")',
+    'CREATE INDEX IF NOT EXISTS "QueryImagePreprocessSnapshot_assetId_idx" ON "QueryImagePreprocessSnapshot"("assetId")',
   ];
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
   }
+}
+
+async function ensureQueryImagePreprocessSnapshot() {
+  if (await tableExists('QueryImagePreprocessSnapshot')) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "QueryImagePreprocessSnapshot" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "assetId" TEXT NOT NULL,
+      "selectedBoxJson" TEXT NOT NULL DEFAULT '{}',
+      "detectedBoxesJson" TEXT NOT NULL DEFAULT '[]',
+      "selectionSource" TEXT NOT NULL,
+      "status" TEXT NOT NULL,
+      "imageWidth" INTEGER,
+      "imageHeight" INTEGER,
+      "embeddingProvider" TEXT,
+      "embeddingModel" TEXT,
+      "embeddingDimension" INTEGER,
+      "embeddingVectorHash" TEXT,
+      "cropImageRefJson" TEXT NOT NULL DEFAULT '{}',
+      "rawJson" TEXT NOT NULL DEFAULT '{}',
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "QueryImagePreprocessSnapshot_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "QueryImagePreprocessSnapshot_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES "ImageAsset" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )
+  `);
 }
 
 async function ensureProductImageEmbeddingMetadata() {

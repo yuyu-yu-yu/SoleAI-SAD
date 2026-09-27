@@ -18,6 +18,7 @@ model ImageAsset {
   uploadStatus              String
   createdAt                 DateTime       @default(now())
   sessions                  QuerySession[]
+  queryImagePreprocessSnapshots QueryImagePreprocessSnapshot[]
 }
 
 model User {
@@ -68,8 +69,33 @@ model QuerySession {
   conversationMessages ConversationMessage[]
   conversationSummaries ConversationSummary[]
   memoryProposals      UserMemoryProposal[]
+  queryImagePreprocessSnapshots QueryImagePreprocessSnapshot[]
 
   @@index([userId])
+}
+
+model QueryImagePreprocessSnapshot {
+  id                  String       @id
+  sessionId           String
+  assetId             String
+  selectedBoxJson     String       @default("{}")
+  detectedBoxesJson   String       @default("[]")
+  selectionSource     String
+  status              String
+  imageWidth          Int?
+  imageHeight         Int?
+  embeddingProvider   String?
+  embeddingModel      String?
+  embeddingDimension  Int?
+  embeddingVectorHash String?
+  cropImageRefJson    String       @default("{}")
+  rawJson             String       @default("{}")
+  createdAt           DateTime     @default(now())
+  session             QuerySession @relation(fields: [sessionId], references: [id])
+  asset               ImageAsset   @relation(fields: [assetId], references: [id])
+
+  @@index([sessionId, createdAt])
+  @@index([assetId])
 }
 
 model ProductProfileSnapshot {
