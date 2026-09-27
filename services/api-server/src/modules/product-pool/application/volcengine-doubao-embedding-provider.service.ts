@@ -53,7 +53,7 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
       throw new InternalServerErrorException('EMBEDDING_PROVIDER_NOT_CONFIGURED');
     }
 
-    const endpoint = `${baseUrl.replace(/\/+$/g, '')}/embeddings`;
+    const endpoint = this.buildEmbeddingEndpoint(baseUrl);
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
@@ -63,12 +63,11 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
       body: JSON.stringify({
         model: modelName,
         input,
-        encoding_format: 'float',
       }),
     });
 
     if (!response.ok) {
-      throw new InternalServerErrorException('EMBEDDING_PROVIDER_REQUEST_FAILED');
+      throw new InternalServerErrorException(`EMBEDDING_PROVIDER_REQUEST_FAILED_${response.status}`);
     }
 
     const payload = (await response.json()) as Record<string, unknown>;
@@ -82,6 +81,13 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
       vector,
       vectorHash,
     };
+  }
+
+  private buildEmbeddingEndpoint(baseUrl: string) {
+    const normalized = baseUrl.replace(/\/+$/g, '');
+    if (normalized.endsWith('/embeddings/multimodal')) return normalized;
+    if (normalized.endsWith('/embeddings')) return `${normalized}/multimodal`;
+    return `${normalized}/embeddings/multimodal`;
   }
 
   private extractVector(payload: Record<string, unknown>) {
