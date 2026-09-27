@@ -4,11 +4,11 @@ import { UserMemoryExtractionService } from './application/user-memory-extractio
 import { UserMemoryContextService } from './application/user-memory-context.service';
 import { UserMemoryService } from './application/user-memory.service';
 import { UserProfileSchemaRegistryService } from './application/user-profile-schema-registry.service';
-import { UserMemoryController } from './controllers/user-memory.controller';
+import { LocalPreferencesController, UserMemoryController } from './controllers/user-memory.controller';
 
 @Module({
   imports: [AuthModule],
-  controllers: [UserMemoryController],
+  controllers: [UserMemoryController, LocalPreferencesController],
   providers: [
     UserMemoryService,
     UserMemoryContextService,

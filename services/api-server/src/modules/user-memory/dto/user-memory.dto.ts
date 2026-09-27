@@ -14,3 +14,8 @@ export class UpdateUserProfileBlockDto {
   sensitivity?: 'low' | 'medium' | 'high';
   status?: 'active' | 'deleted';
 }
+
+export class SaveShoeSizePreferenceDto {
+  deviceId?: string;
+  shoeSize: string;
+}

@@ -15,7 +15,11 @@ import { AuthenticatedRequest } from '../../auth/auth.types';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { UserMemoryContextService } from '../application/user-memory-context.service';
 import { UserMemoryService } from '../application/user-memory.service';
-import { CreateUserProfileBlockDto, UpdateUserProfileBlockDto } from '../dto/user-memory.dto';
+import {
+  CreateUserProfileBlockDto,
+  SaveShoeSizePreferenceDto,
+  UpdateUserProfileBlockDto,
+} from '../dto/user-memory.dto';
 
 @Controller('api/v1/users/me')
 @UseGuards(JwtAuthGuard)
@@ -79,5 +83,20 @@ export class UserMemoryController {
     @Param('proposalId') proposalId: string,
   ) {
     return ok(await this.userMemory.rejectProposal(request.user!.userId, proposalId));
+  }
+}
+
+@Controller('api/v1/preferences')
+export class LocalPreferencesController {
+  constructor(private readonly userMemory: UserMemoryService) {}
+
+  @Get('shoe-size')
+  async getShoeSizePreference(@Query('deviceId') deviceId?: string) {
+    return ok(await this.userMemory.getLocalShoeSizePreference(deviceId));
+  }
+
+  @Post('shoe-size')
+  async saveShoeSizePreference(@Body() dto: SaveShoeSizePreferenceDto) {
+    return ok(await this.userMemory.saveLocalShoeSizePreference(dto.deviceId, dto.shoeSize));
   }
 }

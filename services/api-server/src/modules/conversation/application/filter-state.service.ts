@@ -52,7 +52,13 @@ const ALLOWED_PATCH_FIELDS = new Set([
 ]);
 
 const PLATFORM_VALUES = new Set(['taobao', 'tmall', 'jd', 'dewu', 'pdd', 'douyin', 'manual']);
-const SORT_RULE_VALUES = new Set(['price_asc', 'price_desc', 'relevance_desc']);
+const SORT_RULE_VALUES = new Set([
+  'price_asc',
+  'price_desc',
+  'relevance_desc',
+  'rating_desc',
+  'delivery_asc',
+]);
 
 @Injectable()
 export class FilterStateService {

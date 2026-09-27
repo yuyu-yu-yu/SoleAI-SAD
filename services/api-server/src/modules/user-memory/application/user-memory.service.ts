@@ -54,6 +54,64 @@ export class UserMemoryService {
     };
   }
 
+  async getLocalShoeSizePreference(deviceId?: string) {
+    const userId = await this.ensureLocalPreferenceUser(deviceId);
+    const block = await this.prisma.userProfileBlock.findFirst({
+      where: {
+        userId,
+        blockType: 'size_profile',
+        scope: 'shoe',
+        status: 'active',
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const payload = block ? fromJson<Record<string, unknown>>(block.payloadJson, {}) : {};
+    return {
+      userId,
+      deviceId: this.normalizeDeviceId(deviceId),
+      shoeSize: typeof payload.shoeSize === 'string' ? payload.shoeSize : null,
+      updatedAt: block?.updatedAt.toISOString() ?? null,
+    };
+  }
+
+  async saveLocalShoeSizePreference(deviceId: string | undefined, shoeSize: string) {
+    const normalizedSize = this.normalizeShoeSize(shoeSize);
+    const userId = await this.ensureLocalPreferenceUser(deviceId);
+    const payload = { shoeSize: normalizedSize };
+    const existing = await this.prisma.userProfileBlock.findFirst({
+      where: {
+        userId,
+        blockType: 'size_profile',
+        scope: 'shoe',
+        status: 'active',
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    const block = existing
+      ? await this.updateBlock(userId, existing.id, {
+          blockType: 'size_profile',
+          scope: 'shoe',
+          payload,
+          sensitivity: 'high',
+        })
+      : await this.createBlock(userId, {
+          blockType: 'size_profile',
+          scope: 'shoe',
+          payload,
+          source: 'mvp_local_preference',
+          confidence: 1,
+          sensitivity: 'high',
+        });
+
+    return {
+      userId,
+      deviceId: this.normalizeDeviceId(deviceId),
+      shoeSize: normalizedSize,
+      block,
+    };
+  }
+
   async createBlock(userId: string, dto: CreateUserProfileBlockDto) {
     this.validateBlockInput(dto);
     const blockType = dto.blockType;
@@ -450,5 +508,36 @@ export class UserMemoryService {
 
   private inferSensitivity(blockType: string) {
     return blockType === 'body_measurements' || blockType === 'size_profile' ? 'high' : 'low';
+  }
+
+  private async ensureLocalPreferenceUser(deviceId?: string) {
+    const normalizedDeviceId = this.normalizeDeviceId(deviceId);
+    const userId = `user_local_${normalizedDeviceId}`;
+    await this.prisma.user.upsert({
+      where: { id: userId },
+      update: {},
+      create: {
+        id: userId,
+        email: `${normalizedDeviceId}@local.mvp`,
+        displayName: 'Local MVP User',
+      },
+    });
+    return userId;
+  }
+
+  private normalizeDeviceId(deviceId?: string) {
+    const raw = deviceId?.trim() || 'default_device';
+    return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'default_device';
+  }
+
+  private normalizeShoeSize(shoeSize: string) {
+    if (typeof shoeSize !== 'string' || shoeSize.trim().length === 0) {
+      throw new BadRequestException('SHOE_SIZE_REQUIRED');
+    }
+    const normalized = shoeSize.trim();
+    if (!/^\d{2}(\.5)?$/.test(normalized)) {
+      throw new BadRequestException('SHOE_SIZE_INVALID');
+    }
+    return normalized;
   }
 }

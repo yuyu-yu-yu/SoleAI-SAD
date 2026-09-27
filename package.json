@@ -14,6 +14,9 @@
   "scripts": {
     "api:dev": "npm --workspace services/api-server run start:dev",
     "api:build": "npm --workspace services/api-server run build",
+    "product-pool:import": "node scripts/import-product-pool.mjs",
+    "product-pool:import:seed": "node scripts/import-product-pool.mjs --file samples/product-pool/seed-products.json",
+    "product-pool:import:fake": "node scripts/import-product-pool.mjs --file samples/product-pool/generated/fake-shoe-product-pool-50.json",
     "web:dev": "npm --workspace apps/judge-entry-web run dev",
     "web:build": "npm --workspace apps/judge-entry-web run build"
   }
