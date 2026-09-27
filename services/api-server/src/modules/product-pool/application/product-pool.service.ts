@@ -160,15 +160,22 @@ export class ProductPoolService {
     };
   }
 
-  async rebuildEmbeddings() {
+  async rebuildEmbeddings(options?: { limit?: number }) {
     this.assertRealEmbeddingProvider();
 
     const products = await this.prisma.product.findMany({
       where: { tagStatus: 'verified' },
       orderBy: { createdAt: 'asc' },
+      take: options?.limit,
     });
 
-    await this.prisma.productImageEmbedding.deleteMany({});
+    if (options?.limit) {
+      await this.prisma.productImageEmbedding.deleteMany({
+        where: { productId: { in: products.map((product) => product.id) } },
+      });
+    } else {
+      await this.prisma.productImageEmbedding.deleteMany({});
+    }
 
     let succeededCount = 0;
     let failedCount = 0;

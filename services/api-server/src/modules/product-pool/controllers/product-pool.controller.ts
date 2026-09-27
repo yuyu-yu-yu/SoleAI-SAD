@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Headers, Post } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Headers, Post, Query } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ok } from '../../../common/dto/api-response.dto';
 import { ProductPoolService } from '../application/product-pool.service';
@@ -26,9 +26,14 @@ export class ProductPoolController {
   }
 
   @Post('embeddings/rebuild')
-  async rebuildEmbeddings(@Headers('x-maintenance-token') maintenanceToken?: string) {
+  async rebuildEmbeddings(
+    @Headers('x-maintenance-token') maintenanceToken?: string,
+    @Query('limit') limit?: string,
+  ) {
     this.assertMaintenanceToken(maintenanceToken);
-    return ok(await this.productPoolService.rebuildEmbeddings());
+    return ok(await this.productPoolService.rebuildEmbeddings({
+      limit: this.parsePositiveInteger(limit),
+    }));
   }
 
   @Get('products')
@@ -42,5 +47,11 @@ export class ProductPoolController {
     if (!expected && allowMockProviders) return;
     if (!expected) throw new ForbiddenException('MAINTENANCE_API_TOKEN_REQUIRED');
     if (maintenanceToken !== expected) throw new ForbiddenException('MAINTENANCE_TOKEN_INVALID');
+  }
+
+  private parsePositiveInteger(value?: string) {
+    if (!value) return undefined;
+    const parsed = Number(value);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
   }
 }
