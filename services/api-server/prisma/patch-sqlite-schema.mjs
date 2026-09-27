@@ -51,6 +51,7 @@ async function ensureProductImageEmbeddingMetadata() {
     ['imageBucketGroup', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageBucketGroup" TEXT'],
     ['imageObjectKey', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageObjectKey" TEXT'],
     ['qualityScore', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "qualityScore" REAL'],
+    ['preprocessJson', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "preprocessJson" TEXT NOT NULL DEFAULT \'{}\''],
   ];
 
   for (const [name, statement] of statements) {

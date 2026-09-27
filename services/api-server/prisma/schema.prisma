@@ -341,6 +341,7 @@ model ProductImageEmbedding {
   vectorJson       String
   vectorHash       String?
   qualityScore     Float?
+  preprocessJson   String   @default("{}")
   createdAt        DateTime @default(now())
   product          Product  @relation(fields: [productId], references: [id])
 
