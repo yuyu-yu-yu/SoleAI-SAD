@@ -205,7 +205,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryImageUrl: string | null,
   ) {
     const concurrency = this.visualVerifyConcurrency();
-    const timeoutAt = Date.now() + this.searchTimeoutMs();
+    const timeoutAt = Date.now() + this.visualVerifyTimeoutMs();
     const results: VerifiedCandidate[] = [];
     let nextIndex = 0;
 
@@ -566,6 +566,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private searchTimeoutMs() {
     return Math.max(1000, this.config.get<number>('search.timeoutMs') ?? 8000);
+  }
+
+  private visualVerifyTimeoutMs() {
+    const configured = this.config.get<number>('search.visualVerifyTimeoutMs');
+    return Math.max(this.searchTimeoutMs(), configured ?? 20000);
   }
 
   private async withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
