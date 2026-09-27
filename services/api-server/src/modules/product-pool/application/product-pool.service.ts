@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  InternalServerErrorException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Product } from '@prisma/client';
@@ -408,7 +409,10 @@ export class ProductPoolService {
       });
     }
 
-    return product.id;
+    return {
+      productId: product.id,
+      action: existingProduct ? ('updated' as const) : ('created' as const),
+    };
   }
 
   private async createPrimaryImageEmbedding(input: {
@@ -480,10 +484,6 @@ export class ProductPoolService {
     }
   }
 
-    return {
-      productId: product.id,
-      action: existingProduct ? 'updated' as const : 'created' as const,
-    };
   private async createStyleImageEmbeddings(input: {
     productId: string;
     item: ProductImportItemDto;
@@ -962,7 +962,6 @@ export class ProductPoolService {
     };
   }
 
-  private buildConsensus(modelA: ProductTagResult, modelB: ProductTagResult): ConsensusResult {
   private buildConsensus(modelA: ProductTagResult): ConsensusResult {
     const conflict: Record<string, unknown> = {};
     const accepted = modelA.confidence >= 0.25;
@@ -1126,6 +1125,8 @@ export class ProductPoolService {
 
   private toNonEmptyString(value: unknown) {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  }
+
   private extractStyleImages(rawPayload?: Record<string, unknown>) {
     const media = rawPayload?.media;
     const skuOptions = rawPayload?.skuOptions;

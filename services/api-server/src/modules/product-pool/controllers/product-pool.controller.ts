@@ -1,7 +1,16 @@
-import { Body, Controller, ForbiddenException, Get, Headers, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Headers,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ok } from '../../../common/dto/api-response.dto';
 import { ProductPoolService } from '../application/product-pool.service';
+import { ImportProductsDto } from '../dto/import-products.dto';
 
 @Controller('api/v1/product-pool')
 export class ProductPoolController {
@@ -11,8 +20,6 @@ export class ProductPoolController {
   ) {}
 
   @Post('import')
-  async importProducts(@Body() payload: unknown) {
-    return ok(await this.productPoolService.importProducts(payload));
   async importProducts(
     @Body() dto: ImportProductsDto,
     @Headers('x-maintenance-token') maintenanceToken?: string,
@@ -32,9 +39,11 @@ export class ProductPoolController {
     @Query('limit') limit?: string,
   ) {
     this.assertMaintenanceToken(maintenanceToken);
-    return ok(await this.productPoolService.rebuildEmbeddings({
-      limit: this.parsePositiveInteger(limit),
-    }));
+    return ok(
+      await this.productPoolService.rebuildEmbeddings({
+        limit: this.parsePositiveInteger(limit),
+      }),
+    );
   }
 
   @Get('products')
@@ -44,10 +53,13 @@ export class ProductPoolController {
 
   private assertMaintenanceToken(maintenanceToken?: string) {
     const expected = process.env.MAINTENANCE_API_TOKEN;
-    const allowMockProviders = this.config.get<boolean>('runtime.allowMockProviders') === true;
+    const allowMockProviders =
+      this.config.get<boolean>('runtime.allowMockProviders') === true;
     if (!expected && allowMockProviders) return;
     if (!expected) throw new ForbiddenException('MAINTENANCE_API_TOKEN_REQUIRED');
-    if (maintenanceToken !== expected) throw new ForbiddenException('MAINTENANCE_TOKEN_INVALID');
+    if (maintenanceToken !== expected) {
+      throw new ForbiddenException('MAINTENANCE_TOKEN_INVALID');
+    }
   }
 
   private parsePositiveInteger(value?: string) {

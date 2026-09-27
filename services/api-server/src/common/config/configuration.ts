@@ -13,11 +13,11 @@ export default () => ({
       process.env.JWT_EXPIRES_SECONDS ?? 60 * 60 * 24 * 30,
     ),
   },
-  searchProvider: process.env.SEARCH_PROVIDER ?? 'mock',
-  productDataProvider:
-    process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock',
   searchProvider: process.env.SEARCH_PROVIDER ?? 'local_product_pool',
-  productDataProvider: process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'local_product_pool',
+  productDataProvider:
+    process.env.PRODUCT_DATA_PROVIDER ??
+    process.env.SEARCH_PROVIDER ??
+    'local_product_pool',
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture',
     enabledPlatforms:
@@ -50,19 +50,18 @@ export default () => ({
   },
   search: {
     globalCandidateLimit: Number(process.env.SEARCH_GLOBAL_CANDIDATE_LIMIT ?? 30),
-    visualVerifyMaxCandidates: Number(process.env.VISUAL_VERIFY_MAX_CANDIDATES ?? 3),
+    visualVerifyMaxCandidates: Number(
+      process.env.VISUAL_VERIFY_MAX_CANDIDATES ??
+        process.env.LOCAL_PRODUCT_VISUAL_VERIFY_TOP_K ??
+        3,
+    ),
     visualVerifyConcurrency: Number(process.env.VISUAL_VERIFY_CONCURRENCY ?? 10),
     visualVerifyTimeoutMs: Number(process.env.VISUAL_VERIFY_TIMEOUT_MS ?? 30000),
-    timeoutMs: Number(process.env.SEARCH_TIMEOUT_MS ?? 12000),
-    earlyResultMinCount: Number(process.env.SEARCH_EARLY_RESULT_MIN_COUNT ?? 3),
-  },
-  search: {
-    visualVerifyTopK: Number(
-      process.env.LOCAL_PRODUCT_VISUAL_VERIFY_TOP_K ?? 8,
-    ),
     visualVerifyMinConfidence: Number(
       process.env.LOCAL_PRODUCT_VISUAL_VERIFY_MIN_CONFIDENCE ?? 0.5,
     ),
+    timeoutMs: Number(process.env.SEARCH_TIMEOUT_MS ?? 12000),
+    earlyResultMinCount: Number(process.env.SEARCH_EARLY_RESULT_MIN_COUNT ?? 3),
   },
   embedding: {
     provider: process.env.EMBEDDING_PROVIDER ?? 'volcengine_doubao_vision',

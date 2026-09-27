@@ -1,20 +1,19 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Product } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
-import { fromJson } from '../../../common/utils/json';
+import { Product } from '@prisma/client';
 import {
   CandidateVisualVerificationResult,
-  ModelAdapter,
   MODEL_ADAPTER,
+  ModelAdapter,
   ProductProfileResult,
 } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
-import { CandidateSeed, SearchProvider } from '../../../adapters/search-provider/search-provider.interface';
-import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
+import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
+import { fromJson } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { AnnSearchResult, AnnSearchService } from './ann-search.service';
 import { EMBEDDING_PROVIDER } from './embedding.constants';
@@ -75,29 +74,17 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const filters = input.filters ?? {};
     const products = await this.prisma.product.findMany({
       where: { tagStatus: 'verified' },
-      take: 1000,
+      take: this.productScanLimit(),
     });
     if (products.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
     if (filteredByUser.length === 0) return [];
 
-    const filteredByProfile = this.applyProfileFilters(
-      filteredByUser,
-      input.profile ?? null,
-    );
-    const queryEmbedding =
-      input.queryEmbedding ?? (await this.buildQueryEmbedding(input));
-    const hasStrictModel = Boolean(input.profile?.modelLine);
-    const annResults = await this.annSearch.search({
-      queryVector: queryEmbedding,
-      productIds: filteredByProfile.map((product) => product.id),
-      topK: this.config.get<number>('ann.topK') ?? 50,
-      minScore: hasStrictModel
-        ? 0
-        : (this.config.get<number>('ann.minScore') ?? 0.72),
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
-    const queryImageUrl = input.assetId ? await this.getImageUrlForAsset(input.assetId) : null;
+    const queryImageUrl = input.assetId
+      ? await this.getImageUrlForAsset(input.assetId)
+      : null;
     const priceStats = this.computePriceStats(filteredByUser);
 
     const [tagResults, queryEmbedding] = await Promise.all([
@@ -120,26 +107,48 @@ export class LocalProductSearchProviderService implements SearchProvider {
       tagResults,
       annResults,
       priceStats,
-    });
+    })
+      .sort((a, b) => b.initialScore - a.initialScore)
+      .slice(0, Math.max(this.globalCandidateLimit(), this.annTopK()));
+
     if (fusedCandidates.length === 0) return [];
 
-    const scoreByProductId = new Map(
-      annResults.map((result) => [result.productId, result.score]),
+    const topForVision = fusedCandidates.slice(0, this.visualVerifyMaxCandidates());
+    const verified = await this.verifyConcurrently(
+      topForVision,
+      profile,
+      queryImageUrl,
     );
-    const rankedProducts = filteredByProfile
-      .filter((product) => scoreByProductId.has(product.id))
-    const topCandidates = fusedCandidates
-      .sort((a, b) => b.initialScore - a.initialScore)
-      .slice(0, this.visualVerifyMaxCandidates());
+    const visionAttemptedKeys = new Set(
+      topForVision.map((candidate) =>
+        this.fusionKey(candidate.product.id, candidate.styleId),
+      ),
+    );
 
-    const verified = await this.verifyConcurrently(topCandidates, profile, queryImageUrl);
-    return verified
+    const fastPath = await Promise.all(
+      fusedCandidates
+        .filter(
+          (candidate) =>
+            !visionAttemptedKeys.has(
+              this.fusionKey(candidate.product.id, candidate.styleId),
+            ),
+        )
+        .slice(0, this.globalCandidateLimit())
+        .map((candidate) => this.fastVerify(candidate)),
+    );
+
+    return [...verified, ...fastPath]
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
+      .slice(0, this.globalCandidateLimit())
       .map((candidate) => this.toCandidateSeed(candidate));
   }
 
-  private recallByTags(products: Product[], profile: ProductProfileResult, priceStats: PriceStats) {
-    const tagResults = products
+  private recallByTags(
+    products: Product[],
+    profile: ProductProfileResult,
+    priceStats: PriceStats,
+  ) {
+    const candidates = products
       .map((product) => ({
         product,
         styleId: null,
@@ -149,47 +158,24 @@ export class LocalProductSearchProviderService implements SearchProvider {
         businessScore: this.scoreBusiness(product, priceStats),
         initialScore: 0,
       }))
-      .filter((candidate) => candidate.tagMatchScore >= 0.12 || !this.hasMeaningfulProfile(profile))
+      .filter(
+        (candidate) =>
+          candidate.tagMatchScore >= 0.12 ||
+          !this.hasMeaningfulProfile(profile),
+      )
       .sort((a, b) => b.tagMatchScore - a.tagMatchScore)
       .slice(0, Math.max(this.annTopK(), this.globalCandidateLimit() * 2));
 
-    const candidates: CandidateSeed[] = [];
-    const visualVerifyTopK =
-      this.config.get<number>('search.visualVerifyTopK') ?? 8;
-    const visualVerifyMinConfidence =
-      this.config.get<number>('search.visualVerifyMinConfidence') ?? 0.5;
-    const queryProfile =
-      input.profile ?? this.profileFromKeywords(input.keywords);
-
-    for (let index = 0; index < rankedProducts.length; index += 1) {
-      const product = rankedProducts[index];
-      const verification =
-        index < visualVerifyTopK
-          ? await this.model.verifyCandidateVisualMatch({
-              queryProfile,
-              candidate: {
-                title: product.title,
-                brand: product.brand,
-                modelLine: product.modelLine,
-                colorFamily: product.colorFamily,
-                colorway: product.colorway,
-                imageUrl: product.imagePublicUrl ?? product.sourceImageUrl,
-              },
-            })
-          : this.fastAnnVerification(product);
-
-      if (
-        !verification.sameProduct ||
-        verification.confidence < visualVerifyMinConfidence
-      )
-        continue;
-    return tagResults.map((candidate) => ({
+    return candidates.map((candidate) => ({
       ...candidate,
       initialScore: this.scoreInitial(candidate),
     }));
   }
 
-  private async recallByAnn(input: { queryEmbedding: number[]; productIds: string[] }) {
+  private async recallByAnn(input: {
+    queryEmbedding: number[];
+    productIds: string[];
+  }) {
     if (input.queryEmbedding.length === 0) return [];
     return this.annSearch.search({
       queryVector: input.queryEmbedding,
@@ -205,7 +191,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
     annResults: AnnSearchResult[];
     priceStats: PriceStats;
   }): RecallCandidate[] {
-    const productsById = new Map(input.products.map((product) => [product.id, product]));
+    const productsById = new Map(
+      input.products.map((product) => [product.id, product]),
+    );
     const candidatesByKey = new Map<string, RecallCandidate>();
     const productKeys = new Map<string, string[]>();
 
@@ -231,12 +219,18 @@ export class LocalProductSearchProviderService implements SearchProvider {
     }
 
     for (const tagResult of input.tagResults) {
-      const existingKey = this.pickBestExistingKey(productKeys.get(tagResult.product.id) ?? [], candidatesByKey);
+      const existingKey = this.pickBestExistingKey(
+        productKeys.get(tagResult.product.id) ?? [],
+        candidatesByKey,
+      );
       const key = existingKey ?? this.fusionKey(tagResult.product.id, null);
       const existing = candidatesByKey.get(key);
       if (existing) {
         existing.recallSources.add('tag');
-        existing.tagMatchScore = Math.max(existing.tagMatchScore, tagResult.tagMatchScore);
+        existing.tagMatchScore = Math.max(
+          existing.tagMatchScore,
+          tagResult.tagMatchScore,
+        );
         existing.initialScore = this.scoreInitial(existing);
       } else {
         const candidate = {
@@ -245,7 +239,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
         };
         candidate.initialScore = this.scoreInitial(candidate);
         candidatesByKey.set(key, candidate);
-        productKeys.set(tagResult.product.id, [...(productKeys.get(tagResult.product.id) ?? []), key]);
+        productKeys.set(tagResult.product.id, [
+          ...(productKeys.get(tagResult.product.id) ?? []),
+          key,
+        ]);
       }
     }
 
@@ -266,13 +263,20 @@ export class LocalProductSearchProviderService implements SearchProvider {
       while (nextIndex < candidates.length && Date.now() < timeoutAt) {
         const candidate = candidates[nextIndex];
         nextIndex += 1;
-        const verified = await this.verifyOne(candidate, profile, queryImageUrl, timeoutAt);
+        const verified = await this.verifyOne(
+          candidate,
+          profile,
+          queryImageUrl,
+          timeoutAt,
+        );
         if (verified) results.push(verified);
       }
     };
 
     await Promise.all(
-      new Array(Math.min(concurrency, candidates.length)).fill(null).map(() => worker()),
+      new Array(Math.min(concurrency, candidates.length))
+        .fill(null)
+        .map(() => worker()),
     );
 
     return results;
@@ -303,7 +307,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
         }),
         remainingMs,
       );
-      if (!verification.sameProduct || verification.confidence < 0.5) return null;
+      if (
+        !verification.sameProduct ||
+        verification.confidence < this.visualVerifyMinConfidence()
+      ) {
+        return null;
+      }
 
       const visualVerifyScore = this.clamp01(verification.confidence);
       return {
@@ -316,6 +325,29 @@ export class LocalProductSearchProviderService implements SearchProvider {
     } catch {
       return null;
     }
+  }
+
+  private async fastVerify(candidate: RecallCandidate): Promise<VerifiedCandidate> {
+    const visualVerifyScore = this.clamp01(
+      candidate.annScore > 0 ? candidate.annScore : candidate.tagMatchScore,
+    );
+    return {
+      ...candidate,
+      visualVerifyScore,
+      finalScore: this.scoreFinal(candidate, visualVerifyScore),
+      verification: {
+        sameProduct: true,
+        sameColorway: candidate.annScore >= 0.78,
+        confidence: visualVerifyScore,
+        raw: {
+          mode: 'ann_tag_fast_path',
+          annScore: candidate.annScore,
+          tagMatchScore: candidate.tagMatchScore,
+          note: 'Skipped per-candidate visual verification to keep MVP search responsive.',
+        },
+      },
+      coverImageUrl: await this.resolveProductImageUrl(candidate.product),
+    };
   }
 
   private applyUserFilters(
@@ -335,53 +367,32 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return products.filter((product) => {
       const amount = Number(product.priceAmount);
       if (excludedProductIds.includes(product.id)) return false;
-      if (priceMin !== null && Number.isFinite(amount) && amount < priceMin)
+      if (priceMin !== null && Number.isFinite(amount) && amount < priceMin) {
         return false;
-      if (priceMax !== null && Number.isFinite(amount) && amount > priceMax)
+      }
+      if (priceMax !== null && Number.isFinite(amount) && amount > priceMax) {
         return false;
+      }
       if (
         platformsInclude.length > 0 &&
         !platformsInclude.includes(product.platform)
-      )
+      ) {
         return false;
+      }
       if (platformsExclude.includes(product.platform)) return false;
       if (platform && product.platform !== platform) return false;
       if (stockOnly && product.stockStatus !== 'in_stock') return false;
-      if (brand && this.normalize(product.brand) !== this.normalize(brand))
+      if (brand && this.normalize(product.brand) !== this.normalize(brand)) {
         return false;
+      }
       if (
         color &&
-        !this.normalize(product.colorFamily)?.includes(
-          this.normalize(color) ?? '',
-        )
-      )
+        !this.normalize(product.colorFamily)?.includes(this.normalize(color) ?? '')
+      ) {
         return false;
+      }
       return true;
     });
-  }
-
-  private applyProfileFilters(
-    products: Product[],
-    profile: ProductProfileResult | null,
-  ) {
-    if (!profile) return products;
-    const levels = [
-      (product: Product) =>
-        this.match(product.brand, profile.brand) &&
-        this.match(product.modelLine, profile.modelLine) &&
-        this.match(product.colorFamily, profile.colorFamily ?? profile.color),
-      (product: Product) =>
-        this.match(product.brand, profile.brand) &&
-        this.match(product.modelLine, profile.modelLine),
-      (product: Product) => this.match(product.brand, profile.brand),
-      () => true,
-    ];
-
-    for (const predicate of levels) {
-      const hits = products.filter(predicate);
-      if (hits.length > 0) return hits;
-    }
-    return products;
   }
 
   private async buildQueryEmbedding(input: {
@@ -406,42 +417,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const embedding =
       input.queryImageUrl && !input.queryImageUrl.startsWith('mock://')
         ? await this.embedQueryImage(input.queryImageUrl, textHint, tags)
-        : await this.embeddingProvider.embedText({
-            text: textHint,
-            tags,
-          });
+        : await this.embeddingProvider.embedText({ text: textHint, tags });
     return embedding.vector;
   }
 
-  private fastAnnVerification(product: ProductWithScore) {
-    const confidence = Math.max(0.5, Math.min(0.96, product.annScore));
-    return {
-      sameProduct: true,
-      sameColorway: product.annScore >= 0.78,
-      confidence,
-      raw: {
-        mode: 'ann_fast_path',
-        annScore: product.annScore,
-        note: 'Skipped per-product visual model verification after top-K to keep MVP search responsive.',
-      },
-    };
-  }
-
-  private async toCandidateSeed(
-    product: ProductWithScore,
-    verification: {
-      sameProduct: boolean;
-      sameColorway: boolean;
-      confidence: number;
-      raw: Record<string, unknown>;
-    },
-  ): Promise<CandidateSeed> {
-    const coverImageUrl = await this.resolveProductImageUrl(product);
-    const productRawPayload = fromJson<Record<string, unknown>>(
-      product.rawPayloadJson,
-      {},
-    );
-    const attributes = this.asRecord(productRawPayload.attributes);
   private async embedQueryImage(
     imageUrl: string,
     textHint: string,
@@ -469,6 +448,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private toCandidateSeed(candidate: VerifiedCandidate): CandidateSeed {
     const product = candidate.product;
+    const productRawPayload = fromJson<Record<string, unknown>>(
+      product.rawPayloadJson,
+      {},
+    );
+    const attributes = this.asRecord(productRawPayload.attributes);
 
     return {
       title: product.title,
@@ -515,7 +499,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
           platform: product.platform,
           annProvider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
           embeddingProvider:
-            candidate.embeddingProvider ?? this.config.get<string>('embedding.provider') ?? 'unknown',
+            candidate.embeddingProvider ??
+            this.config.get<string>('embedding.provider') ??
+            'unknown',
           embeddingId: candidate.embeddingId ?? null,
           imageRole: candidate.imageRole ?? null,
           recallSources: [...candidate.recallSources],
@@ -528,12 +514,22 @@ export class LocalProductSearchProviderService implements SearchProvider {
         },
         productRawPayload,
       },
-      recommendationReason: this.buildRecommendationReason(
-        product,
-        verification.confidence,
-      ),
       recommendationReason: this.buildRecommendationReason(candidate),
     };
+  }
+
+  private async getImageUrlForAsset(assetId: string) {
+    const asset = await this.prisma.imageAsset.findUnique({
+      where: { id: assetId },
+    });
+    if (!asset || asset.uploadStatus !== 'uploaded') return null;
+    return (
+      (await this.storage.getSignedReadUrl?.({
+        bucketGroup: asset.bucketGroup,
+        objectKey: asset.objectKey,
+        expiresSeconds: 900,
+      })) ?? null
+    );
   }
 
   private async resolveProductImageUrl(product: Product) {
@@ -548,50 +544,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return product.imagePublicUrl ?? product.sourceImageUrl ?? '';
   }
 
-  private compareProducts(
-    a: ProductWithScore,
-    b: ProductWithScore,
-    filters: Record<string, unknown>,
-  ) {
-    const sortRule = this.toString(filters.sortRule) ?? 'price_asc';
-    if (sortRule === 'relevance_desc') return b.annScore - a.annScore;
-    if (sortRule === 'price_desc') {
-      const priceDelta = Number(b.priceAmount) - Number(a.priceAmount);
-      if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
-      return b.annScore - a.annScore;
-    }
-    if (sortRule === 'rating_desc') {
-      const ratingDelta = this.ratingScore(b) - this.ratingScore(a);
-      if (Number.isFinite(ratingDelta) && ratingDelta !== 0) return ratingDelta;
-      return b.annScore - a.annScore;
-    }
-    if (sortRule === 'delivery_asc') {
-      const deliveryDelta = this.deliveryDays(a) - this.deliveryDays(b);
-      if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0)
-        return deliveryDelta;
-      return b.annScore - a.annScore;
-    }
-    const priceDelta = Number(a.priceAmount) - Number(b.priceAmount);
-    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
-    return b.annScore - a.annScore;
-  }
-
-  private buildRecommendationReason(
-    product: ProductWithScore,
-    confidence: number,
-  ) {
-  private async getImageUrlForAsset(assetId: string) {
-    const asset = await this.prisma.imageAsset.findUnique({ where: { id: assetId } });
-    if (!asset || asset.uploadStatus !== 'uploaded') return null;
-    return (
-      (await this.storage.getSignedReadUrl?.({
-        bucketGroup: asset.bucketGroup,
-        objectKey: asset.objectKey,
-        expiresSeconds: 900,
-      })) ?? null
-    );
-  }
-
   private compareVerifiedCandidates(
     a: VerifiedCandidate,
     b: VerifiedCandidate,
@@ -599,10 +551,31 @@ export class LocalProductSearchProviderService implements SearchProvider {
   ) {
     const sortRule = this.toString(filters.sortRule) ?? 'price_asc';
     if (sortRule === 'relevance_desc') return b.finalScore - a.finalScore;
+    if (sortRule === 'rating_desc') {
+      const ratingDelta =
+        this.ratingScore(b.product) - this.ratingScore(a.product);
+      if (Number.isFinite(ratingDelta) && ratingDelta !== 0) {
+        return ratingDelta;
+      }
+      return b.finalScore - a.finalScore;
+    }
+    if (sortRule === 'delivery_asc') {
+      const deliveryDelta =
+        this.deliveryDays(a.product) - this.deliveryDays(b.product);
+      if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0) {
+        return deliveryDelta;
+      }
+      return b.finalScore - a.finalScore;
+    }
+
     const priceA = Number(a.product.priceAmount);
     const priceB = Number(b.product.priceAmount);
     const priceDelta = priceA - priceB;
-    if (sortRule === 'price_desc' && Number.isFinite(priceDelta) && priceDelta !== 0) {
+    if (
+      sortRule === 'price_desc' &&
+      Number.isFinite(priceDelta) &&
+      priceDelta !== 0
+    ) {
       return -priceDelta;
     }
     if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
@@ -613,7 +586,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
     let score = 0;
     if (this.match(product.brand, profile.brand)) score += 0.3;
     if (this.match(product.modelLine, profile.modelLine)) score += 0.28;
-    if (this.match(product.colorFamily, profile.colorFamily ?? profile.color)) score += 0.18;
+    if (this.match(product.colorFamily, profile.colorFamily ?? profile.color)) {
+      score += 0.18;
+    }
     if (this.match(product.colorway, profile.colorway)) score += 0.1;
     if (this.match(product.shoeType, profile.shoeType)) score += 0.08;
     if (this.match(product.category, profile.category)) score += 0.06;
@@ -623,19 +598,40 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private scoreBusiness(product: Product, priceStats: PriceStats) {
     const amount = Number(product.priceAmount);
     const priceScore =
-      Number.isFinite(amount) && Number.isFinite(priceStats.min) && priceStats.max > priceStats.min
+      Number.isFinite(amount) &&
+      Number.isFinite(priceStats.min) &&
+      priceStats.max > priceStats.min
         ? 1 - (amount - priceStats.min) / (priceStats.max - priceStats.min)
         : 0.5;
-    const stockScore = product.stockStatus === 'in_stock' ? 1 : product.stockStatus === 'unknown' ? 0.45 : 0;
-    const shopScore = /flagship|official|旗舰|官方/i.test(product.shopType ?? product.shopName ?? '')
+    const stockScore =
+      product.stockStatus === 'in_stock'
+        ? 1
+        : product.stockStatus === 'unknown'
+          ? 0.45
+          : 0;
+    const shopScore = /flagship|official|旗舰|官方/i.test(
+      product.shopType ?? product.shopName ?? '',
+    )
       ? 1
       : 0.5;
-    return Number(this.clamp01(priceScore * 0.35 + stockScore * 0.45 + shopScore * 0.2).toFixed(6));
+    return Number(
+      this.clamp01(priceScore * 0.35 + stockScore * 0.45 + shopScore * 0.2)
+        .toFixed(6),
+    );
   }
 
-  private scoreInitial(candidate: Pick<RecallCandidate, 'annScore' | 'tagMatchScore' | 'businessScore'>) {
+  private scoreInitial(
+    candidate: Pick<
+      RecallCandidate,
+      'annScore' | 'tagMatchScore' | 'businessScore'
+    >,
+  ) {
     return Number(
-      this.clamp01(candidate.annScore * 0.55 + candidate.tagMatchScore * 0.35 + candidate.businessScore * 0.1).toFixed(6),
+      this.clamp01(
+        candidate.annScore * 0.55 +
+          candidate.tagMatchScore * 0.35 +
+          candidate.businessScore * 0.1,
+      ).toFixed(6),
     );
   }
 
@@ -653,11 +649,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private buildRecommendationReason(candidate: VerifiedCandidate) {
     const reasons = [
       `综合匹配分 ${candidate.finalScore.toFixed(3)}`,
-      `ANN匹配分 ${candidate.annScore.toFixed(3)}`,
-      `标签匹配分 ${candidate.tagMatchScore.toFixed(3)}`,
+      `图像向量匹配 ${candidate.annScore.toFixed(3)}`,
+      `标签匹配 ${candidate.tagMatchScore.toFixed(3)}`,
       `视觉复核置信度 ${candidate.visualVerifyScore.toFixed(2)}`,
     ];
-    if (candidate.product.stockStatus === 'in_stock') reasons.push('当前标记为有货');
+    if (candidate.product.stockStatus === 'in_stock') {
+      reasons.push('当前标记为有货');
+    }
     return reasons;
   }
 
@@ -684,11 +682,6 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return match ? Number(match[1]) : 99;
   }
 
-  private normalizeStockStatus(
-    value: string,
-  ): 'in_stock' | 'out_of_stock' | 'unknown' {
-    if (value === 'in_stock' || value === 'out_of_stock') return value;
-    return 'unknown';
   private computePriceStats(products: Product[]): PriceStats {
     const prices = products
       .map((product) => Number(product.priceAmount))
@@ -703,15 +696,28 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return `${productId}:${styleId ?? 'product'}`;
   }
 
-  private pickBestExistingKey(keys: string[], candidatesByKey: Map<string, RecallCandidate>) {
+  private pickBestExistingKey(
+    keys: string[],
+    candidatesByKey: Map<string, RecallCandidate>,
+  ) {
     return keys
       .map((key) => ({ key, candidate: candidatesByKey.get(key) }))
-      .filter((item): item is { key: string; candidate: RecallCandidate } => Boolean(item.candidate))
-      .sort((a, b) => b.candidate.initialScore - a.candidate.initialScore)[0]?.key;
+      .filter(
+        (item): item is { key: string; candidate: RecallCandidate } =>
+          Boolean(item.candidate),
+      )
+      .sort((a, b) => b.candidate.initialScore - a.candidate.initialScore)[0]
+      ?.key;
   }
 
   private hasMeaningfulProfile(profile: ProductProfileResult) {
-    return Boolean(profile.brand || profile.modelLine || profile.colorFamily || profile.colorway || profile.shoeType);
+    return Boolean(
+      profile.brand ||
+        profile.modelLine ||
+        profile.colorFamily ||
+        profile.colorway ||
+        profile.shoeType,
+    );
   }
 
   private profileFromKeywords(keywords: string[]): ProductProfileResult {
@@ -732,9 +738,15 @@ export class LocalProductSearchProviderService implements SearchProvider {
     };
   }
 
-  private normalizeStockStatus(value: string): 'in_stock' | 'out_of_stock' | 'unknown' {
+  private normalizeStockStatus(
+    value: string,
+  ): 'in_stock' | 'out_of_stock' | 'unknown' {
     if (value === 'in_stock' || value === 'out_of_stock') return value;
     return 'unknown';
+  }
+
+  private productScanLimit() {
+    return this.config.get<number>('search.productScanLimit') ?? 1000;
   }
 
   private annTopK() {
@@ -750,12 +762,19 @@ export class LocalProductSearchProviderService implements SearchProvider {
   }
 
   private visualVerifyMaxCandidates() {
-    const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? this.globalCandidateLimit();
-    return Math.max(1, Math.min(this.globalCandidateLimit(), configured));
+    const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? 3;
+    return Math.max(0, Math.min(this.globalCandidateLimit(), configured));
   }
 
   private visualVerifyConcurrency() {
-    return Math.max(1, this.config.get<number>('search.visualVerifyConcurrency') ?? 10);
+    return Math.max(
+      1,
+      this.config.get<number>('search.visualVerifyConcurrency') ?? 10,
+    );
+  }
+
+  private visualVerifyMinConfidence() {
+    return this.config.get<number>('search.visualVerifyMinConfidence') ?? 0.5;
   }
 
   private searchTimeoutMs() {
@@ -767,7 +786,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return Math.max(this.searchTimeoutMs(), configured ?? 20000);
   }
 
-  private async withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  private async withTimeout<T>(promise: Promise<T>, timeoutMs: number) {
     return Promise.race([
       promise,
       new Promise<T>((_resolve, reject) => {
