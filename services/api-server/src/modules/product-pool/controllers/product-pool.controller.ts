@@ -2,6 +2,7 @@ import { Body, Controller, ForbiddenException, Get, Headers, Post, Query } from 
 import { ConfigService } from '@nestjs/config';
 import { ok } from '../../../common/dto/api-response.dto';
 import { ProductPoolService } from '../application/product-pool.service';
+import { ImportProductsDto } from '../dto/import-products.dto';
 
 @Controller('api/v1/product-pool')
 export class ProductPoolController {
@@ -11,8 +12,6 @@ export class ProductPoolController {
   ) {}
 
   @Post('import')
-  async importProducts(@Body() payload: unknown) {
-    return ok(await this.productPoolService.importProducts(payload));
   async importProducts(
     @Body() dto: ImportProductsDto,
     @Headers('x-maintenance-token') maintenanceToken?: string,
