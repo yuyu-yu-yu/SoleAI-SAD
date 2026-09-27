@@ -7,11 +7,24 @@ export interface EmbeddingResult {
 }
 
 export interface EmbeddingInput {
-  text: string;
+  text?: string;
   imageUrl?: string | null;
+  tags?: Record<string, unknown>;
+}
+
+export interface ImageEmbeddingInput {
+  imageUrl: string;
+  textHint?: string;
+  tags?: Record<string, unknown>;
+}
+
+export interface TextEmbeddingInput {
+  text: string;
   tags?: Record<string, unknown>;
 }
 
 export interface EmbeddingProvider {
   embed(input: EmbeddingInput): Promise<EmbeddingResult>;
+  embedImage(input: ImageEmbeddingInput): Promise<EmbeddingResult>;
+  embedText(input: TextEmbeddingInput): Promise<EmbeddingResult>;
 }

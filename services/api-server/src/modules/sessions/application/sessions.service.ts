@@ -1,4 +1,10 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
@@ -248,15 +254,12 @@ export class SessionsService {
 
       const fallback = this.fallbackService.buildFallbackReason('NO_CANDIDATES_AFTER_FILTER');
       return {
-        candidates: this.fallbackService.getStableCandidateSeeds(fallback.reason),
+        candidates: [],
         fallback,
       };
-    } catch {
-      const fallback = this.fallbackService.buildFallbackReason('SEARCH_PROVIDER_UNAVAILABLE');
-      return {
-        candidates: this.fallbackService.getStableCandidateSeeds(fallback.reason),
-        fallback,
-      };
+    } catch (error) {
+      if (error instanceof Error) throw error;
+      throw new InternalServerErrorException('SEARCH_PROVIDER_UNAVAILABLE');
     }
   }
 

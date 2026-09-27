@@ -51,10 +51,16 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
 
   async identifyShoe(input: { assetId: string }): Promise<ProductProfileResult> {
     const vision = this.resolveVisionConfig();
-    if (!vision) return this.fallback.identifyShoe(input);
+    if (!vision) {
+      if (this.allowMockProviders()) return this.fallback.identifyShoe(input);
+      throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
+    }
 
     const imageUrl = await this.getImageUrlForAsset(input.assetId);
-    if (!imageUrl || imageUrl.startsWith('mock://')) return this.fallback.identifyShoe(input);
+    if (!imageUrl || imageUrl.startsWith('mock://')) {
+      if (this.allowMockProviders()) return this.fallback.identifyShoe(input);
+      throw new InternalServerErrorException('IMAGE_ASSET_SIGNED_URL_UNAVAILABLE');
+    }
     const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
 
     const result = await this.callJsonCompletion({
@@ -102,15 +108,15 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       profileSchema: this.profileSchemaRegistry.getProfileSchema('shoe'),
     });
 
-    return {
-      ...this.fallback.parseFilterFromText(input.message),
-      ...parsed.filterPatch,
-    };
+    return parsed.filterPatch;
   }
 
   async parseConversationTurn(input: ConversationTurnParseInput): Promise<ConversationTurnParseResult> {
     const chat = this.resolveChatConfig();
-    if (!chat) return this.fallback.parseConversationTurn(input);
+    if (!chat) {
+      if (this.allowMockProviders()) return this.fallback.parseConversationTurn(input);
+      throw new InternalServerErrorException('CHAT_MODEL_PROVIDER_NOT_CONFIGURED');
+    }
 
     const result = await this.callJsonCompletion({
       ...chat,
@@ -149,7 +155,10 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
 
   async tagProduct(input: ProductTagInput): Promise<ProductTagResult> {
     const vision = this.resolveVisionConfig();
-    if (!vision) return this.fallback.tagProduct(input);
+    if (!vision) {
+      if (this.allowMockProviders()) return this.fallback.tagProduct(input);
+      throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
+    }
 
     const prompt = [
       `Title: ${input.title}`,
@@ -189,8 +198,34 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async verifyCandidateVisualMatch(input: CandidateVisualVerificationInput) {
     const vision = this.resolveVisionConfig();
     if (!vision || !input.candidate.imageUrl || input.candidate.imageUrl.startsWith('mock://')) {
-      return this.fallback.verifyCandidateVisualMatch(input);
+      if (this.allowMockProviders()) return this.fallback.verifyCandidateVisualMatch(input);
+      throw new InternalServerErrorException('VISION_VERIFY_INPUT_NOT_READY');
     }
+
+    const content: Array<
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string } }
+    > = [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          task: 'same_shoe_verification',
+          queryProfile: input.queryProfile,
+          candidate: input.candidate,
+          instruction:
+            'If a query image is provided, compare the candidate image against it. Otherwise compare against the structured query profile.',
+          output: {
+            sameProduct: 'boolean',
+            sameColorway: 'boolean',
+            confidence: 'number 0-1',
+          },
+        }),
+      },
+    ];
+    if (input.queryImageUrl && !input.queryImageUrl.startsWith('mock://')) {
+      content.push({ type: 'image_url', image_url: { url: input.queryImageUrl } });
+    }
+    content.push({ type: 'image_url', image_url: { url: input.candidate.imageUrl } });
 
     const result = await this.callJsonCompletion({
       ...vision,
@@ -200,27 +235,13 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
           role: 'system',
           content: [
             'Decide whether a candidate shoe is the same product as the query profile. Return JSON only.',
+            'Use images as primary evidence when images are provided. Text fields may be incomplete or inconsistent.',
             `Use shoe profile schema version ${this.profileSchemaRegistry.getProfileSchema('shoe').version}.`,
           ].join('\n'),
         },
         {
           role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                task: 'same_shoe_verification',
-                queryProfile: input.queryProfile,
-                candidate: input.candidate,
-                output: {
-                  sameProduct: 'boolean',
-                  sameColorway: 'boolean',
-                  confidence: 'number 0-1',
-                },
-              }),
-            },
-            { type: 'image_url', image_url: { url: input.candidate.imageUrl } },
-          ],
+          content,
         },
       ],
     });
@@ -324,6 +345,10 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     return parsed as Record<string, unknown>;
   }
 
+  private allowMockProviders() {
+    return this.config.get<boolean>('runtime.allowMockProviders') === true;
+  }
+
   private normalizeConversationParseResult(
     raw: Record<string, unknown>,
     input: ConversationTurnParseInput,
@@ -379,14 +404,13 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     schemaVersion?: string,
   ): ProductTagResult {
     const tag = this.normalizeTagLike(raw);
-    const fallbackTag = this.fallback.inferShoeTags(input.title, input.brandHint ?? null);
     return {
-      category: tag.category ?? fallbackTag.category,
-      brand: tag.brand ?? fallbackTag.brand,
-      modelLine: tag.modelLine ?? fallbackTag.modelLine,
-      colorFamily: tag.colorFamily ?? fallbackTag.colorFamily,
-      colorway: tag.colorway ?? fallbackTag.colorway,
-      shoeType: tag.shoeType ?? fallbackTag.shoeType,
+      category: tag.category ?? 'shoe',
+      brand: tag.brand ?? input.brandHint ?? null,
+      modelLine: tag.modelLine,
+      colorFamily: tag.colorFamily,
+      colorway: tag.colorway,
+      shoeType: tag.shoeType,
       keywords: tag.keywords.length > 0 ? tag.keywords : [input.title],
       confidence: tag.confidence,
       raw: { provider: 'openai_compatible_vision', schemaVersion, raw },

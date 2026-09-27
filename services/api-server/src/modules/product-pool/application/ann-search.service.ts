@@ -5,9 +5,12 @@ import { fromJson } from '../../../common/utils/json';
 
 export interface AnnSearchResult {
   productId: string;
+  styleId: string | null;
+  imageRole: string;
   score: number;
   embeddingId: string;
   provider: string;
+  embeddingProvider: string;
 }
 
 @Injectable()
@@ -33,13 +36,17 @@ export class AnnSearchService {
       const vector = fromJson<number[]>(embedding.vectorJson, []);
       if (vector.length === 0) continue;
       const score = this.cosine(input.queryVector, vector);
-      const previous = scored.get(embedding.productId);
+      const key = `${embedding.productId}:${embedding.styleId ?? 'product'}`;
+      const previous = scored.get(key);
       if (!previous || score > previous.score) {
-        scored.set(embedding.productId, {
+        scored.set(key, {
           productId: embedding.productId,
+          styleId: embedding.styleId,
+          imageRole: embedding.imageRole,
           score,
           embeddingId: embedding.id,
           provider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
+          embeddingProvider: embedding.provider,
         });
       }
     }

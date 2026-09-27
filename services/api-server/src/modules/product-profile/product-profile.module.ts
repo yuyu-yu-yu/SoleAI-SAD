@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { MockModelAdapterService } from '../../adapters/model/mock-model-adapter.service';
 import { MODEL_ADAPTER } from '../../adapters/model/model-adapter.interface';
 import { OpenAiCompatibleModelAdapterService } from '../../adapters/model/openai-compatible-model-adapter.service';
@@ -13,11 +14,13 @@ import { PromptAssetsModule } from '../prompt-assets/prompt-assets.module';
     {
       provide: MODEL_ADAPTER,
       useFactory: (
+        config: ConfigService,
         mockModel: MockModelAdapterService,
         realModel: OpenAiCompatibleModelAdapterService,
       ) => {
-        const visionProvider = process.env.VISION_PROVIDER ?? process.env.MODEL_PROVIDER;
-        const chatProvider = process.env.CHAT_PROVIDER ?? process.env.MODEL_PROVIDER;
+        const allowMockProviders = config.get<boolean>('runtime.allowMockProviders') === true;
+        const visionProvider = config.get<string>('modelProviders.vision.provider');
+        const chatProvider = config.get<string>('modelProviders.chat.provider');
         const hasNumberedModelConfig =
           Boolean(process.env.MODEL_2 && process.env.BASE_URL_2 && process.env.OPENAI_API_KEY_2) ||
           Boolean(process.env.MODEL_3 && process.env.BASE_URL_3 && process.env.OPENAI_API_KEY_3);
@@ -27,12 +30,15 @@ import { PromptAssetsModule } from '../prompt-assets/prompt-assets.module';
           chatProvider === 'mock' &&
           !hasNumberedModelConfig
         ) {
+          if (!allowMockProviders) {
+            throw new Error('MOCK_MODEL_PROVIDER_DISABLED_OUTSIDE_DEV');
+          }
           return mockModel;
         }
 
         return realModel;
       },
-      inject: [MockModelAdapterService, OpenAiCompatibleModelAdapterService],
+      inject: [ConfigService, MockModelAdapterService, OpenAiCompatibleModelAdapterService],
     },
   ],
   exports: [MockModelAdapterService, MODEL_ADAPTER],

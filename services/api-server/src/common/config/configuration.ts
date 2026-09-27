@@ -2,6 +2,11 @@ export default () => ({
   port: Number(process.env.API_SERVER_PORT ?? process.env.PORT ?? 3000),
   jsonBodyLimit: process.env.API_JSON_BODY_LIMIT ?? '10mb',
   databaseUrl: process.env.DATABASE_URL,
+  runtime: {
+    nodeEnv: process.env.NODE_ENV ?? 'development',
+    allowMockProviders:
+      process.env.NODE_ENV === 'development' && process.env.ALLOW_MOCK_PROVIDERS === 'true',
+  },
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-before-deploy',
     jwtExpiresSeconds: Number(
@@ -11,6 +16,8 @@ export default () => ({
   searchProvider: process.env.SEARCH_PROVIDER ?? 'mock',
   productDataProvider:
     process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'mock',
+  searchProvider: process.env.SEARCH_PROVIDER ?? 'local_product_pool',
+  productDataProvider: process.env.PRODUCT_DATA_PROVIDER ?? process.env.SEARCH_PROVIDER ?? 'local_product_pool',
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture',
     enabledPlatforms:
@@ -39,7 +46,15 @@ export default () => ({
   ann: {
     provider: process.env.ANN_PROVIDER ?? 'sqlite_vec',
     topK: Number(process.env.ANN_TOP_K ?? 50),
-    minScore: Number(process.env.ANN_MIN_SCORE ?? 0.72),
+    minScore: Number(process.env.ANN_MIN_SCORE ?? 0.68),
+  },
+  search: {
+    globalCandidateLimit: Number(process.env.SEARCH_GLOBAL_CANDIDATE_LIMIT ?? 30),
+    visualVerifyMaxCandidates: Number(process.env.VISUAL_VERIFY_MAX_CANDIDATES ?? 3),
+    visualVerifyConcurrency: Number(process.env.VISUAL_VERIFY_CONCURRENCY ?? 10),
+    visualVerifyTimeoutMs: Number(process.env.VISUAL_VERIFY_TIMEOUT_MS ?? 30000),
+    timeoutMs: Number(process.env.SEARCH_TIMEOUT_MS ?? 12000),
+    earlyResultMinCount: Number(process.env.SEARCH_EARLY_RESULT_MIN_COUNT ?? 3),
   },
   search: {
     visualVerifyTopK: Number(
@@ -50,11 +65,12 @@ export default () => ({
     ),
   },
   embedding: {
-    provider: process.env.EMBEDDING_PROVIDER ?? 'hash',
-    modelName: process.env.EMBEDDING_MODEL_NAME ?? 'hash-image-text-512',
+    provider: process.env.EMBEDDING_PROVIDER ?? 'volcengine_doubao_vision',
+    imagePreprocessor: process.env.IMAGE_EMBEDDING_PREPROCESSOR ?? 'none',
+    modelName: process.env.EMBEDDING_MODEL_NAME ?? 'doubao-embedding-vision',
     baseUrl: process.env.EMBEDDING_API_BASE_URL,
     apiKey: process.env.EMBEDDING_API_KEY,
-    dimension: Number(process.env.EMBEDDING_DIMENSION ?? 512),
+    dimension: Number(process.env.EMBEDDING_DIMENSION ?? 1024),
   },
   modelProviders: {
     vision: {
