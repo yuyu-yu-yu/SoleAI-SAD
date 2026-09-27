@@ -81,7 +81,13 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
             {
               type: 'text',
               text:
-                'Identify the shoe in this image. Output JSON with: category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence. Use null for unknown. category must be a shoe subcategory.',
+                [
+                  'Identify the shoe in this image.',
+                  'Output JSON with: category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence, subjectDetection.',
+                  'subjectDetection must include selectedBox and detectedBoxes in normalized 0-1 coordinates: {x,y,width,height,confidence,label}.',
+                  'If the shoe location is uncertain, set subjectDetection.status to "needs_user_selection"; otherwise "ready".',
+                  'Use null for unknown. category must be a shoe subcategory.',
+                ].join(' '),
             },
             { type: 'image_url', image_url: { url: imageUrl } },
           ],
@@ -381,6 +387,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     schemaVersion?: string,
   ): ProductProfileResult {
     const tag = this.normalizeTagLike(raw);
+    const subjectDetection = this.toObject(raw.subjectDetection);
     return {
       category: tag.category ?? 'running_shoes',
       brand: tag.brand,
@@ -394,7 +401,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       sceneTags: this.toStringArray(raw.sceneTags),
       keywords: tag.keywords.length > 0 ? tag.keywords : ['shoe'],
       confidence: tag.confidence,
-      raw: { provider: 'openai_compatible_vision', source, schemaVersion, raw },
+      raw: { provider: 'openai_compatible_vision', source, schemaVersion, subjectDetection, raw },
     };
   }
 
