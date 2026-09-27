@@ -1,0 +1,211 @@
+#!/usr/bin/env node
+
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+const args = parseArgs(process.argv.slice(2));
+
+if (!args.file) {
+  printUsage();
+  process.exit(1);
+}
+
+const inputPath = path.resolve(args.file);
+const baseUrl = trimTrailingSlash(args.baseUrl ?? process.env.API_BASE_URL ?? 'http://localhost:3000');
+const rawPayload = JSON.parse(await readFile(inputPath, 'utf8'));
+const normalizedPayload = normalizePayload(rawPayload);
+
+if (args.out) {
+  const outPath = path.resolve(args.out);
+  await writeFile(outPath, `${JSON.stringify(normalizedPayload, null, 2)}\n`, 'utf8');
+  console.log(`Wrote normalized import payload: ${outPath}`);
+}
+
+console.log(
+  JSON.stringify(
+    {
+      file: inputPath,
+      baseUrl,
+      batchSource: normalizedPayload.batchSource,
+      itemCount: normalizedPayload.items.length,
+      mode: args.dryRun ? 'dry-run' : 'post',
+    },
+    null,
+    2,
+  ),
+);
+
+if (args.dryRun) {
+  process.exit(0);
+}
+
+const importResponse = await postJson(`${baseUrl}/api/v1/product-pool/import`, normalizedPayload);
+console.log(JSON.stringify(importResponse, null, 2));
+
+try {
+  const statsResponse = await getJson(`${baseUrl}/api/v1/product-pool/stats`);
+  console.log(JSON.stringify({ productPoolStats: statsResponse.data ?? statsResponse }, null, 2));
+} catch (error) {
+  console.warn(`Import succeeded, but stats check failed: ${error.message}`);
+}
+
+function normalizePayload(payload) {
+  if (!isRecord(payload)) {
+    throw new Error('Import JSON must be an object.');
+  }
+
+  if (Array.isArray(payload.items)) {
+    return {
+      batchSource: nonEmptyString(payload.batchSource) ?? 'product_pool_import',
+      items: payload.items,
+    };
+  }
+
+  if (Array.isArray(payload.products)) {
+    return {
+      batchSource:
+        nonEmptyString(payload.batchSource) ??
+        nonEmptyString(payload.schemaVersion) ??
+        'product_pool_v2_import',
+      items: payload.products.map((product, index) => normalizeProductPoolV2Product(product, index, payload)),
+    };
+  }
+
+  throw new Error('Import JSON must contain either items[] or products[].');
+}
+
+function normalizeProductPoolV2Product(product, index, payload) {
+  const source = asRecord(product.source);
+  const listing = asRecord(product.listing);
+  const shop = asRecord(product.shop);
+  const media = asRecord(product.media);
+  const attributes = asRecord(product.attributes);
+  const imageRef = nonEmptyString(media.mainImageUrl) ?? nonEmptyString(listing.mainImageUrl);
+  const dataImage = imageRef ? parseDataUrl(imageRef) : null;
+  const externalId =
+    nonEmptyString(source.externalId) ??
+    nonEmptyString(source.productId) ??
+    `product-${index + 1}`;
+
+  const item = {
+    externalId,
+    platform: normalizePlatform(source.platform),
+    title: nonEmptyString(listing.title) ?? nonEmptyString(attributes.modelLine) ?? externalId,
+    price: nonEmptyString(listing.mainPrice) ?? '0',
+    currency: 'CNY',
+    stockStatus: normalizeStockStatus(nonEmptyString(listing.stockStatus)),
+    shopName: nonEmptyString(shop.name),
+    shopType: nonEmptyString(shop.type),
+    productUrl:
+      nonEmptyString(source.productUrl) ??
+      nonEmptyString(source.searchUrl) ??
+      `https://example.com/products/${encodeURIComponent(externalId)}`,
+    brandHint: nonEmptyString(attributes.brand),
+    rawPayload: {
+      schemaVersion: payload.schemaVersion ?? null,
+      capturedAt: payload.capturedAt ?? null,
+      source,
+      listing,
+      shop,
+      fulfillment: asRecord(product.fulfillment),
+      media,
+      skuOptions: asRecord(product.skuOptions),
+      skuMatrix: asRecord(product.skuMatrix),
+      attributes,
+      raw: asRecord(product.raw),
+    },
+  };
+
+  if (dataImage) {
+    item.imageDataBase64 = dataImage.base64;
+    item.imageContentType = dataImage.contentType;
+  } else if (imageRef) {
+    item.imageUrl = imageRef;
+  }
+
+  return item;
+}
+
+async function postJson(url, body) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return readJsonResponse(response);
+}
+
+async function getJson(url) {
+  const response = await fetch(url);
+  return readJsonResponse(response);
+}
+
+async function readJsonResponse(response) {
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}: ${text}`);
+  }
+  if (data?.success === false) {
+    throw new Error(JSON.stringify(data.error ?? data));
+  }
+  return data;
+}
+
+function parseArgs(argv) {
+  const parsed = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--file' || token === '-f') parsed.file = argv[++index];
+    else if (token === '--base-url') parsed.baseUrl = argv[++index];
+    else if (token === '--out') parsed.out = argv[++index];
+    else if (token === '--dry-run') parsed.dryRun = true;
+    else if (!parsed.file) parsed.file = token;
+  }
+  return parsed;
+}
+
+function printUsage() {
+  console.log(`
+Usage:
+  node scripts/import-product-pool.mjs --file samples/product-pool/seed-products.json
+  node scripts/import-product-pool.mjs --file samples/product-pool/generated/fake-shoe-product-pool-50.json --dry-run
+  node scripts/import-product-pool.mjs --file input.json --base-url http://localhost:3000 --out normalized.json
+`);
+}
+
+function trimTrailingSlash(value) {
+  return value.endsWith('/') ? value.slice(0, -1) : value;
+}
+
+function normalizePlatform(value) {
+  const platform = nonEmptyString(value)?.toLowerCase();
+  const supported = new Set(['taobao', 'tmall', 'jd', 'dewu', 'pdd', 'douyin', 'manual']);
+  return platform && supported.has(platform) ? platform : 'manual';
+}
+
+function normalizeStockStatus(value) {
+  if (value === 'in_stock' || value === 'out_of_stock') return value;
+  return 'unknown';
+}
+
+function parseDataUrl(value) {
+  const match = value.match(/^data:([^;,]+);base64,(.+)$/);
+  if (!match) return null;
+  return {
+    contentType: match[1] ?? 'image/jpeg',
+    base64: match[2] ?? '',
+  };
+}
+
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asRecord(value) {
+  return isRecord(value) ? value : {};
+}
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
