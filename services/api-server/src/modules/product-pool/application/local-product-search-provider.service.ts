@@ -69,6 +69,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     filters?: Record<string, unknown>;
     profile?: ProductProfileResult | null;
     queryEmbedding?: number[];
+    queryImageUrl?: string | null;
     assetId?: string;
   }): Promise<CandidateSeed[]> {
     const filters = input.filters ?? {};
@@ -82,9 +83,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
     if (filteredByUser.length === 0) return [];
 
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
-    const queryImageUrl = input.assetId
+    const queryImageUrl = input.queryImageUrl ?? (input.assetId
       ? await this.getImageUrlForAsset(input.assetId)
-      : null;
+      : null);
     const priceStats = this.computePriceStats(filteredByUser);
 
     const [tagResults, queryEmbedding] = await Promise.all([

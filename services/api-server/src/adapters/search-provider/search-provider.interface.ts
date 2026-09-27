@@ -24,6 +24,7 @@ export interface SearchProvider {
     filters?: Record<string, unknown>;
     profile?: ProductProfileResult | null;
     queryEmbedding?: number[];
+    queryImageUrl?: string | null;
     assetId?: string;
   }): Promise<CandidateSeed[]>;
 }

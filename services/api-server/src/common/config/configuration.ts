@@ -70,6 +70,10 @@ export default () => ({
     localWorkerBaseUrl: process.env.LOCAL_IMAGE_WORKER_BASE_URL ?? 'http://127.0.0.1:7800',
     localWorkerTimeoutMs: Number(process.env.LOCAL_IMAGE_WORKER_TIMEOUT_MS ?? 60000),
   },
+  queryImagePreprocess: {
+    paddingRatio: Number(process.env.QUERY_IMAGE_BBOX_PADDING_RATIO ?? 0.12),
+    minConfidence: Number(process.env.QUERY_IMAGE_BBOX_MIN_CONFIDENCE ?? 0.2),
+  },
   modelProviders: {
     vision: {
       provider:

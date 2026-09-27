@@ -5,6 +5,7 @@ import { AuthService } from '../../auth/application/auth.service';
 import { SearchEventsService, SessionSearchEvent } from '../application/search-events.service';
 import { SessionsService } from '../application/sessions.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
+import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
 
 @Controller('api/v1/sessions')
 export class SessionsController {
@@ -23,6 +24,14 @@ export class SessionsController {
   @Get(':sessionId')
   async getSession(@Param('sessionId') sessionId: string) {
     return ok(await this.sessionsService.getSession(sessionId));
+  }
+
+  @Post(':sessionId/subject-selection')
+  async updateSubjectSelection(
+    @Param('sessionId') sessionId: string,
+    @Body() dto: UpdateSubjectSelectionDto,
+  ) {
+    return ok(await this.sessionsService.updateSubjectSelection(sessionId, dto));
   }
 
   @Sse(':sessionId/search-events')

@@ -17,6 +17,10 @@ export class SearchEventsService {
       where: { id: sessionId },
       include: {
         profileSnapshot: true,
+        queryImagePreprocessSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
         candidateSnapshots: {
           orderBy: { createdAt: 'desc' },
           take: 1,
@@ -27,6 +31,7 @@ export class SearchEventsService {
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
     const candidateSnapshot = session.candidateSnapshots[0] ?? null;
+    const preprocessSnapshot = session.queryImagePreprocessSnapshots[0] ?? null;
     const profileRaw = session.profileSnapshot
       ? fromJson<Record<string, unknown>>(session.profileSnapshot.rawJson, {})
       : {};
@@ -63,6 +68,35 @@ export class SearchEventsService {
         },
       },
       {
+        type: 'subject_detected',
+        sessionId,
+        data: {
+          status: preprocessSnapshot?.status ?? 'not_available',
+          selectedBox: preprocessSnapshot
+            ? fromJson<Record<string, unknown>>(preprocessSnapshot.selectedBoxJson, {})
+            : null,
+          detectedBoxes: preprocessSnapshot
+            ? fromJson<unknown[]>(preprocessSnapshot.detectedBoxesJson, [])
+            : [],
+          selectionSource: preprocessSnapshot?.selectionSource ?? null,
+          imageSize: preprocessSnapshot
+            ? {
+                width: preprocessSnapshot.imageWidth,
+                height: preprocessSnapshot.imageHeight,
+              }
+            : null,
+        },
+      },
+      {
+        type: 'subject_selection_updated',
+        sessionId,
+        data: {
+          preprocessSnapshotId: preprocessSnapshot?.id ?? null,
+          selectionSource: preprocessSnapshot?.selectionSource ?? null,
+          status: preprocessSnapshot?.status ?? 'not_available',
+        },
+      },
+      {
         type: 'recall_completed',
         sessionId,
         data: {
@@ -75,8 +109,11 @@ export class SearchEventsService {
         type: 'embedding_ready',
         sessionId,
         data: {
-          source: 'replay',
-          note: 'User image embedding is generated during session search when the active provider is configured.',
+          preprocessSnapshotId: preprocessSnapshot?.id ?? null,
+          provider: preprocessSnapshot?.embeddingProvider ?? null,
+          model: preprocessSnapshot?.embeddingModel ?? null,
+          dimension: preprocessSnapshot?.embeddingDimension ?? null,
+          vectorHash: preprocessSnapshot?.embeddingVectorHash ?? null,
         },
       },
       {

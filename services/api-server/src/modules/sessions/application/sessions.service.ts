@@ -17,6 +17,8 @@ import {
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { UserMemoryContextService } from '../../user-memory/application/user-memory-context.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
+import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
+import { QueryImagePreprocessService } from './query-image-preprocess.service';
 
 interface SearchResult {
   candidates: CandidateSeed[];
@@ -37,6 +39,7 @@ export class SessionsService {
     private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
     private readonly userMemoryContext: UserMemoryContextService,
+    private readonly queryImagePreprocess: QueryImagePreprocessService,
   ) {}
 
   async createSession(dto: CreateSessionDto, options: CreateSessionOptions = {}) {
@@ -56,25 +59,17 @@ export class SessionsService {
       stockOnly: false,
       ...userMemoryFilter,
     };
-    const searchResult = await this.searchShoesWithFallback({
-      keywords: profile.keywords,
-      profile,
-      assetId: dto.assetId,
-      filters: initialFilter,
-    });
-    const { candidates, fallback } = searchResult;
-    const candidateSnapshotId = createId('cand_snap');
 
     await this.prisma.querySession.create({
       data: {
         id: sessionId,
         assetId: asset.id,
         userId: options.userId ?? null,
-        status: fallback ? 'degraded_ready' : 'ready',
-        stage: 'candidate_ready',
+        status: 'processing',
+        stage: 'profile_ready',
         entrySource: dto.entrySource ?? 'android_app',
         categoryHint: category,
-        degraded: fallback !== null,
+        degraded: false,
         currentTurnIndex: 0,
         profileSnapshot: {
           create: {
@@ -109,44 +104,42 @@ export class SessionsService {
             rawJson: toJsonString(initialFilter),
           },
         },
-        candidateSnapshots: {
-          create: {
-            id: candidateSnapshotId,
-            turnIndex: 0,
-            degraded: fallback !== null,
-            appliedFilterJson: toJsonString({
-              ...initialFilter,
-              fallbackReason: fallback?.reason ?? null,
-            }),
-            items: {
-              create: candidates.map((item) => ({
-                id: createId('item'),
-                title: item.title,
-                platformName: item.platformName,
-                amount: item.amount,
-                currency: item.currency,
-                shopName: item.shopName,
-                shopType: item.shopType,
-                stockStatus: item.stockStatus,
-                coverImageUrl: item.coverImageUrl,
-                productUrl: item.productUrl,
-                matchSummaryJson: toJsonString(item.matchSummary),
-                normalizedAttributesJson: toJsonString(item.normalizedAttributes),
-                rawPayloadJson: toJsonString(item.rawPayload),
-                recommendationReasonJson: toJsonArrayString(item.recommendationReason),
-              })),
-            },
-          },
-        },
-        fallbackSnapshots: fallback
-          ? {
-              create: {
-                id: createId('fallback_snap'),
-                reason: fallback.reason,
-                payloadJson: toJsonString(fallback),
-              },
-            }
-          : undefined,
+      },
+    });
+
+    const preprocess = await this.queryImagePreprocess.createInitial({
+      sessionId,
+      asset,
+      profile,
+    });
+    const searchResult = preprocess.queryEmbedding
+      ? await this.searchShoesWithFallback({
+          keywords: profile.keywords,
+          profile,
+          assetId: dto.assetId,
+          queryEmbedding: preprocess.queryEmbedding,
+          queryImageUrl: preprocess.queryImageUrl,
+          filters: initialFilter,
+        })
+      : {
+          candidates: [],
+          fallback: this.fallbackService.buildFallbackReason('SUBJECT_SELECTION_REQUIRED'),
+        };
+    await this.writeCandidateSnapshot({
+      sessionId,
+      turnIndex: 0,
+      candidates: searchResult.candidates,
+      fallback: searchResult.fallback,
+      appliedFilter: initialFilter,
+    });
+    await this.prisma.querySession.update({
+      where: { id: sessionId },
+      data: {
+        status: searchResult.fallback ? 'degraded_ready' : 'ready',
+        stage: searchResult.fallback?.reason === 'SUBJECT_SELECTION_REQUIRED'
+          ? 'subject_selection_required'
+          : 'candidate_ready',
+        degraded: searchResult.fallback !== null,
       },
     });
 
@@ -160,6 +153,7 @@ export class SessionsService {
         profileSnapshot: true,
         filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
         candidateSnapshots: { orderBy: { createdAt: 'desc' }, take: 1, include: { items: true } },
+        queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
       },
     });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
@@ -196,7 +190,11 @@ export class SessionsService {
             sceneTags: fromJson<string[]>(profile.sceneTagsJson, []),
             keywords: fromJson<string[]>(profile.keywordsJson, []),
             confidence: profile.confidence,
+            raw: profileRaw,
           }
+        : null,
+      queryImagePreprocess: session.queryImagePreprocessSnapshots[0]
+        ? this.queryImagePreprocess.formatSnapshot(session.queryImagePreprocessSnapshots[0])
         : null,
       activeFilter: activeFilter
         ? {
@@ -226,6 +224,78 @@ export class SessionsService {
     };
   }
 
+  async updateSubjectSelection(sessionId: string, dto: UpdateSubjectSelectionDto) {
+    if (!dto || typeof dto !== 'object') {
+      throw new BadRequestException('SUBJECT_SELECTION_BODY_REQUIRED');
+    }
+    if (!dto.box) {
+      throw new BadRequestException('SUBJECT_SELECTION_BOX_REQUIRED');
+    }
+
+    const session = await this.prisma.querySession.findUnique({
+      where: { id: sessionId },
+      include: {
+        profileSnapshot: true,
+        filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+      },
+    });
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const assetId = dto.assetId ?? session.assetId;
+    const asset = await this.prisma.imageAsset.findUnique({ where: { id: assetId } });
+    if (!asset) throw new NotFoundException('IMAGE_ASSET_NOT_FOUND');
+
+    const profile = session.profileSnapshot
+      ? this.profileFromSnapshot(session.profileSnapshot)
+      : null;
+    const activeFilter = session.filterSnapshots[0] ?? null;
+    const filterRaw = activeFilter
+      ? fromJson<Record<string, unknown>>(activeFilter.rawJson, {})
+      : { sortRule: 'price_asc', stockOnly: false };
+    const preprocess = await this.queryImagePreprocess.createUserSelection({
+      sessionId,
+      asset,
+      box: dto.box,
+      selectionSource: dto.selectionSource ?? 'user_adjusted',
+      profile,
+    });
+
+    const searchResult = await this.searchShoesWithFallback({
+      keywords: profile?.keywords ?? ['shoe'],
+      profile: profile ?? undefined,
+      assetId: asset.id,
+      queryEmbedding: preprocess.queryEmbedding,
+      queryImageUrl: preprocess.queryImageUrl,
+      filters: filterRaw,
+    });
+    const candidateSnapshotId = await this.writeCandidateSnapshot({
+      sessionId,
+      turnIndex: session.currentTurnIndex,
+      candidates: searchResult.candidates,
+      fallback: searchResult.fallback,
+      appliedFilter: filterRaw,
+      extraAppliedFilter: {
+        subjectSelectionSnapshotId: preprocess.snapshot.id,
+      },
+    });
+    await this.prisma.querySession.update({
+      where: { id: sessionId },
+      data: {
+        status: searchResult.fallback ? 'degraded_ready' : 'ready',
+        stage: 'candidate_ready',
+        degraded: searchResult.fallback !== null,
+      },
+    });
+
+    return {
+      ...(await this.getSession(sessionId)),
+      subjectSelection: {
+        preprocessSnapshotId: preprocess.snapshot.id,
+        candidateSnapshotId,
+      },
+    };
+  }
+
   private validateCreateSessionDto(dto: CreateSessionDto) {
     if (!dto || typeof dto !== 'object') {
       throw new BadRequestException('SESSION_BODY_REQUIRED');
@@ -245,6 +315,8 @@ export class SessionsService {
     filters?: Record<string, unknown>;
     profile?: ProductProfileResult;
     assetId?: string;
+    queryEmbedding?: number[];
+    queryImageUrl?: string | null;
   }): Promise<SearchResult> {
     try {
       const candidates = await this.searchProvider.searchShoes(input);
@@ -266,5 +338,87 @@ export class SessionsService {
   private toStringArray(value: unknown) {
     if (!Array.isArray(value)) return [];
     return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  }
+
+  private async writeCandidateSnapshot(input: {
+    sessionId: string;
+    turnIndex: number;
+    candidates: CandidateSeed[];
+    fallback: SearchResult['fallback'];
+    appliedFilter: Record<string, unknown>;
+    extraAppliedFilter?: Record<string, unknown>;
+  }) {
+    const candidateSnapshotId = createId('cand_snap');
+    await this.prisma.candidateSnapshot.create({
+      data: {
+        id: candidateSnapshotId,
+        sessionId: input.sessionId,
+        turnIndex: input.turnIndex,
+        degraded: input.fallback !== null,
+        appliedFilterJson: toJsonString({
+          ...input.appliedFilter,
+          ...(input.extraAppliedFilter ?? {}),
+          fallbackReason: input.fallback?.reason ?? null,
+        }),
+        items: {
+          create: input.candidates.map((item) => ({
+            id: createId('item'),
+            title: item.title,
+            platformName: item.platformName,
+            amount: item.amount,
+            currency: item.currency,
+            shopName: item.shopName,
+            shopType: item.shopType,
+            stockStatus: item.stockStatus,
+            coverImageUrl: item.coverImageUrl,
+            productUrl: item.productUrl,
+            matchSummaryJson: toJsonString(item.matchSummary),
+            normalizedAttributesJson: toJsonString(item.normalizedAttributes),
+            rawPayloadJson: toJsonString(item.rawPayload),
+            recommendationReasonJson: toJsonArrayString(item.recommendationReason),
+          })),
+        },
+      },
+    });
+    if (input.fallback) {
+      await this.prisma.fallbackSnapshot.create({
+        data: {
+          id: createId('fallback_snap'),
+          sessionId: input.sessionId,
+          reason: input.fallback.reason,
+          payloadJson: toJsonString(input.fallback),
+        },
+      });
+    }
+    return candidateSnapshotId;
+  }
+
+  private profileFromSnapshot(snapshot: {
+    category: string;
+    brand: string | null;
+    size: string | null;
+    color: string | null;
+    keywordsJson: string;
+    styleTagsJson: string;
+    sceneTagsJson: string;
+    confidence: number | null;
+    rawJson: string;
+  }): ProductProfileResult {
+    const raw = fromJson<Record<string, unknown>>(snapshot.rawJson, {});
+    return {
+      category: snapshot.category,
+      brand: snapshot.brand,
+      modelLine: typeof raw.modelLine === 'string' ? raw.modelLine : null,
+      colorFamily: typeof raw.colorFamily === 'string' ? raw.colorFamily : null,
+      colorway: typeof raw.colorway === 'string' ? raw.colorway : null,
+      shoeType: typeof raw.shoeType === 'string' ? raw.shoeType : null,
+      size: snapshot.size,
+      color: snapshot.color,
+      styleTags: fromJson<string[]>(snapshot.styleTagsJson, []),
+      sceneTags: fromJson<string[]>(snapshot.sceneTagsJson, []),
+      keywords: fromJson<string[]>(snapshot.keywordsJson, []),
+      confidence: snapshot.confidence ?? 0,
+      raw,
+    };
   }
 }
