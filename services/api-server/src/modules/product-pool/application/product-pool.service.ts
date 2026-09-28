@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, Product } from '@prisma/client';
@@ -66,7 +67,9 @@ interface ListBatchesInput {
 }
 
 @Injectable()
-export class ProductPoolService {
+export class ProductPoolService implements OnApplicationBootstrap {
+  private readonly runningImportBatches = new Set<string>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
@@ -81,6 +84,12 @@ export class ProductPoolService {
     private readonly imagePreprocessor: ImageEmbeddingPreprocessor,
   ) {}
 
+  onApplicationBootstrap() {
+    setTimeout(() => {
+      void this.resumePendingImportBatches();
+    }, 0);
+  }
+
   async importProducts(dto: ImportProductsDto) {
     this.validateImportDto(dto);
 
@@ -89,60 +98,34 @@ export class ProductPoolService {
       data: {
         id: batchId,
         batchSource: dto.batchSource,
-        status: 'processing',
+        status: 'queued',
         totalCount: dto.items.length,
-        rawJson: toJsonString({ batchSource: dto.batchSource }),
-      },
-    });
-
-    const importedProductIds: string[] = [];
-    let succeededCount = 0;
-    let failedCount = 0;
-    let createdCount = 0;
-    let updatedCount = 0;
-
-    for (const item of dto.items) {
-      try {
-        const result = await this.importOneProduct(batchId, item);
-        importedProductIds.push(result.productId);
-        if (result.action === 'updated') updatedCount += 1;
-        else createdCount += 1;
-        succeededCount += 1;
-      } catch (error) {
-        failedCount += 1;
-        await this.prisma.productTagAudit.create({
-          data: {
-            id: createId('product_audit'),
-            importBatchId: batchId,
-            status: 'import_failed',
-            conflictJson: toJsonString({
-              title: item?.title ?? null,
-              message: error instanceof Error ? error.message : 'UNKNOWN_IMPORT_ERROR',
-            }),
+        rawJson: toJsonString({
+          schemaVersion: 'product_import_async_v1',
+          batchSource: dto.batchSource,
+          items: dto.items,
+          acceptedAt: new Date().toISOString(),
+          progress: {
+            succeededCount: 0,
+            failedCount: 0,
+            createdCount: 0,
+            updatedCount: 0,
           },
-        });
-      }
-    }
-
-    await this.prisma.productImportBatch.update({
-      where: { id: batchId },
-      data: {
-        status: failedCount > 0 ? 'completed_with_errors' : 'completed',
-        succeededCount,
-        failedCount,
+        }),
       },
     });
+
+    this.scheduleImportBatch(batchId);
 
     return {
       batchId,
       batchSource: dto.batchSource,
       totalCount: dto.items.length,
-      succeededCount,
-      failedCount,
-      createdCount,
-      updatedCount,
+      status: 'queued',
+      accepted: true,
+      mode: 'async',
+      pollPath: `/api/v1/product-pool/batches/${batchId}`,
       duplicateStrategy: 'upsert_by_platform_externalId',
-      importedProductIds,
     };
   }
 
@@ -320,12 +303,53 @@ export class ProductPoolService {
 
     return {
       ...summary,
-      raw: fromJson<Record<string, unknown>>(batch.rawJson, {}),
+      raw: this.summarizeBatchRaw(batch.rawJson),
       auditStatusCounts: auditStatusRows.map((row) => ({
         status: row.status,
         count: row._count.status,
       })),
       products: products.map((product) => this.formatProductListItem(product)),
+    };
+  }
+
+  async retryImportBatch(batchId: string) {
+    const batch = await this.prisma.productImportBatch.findUnique({
+      where: { id: batchId },
+    });
+    if (!batch) throw new NotFoundException('PRODUCT_IMPORT_BATCH_NOT_FOUND');
+    const raw = fromJson<Record<string, unknown>>(batch.rawJson, {});
+    if (!Array.isArray(raw.items) || raw.items.length === 0) {
+      throw new BadRequestException('PRODUCT_IMPORT_BATCH_ITEMS_NOT_AVAILABLE');
+    }
+
+    await this.prisma.productImportBatch.update({
+      where: { id: batchId },
+      data: {
+        status: 'queued',
+        succeededCount: 0,
+        failedCount: 0,
+        rawJson: toJsonString({
+          ...raw,
+          retriedAt: new Date().toISOString(),
+          progress: {
+            succeededCount: 0,
+            failedCount: 0,
+            createdCount: 0,
+            updatedCount: 0,
+          },
+        }),
+      },
+    });
+    this.scheduleImportBatch(batchId);
+
+    return {
+      batchId,
+      batchSource: batch.batchSource,
+      totalCount: batch.totalCount,
+      status: 'queued',
+      accepted: true,
+      mode: 'async_retry',
+      pollPath: `/api/v1/product-pool/batches/${batchId}`,
     };
   }
 
@@ -668,6 +692,148 @@ export class ProductPoolService {
     };
   }
 
+  private scheduleImportBatch(batchId: string) {
+    if (this.runningImportBatches.has(batchId)) return;
+    this.runningImportBatches.add(batchId);
+    setImmediate(() => {
+      void this.processImportBatch(batchId).finally(() => {
+        this.runningImportBatches.delete(batchId);
+      });
+    });
+  }
+
+  private async resumePendingImportBatches() {
+    const batches = await this.prisma.productImportBatch.findMany({
+      where: { status: { in: ['queued', 'processing'] } },
+      orderBy: { createdAt: 'asc' },
+      take: this.config.get<number>('productPool.resumeImportBatchLimit') ?? 5,
+    });
+    for (const batch of batches) {
+      this.scheduleImportBatch(batch.id);
+    }
+  }
+
+  private async processImportBatch(batchId: string) {
+    const batch = await this.prisma.productImportBatch.findUnique({
+      where: { id: batchId },
+    });
+    if (!batch) return;
+    if (!['queued', 'processing'].includes(batch.status)) return;
+
+    const raw = fromJson<Record<string, unknown>>(batch.rawJson, {});
+    const items = Array.isArray(raw.items)
+      ? (raw.items as ProductImportItemDto[])
+      : [];
+    if (items.length === 0) {
+      await this.prisma.productImportBatch.update({
+        where: { id: batchId },
+        data: {
+          status: 'failed',
+          rawJson: toJsonString({
+            ...raw,
+            failedAt: new Date().toISOString(),
+            failureReason: 'PRODUCT_IMPORT_BATCH_ITEMS_NOT_AVAILABLE',
+          }),
+        },
+      });
+      return;
+    }
+
+    const startedAt =
+      typeof raw.startedAt === 'string' ? raw.startedAt : new Date().toISOString();
+    await this.prisma.productImportBatch.update({
+      where: { id: batchId },
+      data: {
+        status: 'processing',
+        totalCount: items.length,
+        succeededCount: 0,
+        failedCount: 0,
+        rawJson: toJsonString({
+          ...raw,
+          startedAt,
+          progress: {
+            succeededCount: 0,
+            failedCount: 0,
+            createdCount: 0,
+            updatedCount: 0,
+          },
+        }),
+      },
+    });
+
+    let succeededCount = 0;
+    let failedCount = 0;
+    let createdCount = 0;
+    let updatedCount = 0;
+    const importedProductIds: string[] = [];
+
+    for (const item of items) {
+      try {
+        const result = await this.importOneProduct(batchId, item);
+        importedProductIds.push(result.productId);
+        if (result.action === 'updated') updatedCount += 1;
+        else createdCount += 1;
+        succeededCount += 1;
+      } catch (error) {
+        failedCount += 1;
+        await this.prisma.productTagAudit.create({
+          data: {
+            id: createId('product_audit'),
+            importBatchId: batchId,
+            status: 'import_failed',
+            conflictJson: toJsonString({
+              title: item?.title ?? null,
+              message: error instanceof Error ? error.message : 'UNKNOWN_IMPORT_ERROR',
+            }),
+          },
+        });
+      }
+
+      await this.prisma.productImportBatch.update({
+        where: { id: batchId },
+        data: {
+          succeededCount,
+          failedCount,
+          rawJson: toJsonString({
+            ...raw,
+            startedAt,
+            progress: {
+              succeededCount,
+              failedCount,
+              createdCount,
+              updatedCount,
+              processedCount: succeededCount + failedCount,
+              importedProductIds: importedProductIds.slice(-50),
+            },
+          }),
+        },
+      });
+    }
+
+    const completedAt = new Date().toISOString();
+    await this.prisma.productImportBatch.update({
+      where: { id: batchId },
+      data: {
+        status: failedCount > 0 ? 'completed_with_errors' : 'completed',
+        succeededCount,
+        failedCount,
+        rawJson: toJsonString({
+          ...raw,
+          startedAt,
+          completedAt,
+          progress: {
+            succeededCount,
+            failedCount,
+            createdCount,
+            updatedCount,
+            processedCount: succeededCount + failedCount,
+            importedProductIds,
+          },
+        }),
+      },
+    });
+  }
+
   private async buildBatchSummary(batch: {
     id: string;
     batchSource: string;
@@ -738,6 +904,17 @@ export class ProductPoolService {
             ],
           }
         : {}),
+    };
+  }
+
+  private summarizeBatchRaw(rawJson: string) {
+    const raw = fromJson<Record<string, unknown>>(rawJson, {});
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    const summarized = { ...raw };
+    delete summarized.items;
+    return {
+      ...summarized,
+      itemCount: items.length,
     };
   }
 

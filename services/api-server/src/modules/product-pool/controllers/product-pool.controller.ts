@@ -90,6 +90,15 @@ export class ProductPoolController {
     );
   }
 
+  @Post('batches/:batchId/retry')
+  async retryImportBatch(
+    @Headers('x-maintenance-token') maintenanceToken: string | undefined,
+    @Param('batchId') batchId: string,
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
+    return ok(await this.productPoolService.retryImportBatch(batchId));
+  }
+
   @Post('ann/diagnose')
   async diagnoseAnn(
     @Headers('x-maintenance-token') maintenanceToken: string | undefined,
