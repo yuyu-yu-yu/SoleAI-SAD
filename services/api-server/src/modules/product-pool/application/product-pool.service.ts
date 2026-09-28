@@ -3,9 +3,10 @@ import {
   Inject,
   Injectable,
   InternalServerErrorException,
+  NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Product } from '@prisma/client';
+import { Prisma, Product } from '@prisma/client';
 import { readFile } from 'fs/promises';
 import { createId } from '../../../common/utils/id';
 import { fromJson, toJsonString, toJsonArrayString } from '../../../common/utils/json';
@@ -44,6 +45,24 @@ interface ConsensusResult {
 
 interface EmbeddingWithPreprocess extends EmbeddingResult {
   preprocess: ImageEmbeddingPreprocessResult;
+}
+
+interface ListProductsInput {
+  limit?: number;
+  offset?: number;
+  platform?: string;
+  tagStatus?: string;
+  batchId?: string;
+  brand?: string;
+  keyword?: string;
+  hasEmbedding?: boolean;
+}
+
+interface ListBatchesInput {
+  limit?: number;
+  offset?: number;
+  batchSource?: string;
+  status?: string;
 }
 
 @Injectable()
@@ -241,30 +260,256 @@ export class ProductPoolService {
     };
   }
 
-  async listProducts() {
+  async listImportBatches(input: ListBatchesInput = {}) {
+    const limit = this.clampPositiveInteger(input.limit, 50, 100);
+    const offset = this.clampNonNegativeInteger(input.offset, 0);
+    const where = {
+      ...(this.cleanOptionalString(input.batchSource)
+        ? { batchSource: this.cleanOptionalString(input.batchSource) as string }
+        : {}),
+      ...(this.cleanOptionalString(input.status)
+        ? { status: this.cleanOptionalString(input.status) as string }
+        : {}),
+    };
+
+    const [total, batches] = await Promise.all([
+      this.prisma.productImportBatch.count({ where }),
+      this.prisma.productImportBatch.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: offset,
+        take: limit,
+      }),
+    ]);
+
+    const items = await Promise.all(
+      batches.map(async (batch) => this.buildBatchSummary(batch)),
+    );
+
+    return {
+      total,
+      limit,
+      offset,
+      items,
+    };
+  }
+
+  async getImportBatch(batchId: string, options: { productLimit?: number } = {}) {
+    const batch = await this.prisma.productImportBatch.findUnique({
+      where: { id: batchId },
+    });
+    if (!batch) throw new NotFoundException('PRODUCT_IMPORT_BATCH_NOT_FOUND');
+
+    const productLimit = this.clampPositiveInteger(options.productLimit, 50, 200);
+    const [summary, auditStatusRows, products] = await Promise.all([
+      this.buildBatchSummary(batch),
+      this.prisma.productTagAudit.groupBy({
+        by: ['status'],
+        where: { importBatchId: batch.id },
+        _count: { status: true },
+      }),
+      this.prisma.product.findMany({
+        where: { importBatchId: batch.id },
+        orderBy: { createdAt: 'desc' },
+        take: productLimit,
+        include: {
+          _count: { select: { embeddings: true, tagAudits: true } },
+        },
+      }),
+    ]);
+
+    return {
+      ...summary,
+      raw: fromJson<Record<string, unknown>>(batch.rawJson, {}),
+      auditStatusCounts: auditStatusRows.map((row) => ({
+        status: row.status,
+        count: row._count.status,
+      })),
+      products: products.map((product) => this.formatProductListItem(product)),
+    };
+  }
+
+  async listProducts(input: ListProductsInput = {}) {
+    const limit = this.clampPositiveInteger(input.limit, 100, 200);
+    const offset = this.clampNonNegativeInteger(input.offset, 0);
+    const where = this.buildProductWhere(input);
+
+    const [total, products] = await Promise.all([
+      this.prisma.product.count({ where }),
+      this.prisma.product.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: offset,
+        take: limit,
+        include: {
+          _count: { select: { embeddings: true, tagAudits: true } },
+        },
+      }),
+    ]);
+
+    return {
+      total,
+      limit,
+      offset,
+      items: products.map((product) => this.formatProductListItem(product)),
+    };
+  }
+
+  async getProduct(productId: string) {
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      include: {
+        importBatch: true,
+        embeddings: {
+          orderBy: { createdAt: 'desc' },
+        },
+        tagAudits: {
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+        },
+      },
+    });
+    if (!product) throw new NotFoundException('PRODUCT_NOT_FOUND');
+
+    return {
+      ...this.formatProductListItem({
+        ...product,
+        _count: {
+          embeddings: product.embeddings.length,
+          tagAudits: product.tagAudits.length,
+        },
+      }),
+      externalId: product.externalId,
+      importBatch: product.importBatch
+        ? {
+            batchId: product.importBatch.id,
+            batchSource: product.importBatch.batchSource,
+            status: product.importBatch.status,
+            createdAt: product.importBatch.createdAt.toISOString(),
+          }
+        : null,
+      normalizedTags: fromJson<Record<string, unknown>>(
+        product.normalizedTagsJson,
+        {},
+      ),
+      keywords: fromJson<string[]>(product.keywordsJson, []),
+      rawPayload: fromJson<Record<string, unknown>>(product.rawPayloadJson, {}),
+      embeddings: product.embeddings.map((embedding) => ({
+        embeddingId: embedding.id,
+        styleId: embedding.styleId,
+        imageRole: embedding.imageRole,
+        sourceImageUrl: embedding.sourceImageUrl,
+        imageBucketGroup: embedding.imageBucketGroup,
+        imageObjectKey: embedding.imageObjectKey,
+        provider: embedding.provider,
+        modelName: embedding.modelName,
+        dimension: embedding.dimension,
+        vectorHash: embedding.vectorHash,
+        qualityScore: embedding.qualityScore,
+        preprocess: fromJson<Record<string, unknown>>(embedding.preprocessJson, {}),
+        createdAt: embedding.createdAt.toISOString(),
+      })),
+      tagAudits: product.tagAudits.map((audit) => ({
+        auditId: audit.id,
+        status: audit.status,
+        modelA: fromJson<Record<string, unknown>>(audit.modelAJson, {}),
+        modelB: fromJson<Record<string, unknown>>(audit.modelBJson, {}),
+        consensus: fromJson<Record<string, unknown>>(audit.consensusJson, {}),
+        conflict: fromJson<Record<string, unknown>>(audit.conflictJson, {}),
+        createdAt: audit.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async updateProduct(productId: string, body: Record<string, unknown>) {
+    const existing = await this.prisma.product.findUnique({
+      where: { id: productId },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundException('PRODUCT_NOT_FOUND');
+
+    const data = this.buildProductUpdateData(body);
+    if (Object.keys(data).length === 0) {
+      throw new BadRequestException('PRODUCT_UPDATE_FIELDS_REQUIRED');
+    }
+
+    await this.prisma.product.update({
+      where: { id: productId },
+      data,
+    });
+    await this.prisma.productTagAudit.create({
+      data: {
+        id: createId('product_audit'),
+        productId,
+        status: 'manual_product_update',
+        conflictJson: toJsonString({
+          updatedFields: Object.keys(data),
+        }),
+      },
+    });
+
+    return this.getProduct(productId);
+  }
+
+  async deleteProducts(input: {
+    productIds?: string[];
+    batchId?: string;
+    dryRun?: boolean;
+  }) {
+    const productIds = Array.isArray(input.productIds)
+      ? input.productIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    const batchId = this.cleanOptionalString(input.batchId);
+    if (productIds.length === 0 && !batchId) {
+      throw new BadRequestException('PRODUCT_DELETE_TARGET_REQUIRED');
+    }
+
     const products = await this.prisma.product.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      where: {
+        ...(productIds.length > 0 ? { id: { in: productIds } } : {}),
+        ...(batchId ? { importBatchId: batchId } : {}),
+      },
+      select: { id: true, title: true, platform: true },
+    });
+    const ids = products.map((product) => product.id);
+    const [embeddingCount, auditCount] = await Promise.all([
+      ids.length > 0
+        ? this.prisma.productImageEmbedding.count({ where: { productId: { in: ids } } })
+        : Promise.resolve(0),
+      ids.length > 0
+        ? this.prisma.productTagAudit.count({ where: { productId: { in: ids } } })
+        : Promise.resolve(0),
+    ]);
+
+    if (input.dryRun) {
+      return {
+        dryRun: true,
+        productCount: ids.length,
+        embeddingCount,
+        auditCount,
+        products,
+      };
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      if (ids.length === 0) return;
+      await tx.productImageEmbedding.deleteMany({
+        where: { productId: { in: ids } },
+      });
+      await tx.productTagAudit.deleteMany({
+        where: { productId: { in: ids } },
+      });
+      await tx.product.deleteMany({
+        where: { id: { in: ids } },
+      });
     });
 
     return {
-      items: products.map((product) => ({
-        productId: product.id,
-        platform: product.platform,
-        title: product.title,
-        price: { amount: product.priceAmount, currency: product.currency },
-        stockStatus: product.stockStatus,
-        shopName: product.shopName,
-        shopType: product.shopType,
-        productUrl: product.productUrl,
-        imageUrl: product.imagePublicUrl ?? product.sourceImageUrl,
-        tagStatus: product.tagStatus,
-        brand: product.brand,
-        category: product.category,
-        modelLine: product.modelLine,
-        colorFamily: product.colorFamily,
-        colorway: product.colorway,
-      })),
+      dryRun: false,
+      deletedProductCount: ids.length,
+      deletedEmbeddingCount: embeddingCount,
+      deletedAuditCount: auditCount,
+      products,
     };
   }
 
@@ -421,6 +666,207 @@ export class ProductPoolService {
       modelName: providerInfo.modelName ?? this.config.get<string>('embedding.modelName') ?? null,
       dimension: providerInfo.dimension ?? this.config.get<number>('embedding.dimension') ?? null,
     };
+  }
+
+  private async buildBatchSummary(batch: {
+    id: string;
+    batchSource: string;
+    status: string;
+    totalCount: number;
+    succeededCount: number;
+    failedCount: number;
+    createdAt: Date;
+  }) {
+    const [
+      productCount,
+      searchableProductCount,
+      productsWithEmbeddingCount,
+      embeddingCount,
+    ] = await Promise.all([
+      this.prisma.product.count({ where: { importBatchId: batch.id } }),
+      this.prisma.product.count({
+        where: { importBatchId: batch.id, tagStatus: 'verified' },
+      }),
+      this.prisma.product.count({
+        where: { importBatchId: batch.id, embeddings: { some: {} } },
+      }),
+      this.prisma.productImageEmbedding.count({
+        where: { product: { importBatchId: batch.id } },
+      }),
+    ]);
+
+    return {
+      batchId: batch.id,
+      batchSource: batch.batchSource,
+      status: batch.status,
+      totalCount: batch.totalCount,
+      succeededCount: batch.succeededCount,
+      failedCount: batch.failedCount,
+      productCount,
+      searchableProductCount,
+      productsWithEmbeddingCount,
+      embeddingCount,
+      embeddingCoverage:
+        productCount > 0
+          ? Number((productsWithEmbeddingCount / productCount).toFixed(4))
+          : 0,
+      createdAt: batch.createdAt.toISOString(),
+    };
+  }
+
+  private buildProductWhere(input: ListProductsInput): Prisma.ProductWhereInput {
+    const platform = this.cleanOptionalString(input.platform);
+    const tagStatus = this.cleanOptionalString(input.tagStatus);
+    const batchId = this.cleanOptionalString(input.batchId);
+    const brand = this.cleanOptionalString(input.brand);
+    const keyword = this.cleanOptionalString(input.keyword);
+
+    return {
+      ...(platform ? { platform } : {}),
+      ...(tagStatus ? { tagStatus } : {}),
+      ...(batchId ? { importBatchId: batchId } : {}),
+      ...(brand ? { brand } : {}),
+      ...(input.hasEmbedding === true ? { embeddings: { some: {} } } : {}),
+      ...(input.hasEmbedding === false ? { embeddings: { none: {} } } : {}),
+      ...(keyword
+        ? {
+            OR: [
+              { title: { contains: keyword } },
+              { externalId: { contains: keyword } },
+              { shopName: { contains: keyword } },
+              { productUrl: { contains: keyword } },
+            ],
+          }
+        : {}),
+    };
+  }
+
+  private formatProductListItem(
+    product: Product & {
+      _count?: { embeddings?: number; tagAudits?: number };
+    },
+  ) {
+    const embeddingCount = product._count?.embeddings ?? 0;
+    return {
+      productId: product.id,
+      importBatchId: product.importBatchId,
+      externalId: product.externalId,
+      platform: product.platform,
+      title: product.title,
+      price: { amount: product.priceAmount, currency: product.currency },
+      stockStatus: product.stockStatus,
+      shopName: product.shopName,
+      shopType: product.shopType,
+      productUrl: product.productUrl,
+      imageUrl: product.imagePublicUrl ?? product.sourceImageUrl,
+      imageRef:
+        product.imageBucketGroup && product.imageObjectKey
+          ? {
+              bucketGroup: product.imageBucketGroup,
+              objectKey: product.imageObjectKey,
+            }
+          : null,
+      tagStatus: product.tagStatus,
+      tagConfidence: product.tagConfidence,
+      brand: product.brand,
+      category: product.category,
+      modelLine: product.modelLine,
+      colorFamily: product.colorFamily,
+      colorway: product.colorway,
+      shoeType: product.shoeType,
+      embeddingReady: embeddingCount > 0,
+      counts: {
+        embeddings: embeddingCount,
+        tagAudits: product._count?.tagAudits ?? 0,
+      },
+      createdAt: product.createdAt.toISOString(),
+      updatedAt: product.updatedAt.toISOString(),
+    };
+  }
+
+  private buildProductUpdateData(body: Record<string, unknown>) {
+    const data: Record<string, unknown> = {};
+    const stringFields = [
+      'title',
+      'priceAmount',
+      'currency',
+      'shopName',
+      'shopType',
+      'productUrl',
+      'sourceImageUrl',
+      'imagePublicUrl',
+      'tagStatus',
+      'brand',
+      'category',
+      'modelLine',
+      'colorFamily',
+      'colorway',
+      'shoeType',
+    ];
+
+    if ('price' in body && !('priceAmount' in body)) {
+      const price = this.readString(body.price);
+      if (!price) throw new BadRequestException('PRODUCT_UPDATE_PRICE_INVALID');
+      data.priceAmount = price;
+    }
+
+    if ('stockStatus' in body) {
+      const stockStatus = this.readString(body.stockStatus);
+      if (!stockStatus || !PRODUCT_STOCK_STATUSES.includes(stockStatus as ProductImportItemDto['stockStatus'])) {
+        throw new BadRequestException('PRODUCT_UPDATE_STOCK_STATUS_INVALID');
+      }
+      data.stockStatus = stockStatus;
+    }
+
+    for (const field of stringFields) {
+      if (!(field in body)) continue;
+      const value = body[field];
+      if (value === null) {
+        if (['title', 'priceAmount', 'currency', 'productUrl', 'tagStatus'].includes(field)) {
+          throw new BadRequestException(`PRODUCT_UPDATE_${field.toUpperCase()}_INVALID`);
+        }
+        data[field] = null;
+        continue;
+      }
+      const stringValue = this.readString(value);
+      if (!stringValue) {
+        throw new BadRequestException(`PRODUCT_UPDATE_${field.toUpperCase()}_INVALID`);
+      }
+      data[field] = stringValue;
+    }
+
+    if ('keywords' in body) {
+      if (!Array.isArray(body.keywords)) {
+        throw new BadRequestException('PRODUCT_UPDATE_KEYWORDS_INVALID');
+      }
+      data.keywordsJson = toJsonArrayString(
+        body.keywords.filter((item): item is string => typeof item === 'string' && item.length > 0),
+      );
+    }
+
+    if ('normalizedTags' in body) {
+      if (!this.isRecord(body.normalizedTags)) {
+        throw new BadRequestException('PRODUCT_UPDATE_NORMALIZED_TAGS_INVALID');
+      }
+      data.normalizedTagsJson = toJsonString(body.normalizedTags);
+    }
+
+    if ('rawPayload' in body) {
+      if (!this.isRecord(body.rawPayload)) {
+        throw new BadRequestException('PRODUCT_UPDATE_RAW_PAYLOAD_INVALID');
+      }
+      data.rawPayloadJson = toJsonString(body.rawPayload);
+    }
+
+    if ('tagConfidence' in body) {
+      const value = this.toOptionalNumber(body.tagConfidence);
+      if (value === null || value < 0 || value > 1) {
+        throw new BadRequestException('PRODUCT_UPDATE_TAG_CONFIDENCE_INVALID');
+      }
+      data.tagConfidence = value;
+    }
+
+    return data as Prisma.ProductUpdateInput;
   }
 
   private async importOneProduct(batchId: string, item: ProductImportItemDto) {
@@ -955,6 +1401,12 @@ export class ProductPoolService {
     const parsed = typeof value === 'number' ? value : Number(value);
     if (!Number.isInteger(parsed) || parsed <= 0) return fallback;
     return Math.min(parsed, max);
+  }
+
+  private clampNonNegativeInteger(value: unknown, fallback: number) {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    if (!Number.isInteger(parsed) || parsed < 0) return fallback;
+    return parsed;
   }
 
   private assertRealEmbeddingProvider() {
