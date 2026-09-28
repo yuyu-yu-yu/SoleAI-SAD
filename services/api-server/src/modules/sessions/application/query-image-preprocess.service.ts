@@ -105,7 +105,7 @@ export class QueryImagePreprocessService {
     selectionSource?: string;
     profile: ProductProfileResult | null;
   }) {
-    const selectedBox = this.normalizeBox(input.box);
+    const selectedBox = this.normalizeUserSelectionBox(input.box);
     if (!selectedBox) {
       throw new BadRequestException('INVALID_SUBJECT_SELECTION_BOX');
     }
@@ -381,6 +381,28 @@ export class QueryImagePreprocessService {
     }
     if (normalized.width < 0.02 || normalized.height < 0.02) return null;
     return normalized;
+  }
+
+  private normalizeUserSelectionBox(value: unknown): NormalizedSubjectBox | null {
+    const record = this.asRecord(value);
+    const x = this.toNumber(record.x ?? record.left);
+    const y = this.toNumber(record.y ?? record.top);
+    const width = this.toNumber(record.width ?? record.w);
+    const height = this.toNumber(record.height ?? record.h);
+    if (x === null || y === null || width === null || height === null) return null;
+    if (x < 0 || y < 0 || width <= 0 || height <= 0) return null;
+    if (x > 1 || y > 1 || width > 1 || height > 1) return null;
+    if (x + width > 1 || y + height > 1) return null;
+    if (width < 0.02 || height < 0.02) return null;
+
+    return {
+      x,
+      y,
+      width,
+      height,
+      confidence: this.toNumber(record.confidence) ?? null,
+      label: typeof record.label === 'string' ? record.label : null,
+    };
   }
 
   private async safeImageMetadata(asset: ImageAsset) {
