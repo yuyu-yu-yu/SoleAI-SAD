@@ -7,7 +7,9 @@ export interface AnnSearchResult {
   productId: string;
   styleId: string | null;
   imageRole: string;
+  rawScore: number;
   score: number;
+  passedMinScore: boolean;
   embeddingId: string;
   provider: string;
   embeddingProvider: string;
@@ -36,7 +38,8 @@ export class AnnSearchService {
     for (const embedding of embeddings) {
       const vector = fromJson<number[]>(embedding.vectorJson, []);
       if (vector.length === 0) continue;
-      const score = this.cosine(input.queryVector, vector);
+      const rawScore = this.cosine(input.queryVector, vector);
+      const score = this.normalizeScore(rawScore);
       const key = `${embedding.productId}:${embedding.styleId ?? 'product'}`;
       const previous = scored.get(key);
       if (!previous || score > previous.score) {
@@ -44,7 +47,9 @@ export class AnnSearchService {
           productId: embedding.productId,
           styleId: embedding.styleId,
           imageRole: embedding.imageRole,
+          rawScore,
           score,
+          passedMinScore: false,
           embeddingId: embedding.id,
           provider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
           embeddingProvider: embedding.provider,
@@ -56,7 +61,10 @@ export class AnnSearchService {
     const topK = input.topK ?? this.config.get<number>('ann.topK') ?? 50;
 
     return [...scored.values()]
-      .filter((item) => item.score >= minScore)
+      .map((item) => ({
+        ...item,
+        passedMinScore: item.score >= minScore,
+      }))
       .sort((a, b) => b.score - a.score)
       .slice(0, topK);
   }
@@ -73,6 +81,17 @@ export class AnnSearchService {
     }
     if (normA === 0 || normB === 0) return 0;
     return Number((dot / (Math.sqrt(normA) * Math.sqrt(normB))).toFixed(6));
+  }
+
+  private normalizeScore(rawScore: number) {
+    return Number(this.clamp01(rawScore).toFixed(6));
+  }
+
+  private clamp01(value: number) {
+    if (!Number.isFinite(value)) return 0;
+    if (value < 0) return 0;
+    if (value > 1) return 1;
+    return value;
   }
 
   private assertCompatibleEmbeddings(
