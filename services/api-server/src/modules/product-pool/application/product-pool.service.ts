@@ -179,6 +179,90 @@ export class ProductPoolService {
     };
   }
 
+  async deleteImportBatch(input: { batchId?: string; batchSource?: string; dryRun?: boolean }) {
+    const batchId = this.cleanOptionalString(input.batchId);
+    const batchSource = this.cleanOptionalString(input.batchSource);
+    if (!batchId && !batchSource) {
+      throw new BadRequestException('PRODUCT_IMPORT_BATCH_IDENTIFIER_REQUIRED');
+    }
+
+    const batches = await this.prisma.productImportBatch.findMany({
+      where: {
+        ...(batchId ? { id: batchId } : {}),
+        ...(batchSource ? { batchSource } : {}),
+      },
+      select: { id: true, batchSource: true },
+    });
+    const batchIds = batches.map((batch) => batch.id);
+    const products = batchIds.length > 0
+      ? await this.prisma.product.findMany({
+          where: { importBatchId: { in: batchIds } },
+          select: { id: true },
+        })
+      : [];
+    const productIds = products.map((product) => product.id);
+
+    const [embeddingCount, productAuditCount, batchAuditCount] = await Promise.all([
+      productIds.length > 0
+        ? this.prisma.productImageEmbedding.count({
+            where: { productId: { in: productIds } },
+          })
+        : Promise.resolve(0),
+      productIds.length > 0
+        ? this.prisma.productTagAudit.count({
+            where: { productId: { in: productIds } },
+          })
+        : Promise.resolve(0),
+      batchIds.length > 0
+        ? this.prisma.productTagAudit.count({
+            where: { importBatchId: { in: batchIds } },
+          })
+        : Promise.resolve(0),
+    ]);
+
+    if (input.dryRun) {
+      return {
+        dryRun: true,
+        batchCount: batchIds.length,
+        productCount: productIds.length,
+        embeddingCount,
+        auditCount: productAuditCount + batchAuditCount,
+        batches,
+      };
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      if (productIds.length > 0) {
+        await tx.productImageEmbedding.deleteMany({
+          where: { productId: { in: productIds } },
+        });
+        await tx.productTagAudit.deleteMany({
+          where: { productId: { in: productIds } },
+        });
+      }
+      if (batchIds.length > 0) {
+        await tx.productTagAudit.deleteMany({
+          where: { importBatchId: { in: batchIds } },
+        });
+        await tx.product.deleteMany({
+          where: { importBatchId: { in: batchIds } },
+        });
+        await tx.productImportBatch.deleteMany({
+          where: { id: { in: batchIds } },
+        });
+      }
+    });
+
+    return {
+      dryRun: false,
+      deletedBatchCount: batchIds.length,
+      deletedProductCount: productIds.length,
+      deletedEmbeddingCount: embeddingCount,
+      deletedAuditCount: productAuditCount + batchAuditCount,
+      batches,
+    };
+  }
+
   async rebuildEmbeddings(options?: { limit?: number }) {
     this.assertRealEmbeddingProvider();
 
@@ -740,6 +824,12 @@ export class ProductPoolService {
     if (!Array.isArray(dto.items) || dto.items.length === 0) {
       throw new BadRequestException('PRODUCT_IMPORT_ITEMS_REQUIRED');
     }
+  }
+
+  private cleanOptionalString(value: unknown) {
+    return typeof value === 'string' && value.trim().length > 0
+      ? value.trim()
+      : null;
   }
 
   private validateItem(item: ProductImportItemDto) {

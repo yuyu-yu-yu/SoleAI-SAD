@@ -46,6 +46,15 @@ export class ProductPoolController {
     );
   }
 
+  @Post('batches/delete')
+  async deleteImportBatch(
+    @Headers('x-maintenance-token') maintenanceToken: string | undefined,
+    @Body() body: { batchId?: string; batchSource?: string; dryRun?: boolean },
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
+    return ok(await this.productPoolService.deleteImportBatch(body ?? {}));
+  }
+
   @Get('products')
   async listProducts() {
     return ok(await this.productPoolService.listProducts());
