@@ -45,6 +45,15 @@ if (args.dryRun) {
 const importResponse = await postJson(`${baseUrl}/api/v1/product-pool/import`, normalizedPayload);
 console.log(JSON.stringify(importResponse, null, 2));
 
+if (args.wait) {
+  const batchId = importResponse?.data?.batchId;
+  if (!batchId) {
+    throw new Error('Import response did not include data.batchId.');
+  }
+  const batch = await waitForImportBatch(batchId);
+  console.log(JSON.stringify({ productImportBatch: batch }, null, 2));
+}
+
 try {
   const statsResponse = await getJson(`${baseUrl}/api/v1/product-pool/stats`);
   console.log(JSON.stringify({ productPoolStats: statsResponse.data ?? statsResponse }, null, 2));
@@ -143,8 +152,37 @@ async function postJson(url, body) {
 }
 
 async function getJson(url) {
-  const response = await fetch(url);
+  const headers = {};
+  const maintenanceToken = args.maintenanceToken ?? process.env.MAINTENANCE_API_TOKEN;
+  if (maintenanceToken) headers['x-maintenance-token'] = maintenanceToken;
+  const response = await fetch(url, { headers });
   return readJsonResponse(response);
+}
+
+async function waitForImportBatch(batchId) {
+  const maxAttempts = numberArg(args.waitAttempts, 180);
+  const intervalMs = numberArg(args.waitIntervalMs, 5000);
+  const terminalStatuses = new Set(['completed', 'completed_with_errors', 'failed']);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const response = await getJson(`${baseUrl}/api/v1/product-pool/batches/${encodeURIComponent(batchId)}`);
+    const batch = response.data ?? response;
+    console.log(
+      JSON.stringify({
+        attempt,
+        batchId,
+        status: batch.status,
+        succeededCount: batch.succeededCount,
+        failedCount: batch.failedCount,
+        productCount: batch.productCount,
+        productsWithEmbeddingCount: batch.productsWithEmbeddingCount,
+      }),
+    );
+    if (terminalStatuses.has(batch.status)) return batch;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+
+  throw new Error(`Timed out waiting for import batch ${batchId}.`);
 }
 
 async function readJsonResponse(response) {
@@ -168,6 +206,9 @@ function parseArgs(argv) {
     else if (token === '--out') parsed.out = argv[++index];
     else if (token === '--env-file') parsed.envFile = argv[++index];
     else if (token === '--maintenance-token') parsed.maintenanceToken = argv[++index];
+    else if (token === '--wait') parsed.wait = true;
+    else if (token === '--wait-attempts') parsed.waitAttempts = argv[++index];
+    else if (token === '--wait-interval-ms') parsed.waitIntervalMs = argv[++index];
     else if (token === '--dry-run') parsed.dryRun = true;
     else if (!parsed.file) parsed.file = token;
   }
@@ -181,6 +222,7 @@ Usage:
   node scripts/import-product-pool.mjs --file samples/product-pool/generated/fake-shoe-product-pool-50.json --dry-run
   node scripts/import-product-pool.mjs --file input.json --base-url http://localhost:3000 --out normalized.json
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env
+  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait
 `);
 }
 
@@ -243,4 +285,9 @@ function asRecord(value) {
 
 function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function numberArg(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
