@@ -29,6 +29,8 @@ interface RecallCandidate {
   recallSources: Set<'tag' | 'ann'>;
   tagMatchScore: number;
   annScore: number;
+  rawAnnScore: number;
+  annPassedMinScore: boolean;
   businessScore: number;
   initialScore: number;
   embeddingId?: string | null;
@@ -156,6 +158,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
         recallSources: new Set<'tag' | 'ann'>(['tag']),
         tagMatchScore: this.scoreTagMatch(product, profile),
         annScore: 0,
+        rawAnnScore: 0,
+        annPassedMinScore: false,
         businessScore: this.scoreBusiness(product, priceStats),
         initialScore: 0,
       }))
@@ -207,6 +211,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
         recallSources: new Set<'tag' | 'ann'>(['ann']),
         tagMatchScore: 0,
         annScore: annResult.score,
+        rawAnnScore: annResult.rawScore,
+        annPassedMinScore: annResult.passedMinScore,
         businessScore: this.scoreBusiness(product, input.priceStats),
         initialScore: 0,
         embeddingId: annResult.embeddingId,
@@ -469,6 +475,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
         sameProduct: candidate.verification.sameProduct,
         sameColorway: candidate.verification.sameColorway,
         annScore: candidate.annScore,
+        rawAnnScore: candidate.rawAnnScore,
+        annPassedMinScore: candidate.annPassedMinScore,
         tagMatchScore: candidate.tagMatchScore,
         visualMatchConfidence: candidate.visualVerifyScore,
         finalScore: candidate.finalScore,
@@ -507,6 +515,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
           imageRole: candidate.imageRole ?? null,
           recallSources: [...candidate.recallSources],
           annScore: candidate.annScore,
+          rawAnnScore: candidate.rawAnnScore,
+          annPassedMinScore: candidate.annPassedMinScore,
           tagMatchScore: candidate.tagMatchScore,
           businessScore: candidate.businessScore,
           initialScore: candidate.initialScore,

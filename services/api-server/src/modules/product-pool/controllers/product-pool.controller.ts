@@ -55,6 +55,22 @@ export class ProductPoolController {
     return ok(await this.productPoolService.deleteImportBatch(body ?? {}));
   }
 
+  @Post('ann/diagnose')
+  async diagnoseAnn(
+    @Headers('x-maintenance-token') maintenanceToken: string | undefined,
+    @Body()
+    body: {
+      assetId?: string;
+      imageUrl?: string;
+      textHint?: string;
+      topK?: number;
+      minScore?: number;
+    },
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
+    return ok(await this.productPoolService.diagnoseAnn(body ?? {}));
+  }
+
   @Get('products')
   async listProducts() {
     return ok(await this.productPoolService.listProducts());

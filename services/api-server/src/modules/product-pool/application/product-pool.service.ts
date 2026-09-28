@@ -15,6 +15,7 @@ import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interf
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 import { EMBEDDING_PROVIDER } from './embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from './embedding-provider.interface';
+import { AnnSearchService } from './ann-search.service';
 import {
   IMAGE_EMBEDDING_PREPROCESSOR,
   ImageEmbeddingPreprocessResult,
@@ -50,6 +51,7 @@ export class ProductPoolService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly annSearch: AnnSearchService,
     @Inject(MODEL_ADAPTER)
     private readonly model: ModelAdapter,
     @Inject(OBJECT_STORAGE_ADAPTER)
@@ -149,6 +151,93 @@ export class ProductPoolService {
         failedCount: batch.failedCount,
         createdAt: batch.createdAt.toISOString(),
       })),
+    };
+  }
+
+  async diagnoseAnn(input: {
+    assetId?: string;
+    imageUrl?: string;
+    textHint?: string;
+    topK?: number;
+    minScore?: number;
+  }) {
+    this.assertRealEmbeddingProvider();
+
+    const imageUrl = await this.resolveDiagnosticImageUrl(input);
+    const topK = this.clampPositiveInteger(input.topK, this.config.get<number>('ann.topK') ?? 50, 100);
+    const minScore = typeof input.minScore === 'number'
+      ? input.minScore
+      : this.config.get<number>('ann.minScore') ?? 0.68;
+    const embedding = await this.embeddingProvider.embedImage({
+      imageUrl,
+      textHint: input.textHint ?? 'shoe product similarity diagnostic',
+      tags: {
+        diagnostic: true,
+        assetId: input.assetId ?? null,
+        imageUrl: input.imageUrl ?? null,
+      },
+    });
+    const annResults = await this.annSearch.search({
+      queryVector: embedding.vector,
+      topK,
+      minScore,
+    });
+    const productIds = [...new Set(annResults.map((result) => result.productId))];
+    const products = productIds.length > 0
+      ? await this.prisma.product.findMany({
+          where: { id: { in: productIds } },
+          select: {
+            id: true,
+            platform: true,
+            title: true,
+            priceAmount: true,
+            shopName: true,
+            brand: true,
+            modelLine: true,
+            colorFamily: true,
+          },
+        })
+      : [];
+    const productsById = new Map(products.map((product) => [product.id, product]));
+    const embeddingGroups = await this.getEmbeddingGroups();
+
+    return {
+      queryEmbedding: {
+        provider: embedding.provider,
+        modelName: embedding.modelName,
+        dimension: embedding.dimension,
+        vectorHash: embedding.vectorHash,
+      },
+      ann: {
+        provider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
+        topK,
+        minScore,
+        returnedCount: annResults.length,
+        passedMinScoreCount: annResults.filter((result) => result.passedMinScore).length,
+        maxScore: annResults[0]?.score ?? 0,
+        maxRawScore: annResults[0]?.rawScore ?? 0,
+        embeddingGroups,
+        topResults: annResults.map((result) => {
+          const product = productsById.get(result.productId);
+          return {
+            productId: result.productId,
+            styleId: result.styleId,
+            title: product?.title ?? null,
+            platform: product?.platform ?? null,
+            priceAmount: product?.priceAmount ?? null,
+            shopName: product?.shopName ?? null,
+            brand: product?.brand ?? null,
+            modelLine: product?.modelLine ?? null,
+            colorFamily: product?.colorFamily ?? null,
+            imageRole: result.imageRole,
+            score: result.score,
+            rawScore: result.rawScore,
+            passedMinScore: result.passedMinScore,
+            embeddingId: result.embeddingId,
+            embeddingProvider: result.embeddingProvider,
+          };
+        }),
+      },
     };
   }
 
@@ -801,6 +890,71 @@ export class ProductPoolService {
       if (signedUrl && !signedUrl.startsWith('mock://')) return signedUrl;
     }
     return product.imagePublicUrl ?? product.sourceImageUrl ?? null;
+  }
+
+  private async resolveDiagnosticImageUrl(input: {
+    assetId?: string;
+    imageUrl?: string;
+  }) {
+    const imageUrl = this.cleanOptionalString(input.imageUrl);
+    if (imageUrl) return imageUrl;
+
+    const assetId = this.cleanOptionalString(input.assetId);
+    if (!assetId) throw new BadRequestException('ANN_DIAGNOSTIC_IMAGE_REQUIRED');
+
+    const asset = await this.prisma.imageAsset.findUnique({
+      where: { id: assetId },
+    });
+    if (!asset) throw new BadRequestException('ANN_DIAGNOSTIC_ASSET_NOT_FOUND');
+    if (asset.uploadStatus !== 'uploaded') {
+      throw new BadRequestException('ANN_DIAGNOSTIC_ASSET_NOT_UPLOADED');
+    }
+
+    const signedUrl = await this.storage.getSignedReadUrl?.({
+      bucketGroup: asset.bucketGroup,
+      objectKey: asset.objectKey,
+      expiresSeconds: 900,
+    });
+    if (!signedUrl || signedUrl.startsWith('mock://')) {
+      throw new InternalServerErrorException('ANN_DIAGNOSTIC_ASSET_SIGN_URL_FAILED');
+    }
+    return signedUrl;
+  }
+
+  private async getEmbeddingGroups() {
+    const embeddings = await this.prisma.productImageEmbedding.findMany({
+      select: {
+        provider: true,
+        modelName: true,
+        dimension: true,
+      },
+    });
+    const groups = new Map<
+      string,
+      { provider: string; modelName: string | null; dimension: number; count: number }
+    >();
+    for (const embedding of embeddings) {
+      const key = `${embedding.provider}:${embedding.modelName ?? ''}:${embedding.dimension}`;
+      const group = groups.get(key) ?? {
+        provider: embedding.provider,
+        modelName: embedding.modelName,
+        dimension: embedding.dimension,
+        count: 0,
+      };
+      group.count += 1;
+      groups.set(key, group);
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count);
+  }
+
+  private clampPositiveInteger(
+    value: unknown,
+    fallback: number,
+    max: number,
+  ) {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    if (!Number.isInteger(parsed) || parsed <= 0) return fallback;
+    return Math.min(parsed, max);
   }
 
   private assertRealEmbeddingProvider() {
