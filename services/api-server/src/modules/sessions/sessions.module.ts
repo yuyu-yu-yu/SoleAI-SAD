@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AssetsModule } from '../assets/assets.module';
 import { AuthModule } from '../auth/auth.module';
 import { ProductProfileModule } from '../product-profile/product-profile.module';
 import { ProductPoolModule } from '../product-pool/product-pool.module';
@@ -11,7 +12,15 @@ import { QueryImagePreprocessService } from './application/query-image-preproces
 import { SessionsController } from './controllers/sessions.controller';
 
 @Module({
-  imports: [AuthModule, ProductProfileModule, ProductPoolModule, SearchModule, FallbackModule, UserMemoryModule],
+  imports: [
+    AuthModule,
+    AssetsModule,
+    ProductProfileModule,
+    ProductPoolModule,
+    SearchModule,
+    FallbackModule,
+    UserMemoryModule,
+  ],
   controllers: [SessionsController],
   providers: [SessionsService, SearchEventsService, QueryImagePreprocessService],
   exports: [SessionsService],
