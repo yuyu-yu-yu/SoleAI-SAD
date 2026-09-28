@@ -39,6 +39,7 @@ Thumbs.db
 
 # logs
 logs/
+artifacts/
 *.log
 npm-debug.log*
 
