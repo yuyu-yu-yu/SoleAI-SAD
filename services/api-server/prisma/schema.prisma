@@ -70,6 +70,7 @@ model QuerySession {
   conversationSummaries ConversationSummary[]
   memoryProposals      UserMemoryProposal[]
   queryImagePreprocessSnapshots QueryImagePreprocessSnapshot[]
+  candidatePaginationCursors CandidatePaginationCursor[]
 
   @@index([userId])
 }
@@ -88,6 +89,7 @@ model QueryImagePreprocessSnapshot {
   embeddingModel      String?
   embeddingDimension  Int?
   embeddingVectorHash String?
+  embeddingVectorJson String       @default("[]")
   cropImageRefJson    String       @default("{}")
   rawJson             String       @default("{}")
   createdAt           DateTime     @default(now())
@@ -258,6 +260,7 @@ model CandidateSnapshot {
   createdAt         DateTime        @default(now())
   session           QuerySession    @relation(fields: [sessionId], references: [id])
   items             CandidateItem[]
+  paginationCursors CandidatePaginationCursor[]
 
   @@index([sessionId, turnIndex])
 }
@@ -278,10 +281,37 @@ model CandidateItem {
   normalizedAttributesJson String            @default("{}")
   rawPayloadJson           String            @default("{}")
   recommendationReasonJson String            @default("[]")
+  rank                     Int?
+  pageIndex                Int?
+  productPoolKey           String?
   createdAt                DateTime          @default(now())
   snapshot                 CandidateSnapshot @relation(fields: [snapshotId], references: [id])
 
   @@index([snapshotId])
+  @@index([snapshotId, rank])
+  @@index([productPoolKey])
+}
+
+model CandidatePaginationCursor {
+  id                   String            @id
+  sessionId            String
+  candidateSnapshotId  String
+  preprocessSnapshotId String?
+  filterHash           String
+  offset               Int               @default(0)
+  limit                Int               @default(30)
+  sortRule             String?
+  exhausted            Boolean           @default(false)
+  expiresAt            DateTime
+  rawJson              String            @default("{}")
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  session              QuerySession      @relation(fields: [sessionId], references: [id])
+  candidateSnapshot    CandidateSnapshot @relation(fields: [candidateSnapshotId], references: [id])
+
+  @@index([sessionId])
+  @@index([candidateSnapshotId])
+  @@index([expiresAt])
 }
 
 model ProductImportBatch {

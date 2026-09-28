@@ -6,6 +6,9 @@ try {
   await ensureQuerySessionUserId();
   await ensureProductImageEmbeddingMetadata();
   await ensureQueryImagePreprocessSnapshot();
+  await ensureQueryImagePreprocessPaginationColumns();
+  await ensureCandidateItemPaginationColumns();
+  await ensureCandidatePaginationCursor();
   await ensureIndexes();
 } finally {
   await prisma.$disconnect();
@@ -37,6 +40,11 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_styleId_idx" ON "ProductImageEmbedding"("productId", "styleId")',
     'CREATE INDEX IF NOT EXISTS "QueryImagePreprocessSnapshot_sessionId_createdAt_idx" ON "QueryImagePreprocessSnapshot"("sessionId", "createdAt")',
     'CREATE INDEX IF NOT EXISTS "QueryImagePreprocessSnapshot_assetId_idx" ON "QueryImagePreprocessSnapshot"("assetId")',
+    'CREATE INDEX IF NOT EXISTS "CandidateItem_snapshotId_rank_idx" ON "CandidateItem"("snapshotId", "rank")',
+    'CREATE INDEX IF NOT EXISTS "CandidateItem_productPoolKey_idx" ON "CandidateItem"("productPoolKey")',
+    'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_sessionId_idx" ON "CandidatePaginationCursor"("sessionId")',
+    'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_candidateSnapshotId_idx" ON "CandidatePaginationCursor"("candidateSnapshotId")',
+    'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_expiresAt_idx" ON "CandidatePaginationCursor"("expiresAt")',
   ];
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
@@ -60,11 +68,63 @@ async function ensureQueryImagePreprocessSnapshot() {
       "embeddingModel" TEXT,
       "embeddingDimension" INTEGER,
       "embeddingVectorHash" TEXT,
+      "embeddingVectorJson" TEXT NOT NULL DEFAULT '[]',
       "cropImageRefJson" TEXT NOT NULL DEFAULT '{}',
       "rawJson" TEXT NOT NULL DEFAULT '{}',
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT "QueryImagePreprocessSnapshot_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
       CONSTRAINT "QueryImagePreprocessSnapshot_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES "ImageAsset" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )
+  `);
+}
+
+async function ensureQueryImagePreprocessPaginationColumns() {
+  if (!(await tableExists('QueryImagePreprocessSnapshot'))) return;
+  const columns = await prisma.$queryRawUnsafe('PRAGMA table_info("QueryImagePreprocessSnapshot")');
+  const names = Array.isArray(columns) ? new Set(columns.map((column) => column.name)) : new Set();
+  if (!names.has('embeddingVectorJson')) {
+    await prisma.$executeRawUnsafe(
+      'ALTER TABLE "QueryImagePreprocessSnapshot" ADD COLUMN "embeddingVectorJson" TEXT NOT NULL DEFAULT \'[]\'',
+    );
+  }
+}
+
+async function ensureCandidateItemPaginationColumns() {
+  if (!(await tableExists('CandidateItem'))) return;
+  const columns = await prisma.$queryRawUnsafe('PRAGMA table_info("CandidateItem")');
+  const names = Array.isArray(columns) ? new Set(columns.map((column) => column.name)) : new Set();
+  const statements = [
+    ['rank', 'ALTER TABLE "CandidateItem" ADD COLUMN "rank" INTEGER'],
+    ['pageIndex', 'ALTER TABLE "CandidateItem" ADD COLUMN "pageIndex" INTEGER'],
+    ['productPoolKey', 'ALTER TABLE "CandidateItem" ADD COLUMN "productPoolKey" TEXT'],
+  ];
+
+  for (const [name, statement] of statements) {
+    if (!names.has(name)) {
+      await prisma.$executeRawUnsafe(statement);
+    }
+  }
+}
+
+async function ensureCandidatePaginationCursor() {
+  if (await tableExists('CandidatePaginationCursor')) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CandidatePaginationCursor" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "candidateSnapshotId" TEXT NOT NULL,
+      "preprocessSnapshotId" TEXT,
+      "filterHash" TEXT NOT NULL,
+      "offset" INTEGER NOT NULL DEFAULT 0,
+      "limit" INTEGER NOT NULL DEFAULT 30,
+      "sortRule" TEXT,
+      "exhausted" BOOLEAN NOT NULL DEFAULT false,
+      "expiresAt" DATETIME NOT NULL,
+      "rawJson" TEXT NOT NULL DEFAULT '{}',
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "CandidatePaginationCursor_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "CandidatePaginationCursor_candidateSnapshotId_fkey" FOREIGN KEY ("candidateSnapshotId") REFERENCES "CandidateSnapshot" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
     )
   `);
 }
