@@ -9,6 +9,7 @@ import {
 } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
+  SearchMoreInput,
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
@@ -74,6 +75,33 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryImageUrl?: string | null;
     assetId?: string;
   }): Promise<CandidateSeed[]> {
+    return this.searchInternal({
+      ...input,
+      excludeProductKeys: [],
+      limit: this.globalCandidateLimit(),
+    });
+  }
+
+  async searchMoreShoes(input: SearchMoreInput): Promise<CandidateSeed[]> {
+    return this.searchInternal(input);
+  }
+
+  private async searchInternal(input: {
+    keywords: string[];
+    filters?: Record<string, unknown>;
+    profile?: ProductProfileResult | null;
+    queryEmbedding?: number[];
+    queryImageUrl?: string | null;
+    assetId?: string;
+    excludeProductKeys?: string[];
+    limit?: number;
+  }): Promise<CandidateSeed[]> {
+    const resultLimit = this.normalizeResultLimit(input.limit);
+    const excludedKeys = new Set(input.excludeProductKeys ?? []);
+    const recallWindow = Math.max(
+      this.annTopK(),
+      resultLimit + excludedKeys.size + this.globalCandidateLimit(),
+    );
     const filters = input.filters ?? {};
     const products = await this.prisma.product.findMany({
       where: { tagStatus: 'verified' },
@@ -91,7 +119,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const priceStats = this.computePriceStats(filteredByUser);
 
     const [tagResults, queryEmbedding] = await Promise.all([
-      Promise.resolve(this.recallByTags(filteredByUser, profile, priceStats)),
+      Promise.resolve(this.recallByTags(filteredByUser, profile, priceStats, recallWindow)),
       input.queryEmbedding
         ? Promise.resolve(input.queryEmbedding)
         : this.buildQueryEmbedding({
@@ -104,6 +132,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const annResults = await this.recallByAnn({
       queryEmbedding,
       productIds: filteredByUser.map((product) => product.id),
+      topK: recallWindow,
     });
     const fusedCandidates = this.fuseCandidates({
       products: filteredByUser,
@@ -111,12 +140,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
       annResults,
       priceStats,
     })
+      .filter((candidate) => !excludedKeys.has(this.fusionKey(candidate.product.id, candidate.styleId)))
       .sort((a, b) => b.initialScore - a.initialScore)
-      .slice(0, Math.max(this.globalCandidateLimit(), this.annTopK()));
+      .slice(0, Math.max(resultLimit, this.annTopK()));
 
     if (fusedCandidates.length === 0) return [];
 
-    const topForVision = fusedCandidates.slice(0, this.visualVerifyMaxCandidates());
+    const topForVision = fusedCandidates.slice(0, this.visualVerifyMaxCandidates(resultLimit));
     const verified = await this.verifyConcurrently(
       topForVision,
       profile,
@@ -136,13 +166,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
               this.fusionKey(candidate.product.id, candidate.styleId),
             ),
         )
-        .slice(0, this.globalCandidateLimit())
+        .slice(0, resultLimit)
         .map((candidate) => this.fastVerify(candidate)),
     );
 
     return [...verified, ...fastPath]
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
-      .slice(0, this.globalCandidateLimit())
+      .slice(0, resultLimit)
       .map((candidate) => this.toCandidateSeed(candidate));
   }
 
@@ -150,6 +180,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     products: Product[],
     profile: ProductProfileResult,
     priceStats: PriceStats,
+    limit: number,
   ) {
     const candidates = products
       .map((product) => ({
@@ -169,7 +200,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
           !this.hasMeaningfulProfile(profile),
       )
       .sort((a, b) => b.tagMatchScore - a.tagMatchScore)
-      .slice(0, Math.max(this.annTopK(), this.globalCandidateLimit() * 2));
+      .slice(0, Math.max(limit, this.globalCandidateLimit() * 2));
 
     return candidates.map((candidate) => ({
       ...candidate,
@@ -180,12 +211,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private async recallByAnn(input: {
     queryEmbedding: number[];
     productIds: string[];
+    topK?: number;
   }) {
     if (input.queryEmbedding.length === 0) return [];
     return this.annSearch.search({
       queryVector: input.queryEmbedding,
       productIds: input.productIds,
-      topK: this.annTopK(),
+      topK: input.topK ?? this.annTopK(),
       minScore: this.annMinScore(),
     });
   }
@@ -526,6 +558,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
         productRawPayload,
       },
       recommendationReason: this.buildRecommendationReason(candidate),
+      productPoolKey: this.fusionKey(product.id, candidate.styleId),
     };
   }
 
@@ -772,9 +805,20 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return this.config.get<number>('search.globalCandidateLimit') ?? 30;
   }
 
-  private visualVerifyMaxCandidates() {
+  private visualVerifyMaxCandidates(resultLimit = this.globalCandidateLimit()) {
     const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? 3;
-    return Math.max(0, Math.min(this.globalCandidateLimit(), configured));
+    return Math.max(0, Math.min(resultLimit, configured));
+  }
+
+  private normalizeResultLimit(value: unknown) {
+    const parsed =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string'
+          ? Number(value)
+          : this.globalCandidateLimit();
+    if (!Number.isFinite(parsed) || parsed <= 0) return this.globalCandidateLimit();
+    return Math.max(1, Math.min(100, Math.floor(parsed)));
   }
 
   private visualVerifyConcurrency() {

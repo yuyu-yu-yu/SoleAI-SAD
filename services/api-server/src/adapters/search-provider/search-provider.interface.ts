@@ -16,6 +16,17 @@ export interface CandidateSeed {
   normalizedAttributes: Record<string, unknown>;
   rawPayload: Record<string, unknown>;
   recommendationReason: string[];
+  productPoolKey?: string | null;
+}
+
+export interface SearchMoreInput {
+  keywords: string[];
+  filters?: Record<string, unknown>;
+  profile?: ProductProfileResult | null;
+  queryEmbedding: number[];
+  queryImageUrl?: string | null;
+  excludeProductKeys: string[];
+  limit: number;
 }
 
 export interface SearchProvider {
@@ -27,4 +38,5 @@ export interface SearchProvider {
     queryImageUrl?: string | null;
     assetId?: string;
   }): Promise<CandidateSeed[]>;
+  searchMoreShoes?(input: SearchMoreInput): Promise<CandidateSeed[]>;
 }

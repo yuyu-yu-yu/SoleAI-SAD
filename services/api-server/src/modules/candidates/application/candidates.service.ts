@@ -1,13 +1,33 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { CandidateItem } from '@prisma/client';
-import { fromJson } from '../../../common/utils/json';
+import {
+  BadRequestException,
+  GoneException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import crypto from 'node:crypto';
+import { CandidateItem, ProductProfileSnapshot } from '@prisma/client';
+import {
+  SEARCH_PROVIDER,
+  CandidateSeed,
+  SearchProvider,
+} from '../../../adapters/search-provider/search-provider.interface';
+import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
+import { createId } from '../../../common/utils/id';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
+import { MoreCandidatesDto } from '../dto/more-candidates.dto';
 
 type JsonRecord = Record<string, unknown>;
 
 @Injectable()
 export class CandidatesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(SEARCH_PROVIDER)
+    private readonly searchProvider: SearchProvider,
+  ) {}
 
   async getCurrentCandidates(sessionId: string) {
     const session = await this.prisma.querySession.findUnique({ where: { id: sessionId } });
@@ -16,7 +36,7 @@ export class CandidatesService {
     const snapshot = await this.prisma.candidateSnapshot.findFirst({
       where: { sessionId },
       orderBy: { createdAt: 'desc' },
-      include: { items: { orderBy: { amount: 'asc' } } },
+      include: { items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] } },
     });
     if (!snapshot) throw new NotFoundException('CANDIDATE_SNAPSHOT_NOT_FOUND');
 
@@ -29,17 +49,139 @@ export class CandidatesService {
     const items = snapshot.items.map((item, index) =>
       this.buildCandidateView(item, snapshot.items, index + 1),
     );
+    const cursor = await this.findActiveCursor(snapshot.id);
 
     return {
       candidateSnapshotId: snapshot.id,
       degraded: snapshot.degraded,
       appliedFilter: fromJson<JsonRecord>(snapshot.appliedFilterJson, {}),
       fallback: snapshot.degraded ? this.buildFallbackView(fallbackSnapshot?.payloadJson ?? null) : null,
+      cursor: cursor
+        ? {
+            nextCursor: cursor.id,
+            hasMore: !cursor.exhausted,
+            offset: cursor.offset,
+            limit: cursor.limit,
+            expiresAt: cursor.expiresAt.toISOString(),
+          }
+        : null,
       sortOptions: this.buildSortOptions(),
       searchProgress: this.buildSearchProgress(items),
       requiredInfo: this.buildRequiredInfoView(),
       items,
     };
+  }
+
+  async getMoreCandidates(sessionId: string, dto: MoreCandidatesDto) {
+    const limit = this.normalizeLimit(dto.limit);
+    const context = await this.buildMoreContext(sessionId, dto.cursor, limit);
+    if (context.cursor.exhausted) {
+      return {
+        candidateSnapshotId: context.snapshot.id,
+        cursor: this.buildCursorView(context.cursor, context.cursor.offset, context.cursor.offset),
+        items: [],
+      };
+    }
+    if (!this.searchProvider.searchMoreShoes) {
+      throw new InternalServerErrorException('SEARCH_PROVIDER_DOES_NOT_SUPPORT_MORE_CANDIDATES');
+    }
+
+    const moreCandidates = await this.searchProvider.searchMoreShoes({
+      keywords: context.keywords,
+      filters: context.filterRaw,
+      profile: context.profile,
+      queryEmbedding: context.queryEmbedding,
+      queryImageUrl: null,
+      excludeProductKeys: context.excludeProductKeys,
+      limit,
+    });
+    const startRank = context.snapshot.items.length + 1;
+    const pageIndex = Math.floor(context.snapshot.items.length / Math.max(context.cursor.limit, 1));
+    const createData = moreCandidates.map((item, index) =>
+      this.toCandidateCreateData(context.snapshot.id, item, startRank + index, pageIndex),
+    );
+
+    if (createData.length > 0) {
+      await this.prisma.candidateItem.createMany({ data: createData });
+    }
+
+    const newOffset = context.snapshot.items.length + createData.length;
+    const exhausted = createData.length < limit;
+    const cursor = await this.prisma.candidatePaginationCursor.update({
+      where: { id: context.cursor.id },
+      data: {
+        offset: newOffset,
+        limit,
+        exhausted,
+        rawJson: toJsonString({
+          ...fromJson<JsonRecord>(context.cursor.rawJson, {}),
+          lastRequest: {
+            requestedAt: new Date().toISOString(),
+            requestedLimit: limit,
+            returnedCount: createData.length,
+            previousOffset: context.cursor.offset,
+            newOffset,
+          },
+        }),
+      },
+    });
+
+    const appendedItems = await this.prisma.candidateItem.findMany({
+      where: {
+        snapshotId: context.snapshot.id,
+        rank: {
+          gte: startRank,
+          lt: startRank + createData.length,
+        },
+      },
+      orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
+    });
+    const allItems = [...context.snapshot.items, ...appendedItems];
+
+    return {
+      candidateSnapshotId: context.snapshot.id,
+      cursor: this.buildCursorView(
+        cursor,
+        createData.length > 0 ? startRank : newOffset,
+        newOffset,
+      ),
+      items: appendedItems.map((item, index) =>
+        this.buildCandidateView(item, allItems, startRank + index),
+      ),
+    };
+  }
+
+  async createPaginationCursorForSnapshot(input: {
+    sessionId: string;
+    candidateSnapshotId: string;
+    preprocessSnapshotId?: string | null;
+    filter: Record<string, unknown>;
+    offset: number;
+    limit?: number;
+    sortRule?: string | null;
+  }) {
+    const limit = this.normalizeLimit(input.limit);
+    await this.prisma.candidatePaginationCursor.deleteMany({
+      where: { candidateSnapshotId: input.candidateSnapshotId },
+    });
+    return this.prisma.candidatePaginationCursor.create({
+      data: {
+        id: createId('cand_cursor'),
+        sessionId: input.sessionId,
+        candidateSnapshotId: input.candidateSnapshotId,
+        preprocessSnapshotId: input.preprocessSnapshotId ?? null,
+        filterHash: this.hashFilter(input.filter),
+        offset: input.offset,
+        limit,
+        sortRule: input.sortRule ?? this.toString(input.filter.sortRule),
+        exhausted: input.offset < limit,
+        expiresAt: this.cursorExpiresAt(),
+        rawJson: toJsonString({
+          createdBy: 'createPaginationCursorForSnapshot',
+          filter: input.filter,
+        }),
+      },
+    });
   }
 
   async getCandidateDetail(candidateItemId: string) {
@@ -48,7 +190,7 @@ export class CandidatesService {
       include: {
         snapshot: {
           include: {
-            items: { orderBy: { amount: 'asc' } },
+            items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] },
           },
         },
       },
@@ -78,6 +220,8 @@ export class CandidatesService {
 
     return {
       candidateItemId: item.id,
+      rank: item.rank ?? priceRank,
+      pageIndex: item.pageIndex,
       title: item.title,
       platformName: item.platformName,
       price: { amount: item.amount, currency: item.currency },
@@ -105,6 +249,236 @@ export class CandidatesService {
         userMessage: '当前使用稳定演示候选结果，主链路仍可继续体验。',
       }
     );
+  }
+
+  private async buildMoreContext(sessionId: string, cursorId: string | undefined, limit: number) {
+    const session = await this.prisma.querySession.findUnique({
+      where: { id: sessionId },
+      include: {
+        profileSnapshot: true,
+        filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+        queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+        candidateSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          include: { items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] } },
+        },
+      },
+    });
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const snapshot = session.candidateSnapshots[0];
+    if (!snapshot) throw new NotFoundException('CANDIDATE_SNAPSHOT_NOT_FOUND');
+
+    const preprocess = session.queryImagePreprocessSnapshots[0];
+    if (!preprocess || preprocess.status !== 'ready') {
+      throw new BadRequestException('QUERY_IMAGE_PREPROCESS_NOT_READY');
+    }
+
+    const queryEmbedding = fromJson<number[]>(preprocess.embeddingVectorJson, [])
+      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+    if (queryEmbedding.length === 0) {
+      throw new BadRequestException('QUERY_EMBEDDING_VECTOR_NOT_AVAILABLE');
+    }
+
+    const activeFilter = session.filterSnapshots[0] ?? null;
+    const filterRaw = activeFilter
+      ? fromJson<JsonRecord>(activeFilter.rawJson, {})
+      : { sortRule: 'price_asc', stockOnly: false };
+    const filterHash = this.hashFilter(filterRaw);
+    const cursor = cursorId
+      ? await this.prisma.candidatePaginationCursor.findUnique({ where: { id: cursorId } })
+      : await this.findActiveCursor(snapshot.id);
+    const usableCursor =
+      cursor ??
+      (await this.createPaginationCursorForSnapshot({
+        sessionId,
+        candidateSnapshotId: snapshot.id,
+        preprocessSnapshotId: preprocess.id,
+        filter: filterRaw,
+        offset: snapshot.items.length,
+        limit,
+        sortRule: this.toString(filterRaw.sortRule),
+      }));
+
+    this.assertCursorUsable({
+      cursor: usableCursor,
+      sessionId,
+      candidateSnapshotId: snapshot.id,
+      preprocessSnapshotId: preprocess.id,
+      filterHash,
+    });
+
+    const profile = session.profileSnapshot ? this.profileFromSnapshot(session.profileSnapshot) : null;
+    const keywords = session.profileSnapshot
+      ? fromJson<string[]>(session.profileSnapshot.keywordsJson, [])
+      : ['shoe'];
+
+    return {
+      session,
+      snapshot,
+      preprocess,
+      cursor: usableCursor,
+      profile,
+      keywords,
+      filterRaw,
+      queryEmbedding,
+      excludeProductKeys: this.extractReturnedProductKeys(snapshot.items),
+    };
+  }
+
+  private assertCursorUsable(input: {
+    cursor: {
+      sessionId: string;
+      candidateSnapshotId: string;
+      preprocessSnapshotId: string | null;
+      filterHash: string;
+      expiresAt: Date;
+    };
+    sessionId: string;
+    candidateSnapshotId: string;
+    preprocessSnapshotId: string;
+    filterHash: string;
+  }) {
+    if (input.cursor.sessionId !== input.sessionId) {
+      throw new BadRequestException('CANDIDATE_CURSOR_SESSION_MISMATCH');
+    }
+    if (input.cursor.candidateSnapshotId !== input.candidateSnapshotId) {
+      throw new GoneException('CANDIDATE_CURSOR_EXPIRED');
+    }
+    if (input.cursor.preprocessSnapshotId !== input.preprocessSnapshotId) {
+      throw new GoneException('CANDIDATE_CURSOR_EXPIRED');
+    }
+    if (input.cursor.filterHash !== input.filterHash) {
+      throw new GoneException('CANDIDATE_CURSOR_EXPIRED');
+    }
+    if (input.cursor.expiresAt.getTime() < Date.now()) {
+      throw new GoneException('CANDIDATE_CURSOR_EXPIRED');
+    }
+  }
+
+  private async findActiveCursor(candidateSnapshotId: string) {
+    return this.prisma.candidatePaginationCursor.findFirst({
+      where: {
+        candidateSnapshotId,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+  }
+
+  private buildCursorView(
+    cursor: {
+      id: string;
+      offset: number;
+      limit: number;
+      exhausted: boolean;
+      expiresAt: Date;
+    },
+    fromRank: number,
+    toRank: number,
+  ) {
+    return {
+      nextCursor: cursor.id,
+      hasMore: !cursor.exhausted,
+      offset: cursor.offset,
+      limit: cursor.limit,
+      returnedRange: {
+        from: fromRank,
+        to: toRank,
+      },
+      expiresAt: cursor.expiresAt.toISOString(),
+    };
+  }
+
+  private toCandidateCreateData(
+    snapshotId: string,
+    item: CandidateSeed,
+    rank: number,
+    pageIndex: number,
+  ) {
+    return {
+      id: createId('item'),
+      snapshotId,
+      title: item.title,
+      platformName: item.platformName,
+      amount: item.amount,
+      currency: item.currency,
+      shopName: item.shopName,
+      shopType: item.shopType,
+      stockStatus: item.stockStatus,
+      coverImageUrl: item.coverImageUrl,
+      productUrl: item.productUrl,
+      matchSummaryJson: toJsonString(item.matchSummary),
+      normalizedAttributesJson: toJsonString(item.normalizedAttributes),
+      rawPayloadJson: toJsonString(item.rawPayload),
+      recommendationReasonJson: toJsonArrayString(item.recommendationReason),
+      rank,
+      pageIndex,
+      productPoolKey: item.productPoolKey ?? this.extractProductPoolKeyFromRawPayload(item.rawPayload),
+    };
+  }
+
+  private extractReturnedProductKeys(items: CandidateItem[]) {
+    return items
+      .map((item) => item.productPoolKey ?? this.extractProductPoolKeyFromRawPayload(fromJson<JsonRecord>(item.rawPayloadJson, {})))
+      .filter((item): item is string => Boolean(item));
+  }
+
+  private extractProductPoolKeyFromRawPayload(rawPayload: JsonRecord) {
+    const source = this.asRecord(rawPayload.productPoolSource);
+    const productId = this.toString(source.productId);
+    if (!productId) return null;
+    const styleId = this.toString(source.styleId);
+    return `${productId}:${styleId ?? 'product'}`;
+  }
+
+  private profileFromSnapshot(snapshot: ProductProfileSnapshot): ProductProfileResult {
+    const raw = fromJson<JsonRecord>(snapshot.rawJson, {});
+    return {
+      category: snapshot.category,
+      brand: snapshot.brand,
+      modelLine: typeof raw.modelLine === 'string' ? raw.modelLine : null,
+      colorFamily: typeof raw.colorFamily === 'string' ? raw.colorFamily : null,
+      colorway: typeof raw.colorway === 'string' ? raw.colorway : null,
+      shoeType: typeof raw.shoeType === 'string' ? raw.shoeType : null,
+      size: snapshot.size,
+      color: snapshot.color,
+      styleTags: fromJson<string[]>(snapshot.styleTagsJson, []),
+      sceneTags: fromJson<string[]>(snapshot.sceneTagsJson, []),
+      keywords: fromJson<string[]>(snapshot.keywordsJson, []),
+      confidence: snapshot.confidence ?? 0,
+      raw,
+    };
+  }
+
+  private hashFilter(filter: Record<string, unknown>) {
+    return crypto.createHash('sha256').update(this.stableJson(filter)).digest('hex');
+  }
+
+  private stableJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map((item) => this.stableJson(item)).join(',')}]`;
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return `{${Object.keys(record)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${this.stableJson(record[key])}`)
+        .join(',')}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  private cursorExpiresAt() {
+    const hours = Number(process.env.CANDIDATE_CURSOR_TTL_HOURS ?? 24);
+    const ttlMs = Number.isFinite(hours) && hours > 0 ? hours * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    return new Date(Date.now() + ttlMs);
+  }
+
+  private normalizeLimit(value: unknown) {
+    if (value === undefined || value === null) return 30;
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed <= 0) throw new BadRequestException('INVALID_CANDIDATE_MORE_LIMIT');
+    return Math.max(1, Math.min(100, parsed));
   }
 
   private buildSortOptions() {

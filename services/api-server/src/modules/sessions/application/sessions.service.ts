@@ -15,6 +15,7 @@ import {
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
+import { CandidatesService } from '../../candidates/application/candidates.service';
 import { UserMemoryContextService } from '../../user-memory/application/user-memory-context.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
@@ -38,6 +39,7 @@ export class SessionsService {
     @Inject(SEARCH_PROVIDER)
     private readonly searchProvider: SearchProvider,
     private readonly fallbackService: FallbackService,
+    private readonly candidatesService: CandidatesService,
     private readonly userMemoryContext: UserMemoryContextService,
     private readonly queryImagePreprocess: QueryImagePreprocessService,
   ) {}
@@ -125,12 +127,20 @@ export class SessionsService {
           candidates: [],
           fallback: this.fallbackService.buildFallbackReason('SUBJECT_SELECTION_REQUIRED'),
         };
-    await this.writeCandidateSnapshot({
+    const candidateSnapshotId = await this.writeCandidateSnapshot({
       sessionId,
       turnIndex: 0,
       candidates: searchResult.candidates,
       fallback: searchResult.fallback,
       appliedFilter: initialFilter,
+    });
+    await this.candidatesService.createPaginationCursorForSnapshot({
+      sessionId,
+      candidateSnapshotId,
+      preprocessSnapshotId: preprocess.snapshot.id,
+      filter: initialFilter,
+      offset: searchResult.candidates.length,
+      sortRule: this.toString(initialFilter.sortRule),
     });
     await this.prisma.querySession.update({
       where: { id: sessionId },
@@ -278,6 +288,14 @@ export class SessionsService {
         subjectSelectionSnapshotId: preprocess.snapshot.id,
       },
     });
+    await this.candidatesService.createPaginationCursorForSnapshot({
+      sessionId,
+      candidateSnapshotId,
+      preprocessSnapshotId: preprocess.snapshot.id,
+      filter: filterRaw,
+      offset: searchResult.candidates.length,
+      sortRule: this.toString(filterRaw.sortRule),
+    });
     await this.prisma.querySession.update({
       where: { id: sessionId },
       data: {
@@ -361,7 +379,7 @@ export class SessionsService {
           fallbackReason: input.fallback?.reason ?? null,
         }),
         items: {
-          create: input.candidates.map((item) => ({
+          create: input.candidates.map((item, index) => ({
             id: createId('item'),
             title: item.title,
             platformName: item.platformName,
@@ -376,6 +394,9 @@ export class SessionsService {
             normalizedAttributesJson: toJsonString(item.normalizedAttributes),
             rawPayloadJson: toJsonString(item.rawPayload),
             recommendationReasonJson: toJsonArrayString(item.recommendationReason),
+            rank: index + 1,
+            pageIndex: 0,
+            productPoolKey: item.productPoolKey ?? this.extractProductPoolKeyFromRawPayload(item.rawPayload),
           })),
         },
       },
@@ -420,5 +441,23 @@ export class SessionsService {
       confidence: snapshot.confidence ?? 0,
       raw,
     };
+  }
+
+  private extractProductPoolKeyFromRawPayload(rawPayload: Record<string, unknown>) {
+    const source = this.asRecord(rawPayload.productPoolSource);
+    const productId = this.toString(source.productId);
+    if (!productId) return null;
+    const styleId = this.toString(source.styleId);
+    return `${productId}:${styleId ?? 'product'}`;
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
+  private toString(value: unknown) {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 }

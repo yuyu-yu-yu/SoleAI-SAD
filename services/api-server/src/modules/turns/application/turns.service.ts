@@ -48,7 +48,10 @@ export class TurnsService {
 
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
-      include: { profileSnapshot: true },
+      include: {
+        profileSnapshot: true,
+        queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+      },
     });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
@@ -79,13 +82,21 @@ export class TurnsService {
       schemaVersion: context.profileSchema.version,
       outputSchemaVersion: context.outputSchema.version,
     });
+    const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
+    const queryEmbedding = latestPreprocess
+      ? fromJson<number[]>(latestPreprocess.embeddingVectorJson, []).filter(
+          (value): value is number => typeof value === 'number' && Number.isFinite(value),
+        )
+      : [];
     const searchResult = await this.searchShoesWithFallback({
       keywords,
       filters: filterMerge.effectiveFilter,
       profile,
       assetId: session.assetId,
+      queryEmbedding: queryEmbedding.length > 0 ? queryEmbedding : undefined,
     });
     const { candidates, fallback } = searchResult;
+    const candidateSnapshotId = createId('cand_snap');
 
     await this.prisma.$transaction(async (tx) => {
       await tx.sessionTurn.create({
@@ -115,7 +126,7 @@ export class TurnsService {
 
       await tx.candidateSnapshot.create({
         data: {
-          id: createId('cand_snap'),
+          id: candidateSnapshotId,
           sessionId,
           turnIndex: nextTurnIndex,
           degraded: fallback !== null,
@@ -124,7 +135,7 @@ export class TurnsService {
             fallbackReason: fallback?.reason ?? null,
           }),
           items: {
-            create: candidates.map((item) => ({
+            create: candidates.map((item, index) => ({
               id: createId('item'),
               title: item.title,
               platformName: item.platformName,
@@ -139,6 +150,9 @@ export class TurnsService {
               normalizedAttributesJson: toJsonString(item.normalizedAttributes),
               rawPayloadJson: toJsonString(item.rawPayload),
               recommendationReasonJson: toJsonArrayString(item.recommendationReason),
+              rank: index + 1,
+              pageIndex: 0,
+              productPoolKey: item.productPoolKey ?? this.extractProductPoolKeyFromRawPayload(item.rawPayload),
             })),
           },
         },
@@ -184,6 +198,17 @@ export class TurnsService {
         });
       }
     });
+
+    if (latestPreprocess) {
+      await this.candidatesService.createPaginationCursorForSnapshot({
+        sessionId,
+        candidateSnapshotId,
+        preprocessSnapshotId: latestPreprocess.id,
+        filter: filterMerge.rawJson,
+        offset: candidates.length,
+        sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
+      });
+    }
 
     const summary = await this.conversationContext.maybeUpdateSummary({
       sessionId,
@@ -253,6 +278,7 @@ export class TurnsService {
     filters?: Record<string, unknown>;
     profile?: ProductProfileResult | null;
     assetId?: string;
+    queryEmbedding?: number[];
   }): Promise<SearchResult> {
     try {
       const candidates = await this.searchProvider.searchShoes(input);
@@ -269,6 +295,24 @@ export class TurnsService {
       if (error instanceof Error) throw error;
       throw new InternalServerErrorException('SEARCH_PROVIDER_UNAVAILABLE');
     }
+  }
+
+  private extractProductPoolKeyFromRawPayload(rawPayload: Record<string, unknown>) {
+    const source = this.asRecord(rawPayload.productPoolSource);
+    const productId = this.toString(source.productId);
+    if (!productId) return null;
+    const styleId = this.toString(source.styleId);
+    return `${productId}:${styleId ?? 'product'}`;
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
+  private toString(value: unknown) {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
   private buildProfileFromSnapshot(snapshot: {

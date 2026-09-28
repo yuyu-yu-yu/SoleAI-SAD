@@ -5,6 +5,7 @@ import { ProductProfileModule } from '../product-profile/product-profile.module'
 import { ProductPoolModule } from '../product-pool/product-pool.module';
 import { SearchModule } from '../search/search.module';
 import { FallbackModule } from '../fallback/fallback.module';
+import { CandidatesModule } from '../candidates/candidates.module';
 import { UserMemoryModule } from '../user-memory/user-memory.module';
 import { SessionsService } from './application/sessions.service';
 import { SearchEventsService } from './application/search-events.service';
@@ -19,6 +20,7 @@ import { SessionsController } from './controllers/sessions.controller';
     ProductPoolModule,
     SearchModule,
     FallbackModule,
+    CandidatesModule,
     UserMemoryModule,
   ],
   controllers: [SessionsController],
