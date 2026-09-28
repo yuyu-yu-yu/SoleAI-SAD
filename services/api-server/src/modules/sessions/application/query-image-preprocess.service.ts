@@ -144,6 +144,7 @@ export class QueryImagePreprocessService {
     embeddingModel: string | null;
     embeddingDimension: number | null;
     embeddingVectorHash: string | null;
+    embeddingVectorJson?: string;
     cropImageRefJson: string;
     rawJson: string;
     createdAt: Date;
@@ -197,6 +198,7 @@ export class QueryImagePreprocessService {
         embeddingModel: crop.embedding.modelName,
         embeddingDimension: crop.embedding.dimension,
         embeddingVectorHash: crop.embedding.vectorHash,
+        embeddingVectorJson: toJsonString(crop.embedding.vector),
         cropImageRefJson: toJsonString(crop.cropImageRef),
         rawJson: toJsonString({
           ...input.raw,
