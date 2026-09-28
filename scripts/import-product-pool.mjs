@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const args = parseArgs(process.argv.slice(2));
@@ -9,6 +10,8 @@ if (!args.file) {
   printUsage();
   process.exit(1);
 }
+
+loadDotEnv(path.resolve(args.envFile ?? '.env'));
 
 const inputPath = path.resolve(args.file);
 const baseUrl = trimTrailingSlash(args.baseUrl ?? process.env.API_BASE_URL ?? 'http://localhost:3000');
@@ -127,9 +130,13 @@ function normalizeProductPoolV2Product(product, index, payload) {
 }
 
 async function postJson(url, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  const maintenanceToken = args.maintenanceToken ?? process.env.MAINTENANCE_API_TOKEN;
+  if (maintenanceToken) headers['x-maintenance-token'] = maintenanceToken;
+
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
   return readJsonResponse(response);
@@ -159,6 +166,8 @@ function parseArgs(argv) {
     if (token === '--file' || token === '-f') parsed.file = argv[++index];
     else if (token === '--base-url') parsed.baseUrl = argv[++index];
     else if (token === '--out') parsed.out = argv[++index];
+    else if (token === '--env-file') parsed.envFile = argv[++index];
+    else if (token === '--maintenance-token') parsed.maintenanceToken = argv[++index];
     else if (token === '--dry-run') parsed.dryRun = true;
     else if (!parsed.file) parsed.file = token;
   }
@@ -171,7 +180,33 @@ Usage:
   node scripts/import-product-pool.mjs --file samples/product-pool/seed-products.json
   node scripts/import-product-pool.mjs --file samples/product-pool/generated/fake-shoe-product-pool-50.json --dry-run
   node scripts/import-product-pool.mjs --file input.json --base-url http://localhost:3000 --out normalized.json
+  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env
 `);
+}
+
+function loadDotEnv(envPath) {
+  try {
+    const content = readFileSync(envPath, 'utf8');
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const equalsIndex = trimmed.indexOf('=');
+      if (equalsIndex <= 0) continue;
+      const key = trimmed.slice(0, equalsIndex).trim();
+      let value = trimmed.slice(equalsIndex + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (!(key in process.env)) process.env[key] = value;
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      console.warn(`Could not load env file ${envPath}: ${error.message}`);
+    }
+  }
 }
 
 function trimTrailingSlash(value) {
