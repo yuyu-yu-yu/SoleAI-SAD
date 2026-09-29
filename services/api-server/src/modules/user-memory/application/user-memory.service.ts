@@ -1,28 +1,29 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, UserMemoryProposal } from '@prisma/client';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { createId } from '../../../common/utils/id';
-import { fromJson, toJsonString } from '../../../common/utils/json';
+import { toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { CreateUserProfileBlockDto, UpdateUserProfileBlockDto } from '../dto/user-memory.dto';
 import { UserProfileSchemaRegistryService } from './user-profile-schema-registry.service';
-
-const BLOCK_TYPES = new Set([
-  'identity_basic',
-  'body_measurements',
-  'size_profile',
-  'shopping_preferences',
-  'platform_preferences',
-  'brand_store_preferences',
-  'category_preferences',
-  'delivery_preferences',
-  'interaction_preferences',
-]);
+import {
+  USER_MEMORY_PAYLOAD_ADAPTER,
+  UserMemoryPayloadAdapter,
+  UserProfileIndexData,
+} from './user-memory-payload-adapter.interface';
+import {
+  USER_MEMORY_VIEW_ADAPTER,
+  UserMemoryViewAdapter,
+} from './user-memory-view-adapter.interface';
 
 @Injectable()
 export class UserMemoryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly schemaRegistry: UserProfileSchemaRegistryService,
+    @Inject(USER_MEMORY_PAYLOAD_ADAPTER)
+    private readonly payloadAdapter: UserMemoryPayloadAdapter,
+    @Inject(USER_MEMORY_VIEW_ADAPTER)
+    private readonly viewAdapter: UserMemoryViewAdapter,
   ) {}
 
   async getProfile(userId: string) {
@@ -31,27 +32,7 @@ export class UserMemoryService {
       orderBy: [{ scope: 'asc' }, { blockType: 'asc' }, { updatedAt: 'desc' }],
       include: { indexes: true },
     });
-    return {
-      userId,
-      blocks: blocks.map((block) => ({
-        blockId: block.id,
-        blockType: block.blockType,
-        scope: block.scope,
-        payload: fromJson<Record<string, unknown>>(block.payloadJson, {}),
-        source: block.source,
-        confidence: block.confidence,
-        sensitivity: block.sensitivity,
-        schemaVersion: block.schemaVersion,
-        status: block.status,
-        indexes: block.indexes.map((index) => ({
-          key: index.key,
-          value: index.value,
-          scope: index.scope,
-        })),
-        createdAt: block.createdAt.toISOString(),
-        updatedAt: block.updatedAt.toISOString(),
-      })),
-    };
+    return this.viewAdapter.toProfile(userId, blocks);
   }
 
   async getLocalShoeSizePreference(deviceId?: string) {
@@ -65,7 +46,7 @@ export class UserMemoryService {
       },
       orderBy: { updatedAt: 'desc' },
     });
-    const payload = block ? fromJson<Record<string, unknown>>(block.payloadJson, {}) : {};
+    const payload = block ? this.payloadAdapter.parsePayload(block.payloadJson) : {};
     return {
       userId,
       deviceId: this.normalizeDeviceId(deviceId),
@@ -113,12 +94,12 @@ export class UserMemoryService {
   }
 
   async createBlock(userId: string, dto: CreateUserProfileBlockDto) {
-    this.validateBlockInput(dto);
+    this.payloadAdapter.validateBlockInput(dto);
     const blockType = dto.blockType;
     const scope = dto.scope ?? 'global';
     const schemaVersion = this.schemaRegistry.getSchemaVersion({ blockType, scope });
     const payload = dto.payload;
-    const indexes = this.extractIndexes({
+    const indexes = this.payloadAdapter.extractIndexes({
       userId,
       blockId: '',
       blockType,
@@ -137,7 +118,7 @@ export class UserMemoryService {
           payloadJson: toJsonString(payload),
           source: dto.source ?? 'user_edit',
           confidence: dto.confidence ?? 1,
-          sensitivity: dto.sensitivity ?? this.inferSensitivity(blockType),
+          sensitivity: dto.sensitivity ?? this.payloadAdapter.inferSensitivity(blockType),
           schemaVersion,
         },
       });
@@ -152,7 +133,7 @@ export class UserMemoryService {
       return created;
     });
 
-    return this.toBlockView(block);
+    return this.viewAdapter.toBlockView(block);
   }
 
   async updateBlock(userId: string, blockId: string, dto: UpdateUserProfileBlockDto) {
@@ -163,10 +144,10 @@ export class UserMemoryService {
 
     const blockType = dto.blockType ?? existing.blockType;
     const scope = dto.scope ?? existing.scope;
-    const payload = dto.payload ?? fromJson<Record<string, unknown>>(existing.payloadJson, {});
-    this.validateBlockInput({ blockType, scope, payload, sensitivity: dto.sensitivity });
+    const payload = dto.payload ?? this.payloadAdapter.parsePayload(existing.payloadJson);
+    this.payloadAdapter.validateBlockInput({ blockType, scope, payload, sensitivity: dto.sensitivity });
     const schemaVersion = this.schemaRegistry.getSchemaVersion({ blockType, scope });
-    const indexes = this.extractIndexes({ userId, blockId, blockType, scope, payload });
+    const indexes = this.payloadAdapter.extractIndexes({ userId, blockId, blockType, scope, payload });
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.userProfileIndex.deleteMany({ where: { blockId } });
@@ -187,13 +168,13 @@ export class UserMemoryService {
         blockId,
         action: 'update_block',
         source: 'user_edit',
-        before: this.toBlockView(existing),
+        before: this.viewAdapter.toBlockView(existing),
         after: { blockType, scope, payload },
       });
       return result;
     });
 
-    return this.toBlockView(updated);
+    return this.viewAdapter.toBlockView(updated);
   }
 
   async deleteBlock(userId: string, blockId: string) {
@@ -209,7 +190,7 @@ export class UserMemoryService {
         blockId,
         action: 'delete_block',
         source: 'user_edit',
-        before: this.toBlockView(existing),
+        before: this.viewAdapter.toBlockView(existing),
       });
     });
     return { blockId, status: 'deleted' };
@@ -221,7 +202,7 @@ export class UserMemoryService {
       orderBy: [{ createdAt: 'desc' }],
       take: 100,
     });
-    return { items: proposals.map((proposal) => this.toProposalView(proposal)) };
+    return { items: proposals.map((proposal) => this.viewAdapter.toProposalView(proposal)) };
   }
 
   async confirmProposal(userId: string, proposalId: string) {
@@ -229,9 +210,9 @@ export class UserMemoryService {
       where: { id: proposalId, userId, status: 'pending' },
     });
     if (!proposal) throw new NotFoundException('USER_MEMORY_PROPOSAL_NOT_FOUND');
-    const payload = fromJson<Record<string, unknown>>(proposal.payloadJson, {});
+    const payload = this.payloadAdapter.parsePayload(proposal.payloadJson);
     const blockId = createId('profile_block');
-    const indexes = this.extractIndexes({
+    const indexes = this.payloadAdapter.extractIndexes({
       userId,
       blockId,
       blockType: proposal.blockType,
@@ -269,7 +250,10 @@ export class UserMemoryService {
       return created;
     });
 
-    return { proposal: { ...this.toProposalView(proposal), status: 'confirmed' }, block: this.toBlockView(block) };
+    return {
+      proposal: { ...this.viewAdapter.toProposalView(proposal), status: 'confirmed' },
+      block: this.viewAdapter.toBlockView(block),
+    };
   }
 
   async rejectProposal(userId: string, proposalId: string) {
@@ -284,7 +268,7 @@ export class UserMemoryService {
         proposalId,
         action: 'reject_proposal',
         source: 'user_confirmation',
-        before: this.toProposalView(proposal),
+        before: this.viewAdapter.toProposalView(proposal),
       });
     });
     return { proposalId, status: 'rejected' };
@@ -302,7 +286,7 @@ export class UserMemoryService {
     confidence?: number;
     sensitivity?: string;
   }) {
-    this.validateBlockInput({
+    this.payloadAdapter.validateBlockInput({
       blockType: input.blockType,
       scope: input.scope,
       payload: input.payload,
@@ -333,100 +317,16 @@ export class UserMemoryService {
         sourceText: input.sourceText,
         reason: input.reason,
         confidence: input.confidence ?? 0.75,
-        sensitivity: input.sensitivity ?? this.inferSensitivity(input.blockType),
+        sensitivity: input.sensitivity ?? this.payloadAdapter.inferSensitivity(input.blockType),
         schemaVersion,
       },
     });
-    return this.toProposalView(proposal);
-  }
-
-  private validateBlockInput(dto: {
-    blockType: string;
-    scope?: string;
-    payload: Record<string, unknown>;
-    sensitivity?: string;
-  }) {
-    if (!dto || typeof dto !== 'object') throw new BadRequestException('USER_PROFILE_BLOCK_BODY_REQUIRED');
-    if (!BLOCK_TYPES.has(dto.blockType)) throw new BadRequestException('USER_PROFILE_BLOCK_TYPE_UNSUPPORTED');
-    if (!dto.payload || typeof dto.payload !== 'object' || Array.isArray(dto.payload)) {
-      throw new BadRequestException('USER_PROFILE_BLOCK_PAYLOAD_REQUIRED');
-    }
-    if (dto.sensitivity && !['low', 'medium', 'high'].includes(dto.sensitivity)) {
-      throw new BadRequestException('USER_PROFILE_SENSITIVITY_INVALID');
-    }
-  }
-
-  private extractIndexes(input: {
-    userId: string;
-    blockId: string;
-    blockType: string;
-    scope: string;
-    payload: Record<string, unknown>;
-  }) {
-    const indexes: Array<{
-      id: string;
-      userId: string;
-      blockId: string;
-      key: string;
-      value: string;
-      scope: string;
-      blockType: string;
-    }> = [];
-    const add = (key: string, value: unknown) => {
-      if (
-        (typeof value === 'string' && value.length > 0) ||
-        (typeof value === 'number' && Number.isFinite(value)) ||
-        typeof value === 'boolean'
-      ) {
-        indexes.push({
-          id: createId('profile_idx'),
-          userId: input.userId,
-          blockId: input.blockId,
-          key,
-          value: String(value),
-          scope: input.scope,
-          blockType: input.blockType,
-        });
-      }
-    };
-    const addArray = (key: string, value: unknown) => {
-      if (!Array.isArray(value)) return;
-      value.forEach((item) => add(key, item));
-    };
-
-    addArray('preferredPlatform', input.payload.preferredPlatforms);
-    addArray('excludedPlatform', input.payload.excludedPlatforms);
-    addArray('favoriteBrand', input.payload.favoriteBrands);
-    addArray('dislikedBrand', input.payload.dislikedBrands);
-    addArray('trustedStore', input.payload.trustedStores);
-    addArray('blockedStore', input.payload.blockedStores);
-    addArray('preferredColor', input.payload.preferredColors);
-    addArray('preferredStyle', input.payload.preferredStyles);
-    add('shoeSize', input.payload.shoeSize);
-    add('heightCm', input.payload.heightCm);
-    add('weightKg', input.payload.weightKg);
-    add('chestCm', input.payload.chestCm);
-    add('waistCm', input.payload.waistCm);
-    add('hipCm', input.payload.hipCm);
-    add('footLength', input.payload.footLength);
-    add('footWidth', input.payload.footWidth);
-    add('city', input.payload.city);
-    add('maxDeliveryDays', input.payload.maxDeliveryDays);
-    add('responseStyle', input.payload.responseStyle);
-    return indexes;
+    return this.viewAdapter.toProposalView(proposal);
   }
 
   private async createIndexes(
     tx: Prisma.TransactionClient,
-    indexes: Array<{
-      id: string;
-      userId: string;
-      blockId: string;
-      key: string;
-      value: string;
-      scope: string;
-      blockType: string;
-    }>,
+    indexes: UserProfileIndexData[],
   ) {
     if (indexes.length === 0) return;
     await tx.userProfileIndex.createMany({ data: indexes });
@@ -456,58 +356,6 @@ export class UserMemoryService {
         afterJson: toJsonString(input.after ?? {}),
       },
     });
-  }
-
-  private toBlockView(block: {
-    id: string;
-    blockType: string;
-    scope: string;
-    payloadJson: string;
-    source: string;
-    confidence: number;
-    sensitivity: string;
-    schemaVersion: string;
-    status: string;
-    createdAt: Date;
-    updatedAt: Date;
-  }) {
-    return {
-      blockId: block.id,
-      blockType: block.blockType,
-      scope: block.scope,
-      payload: fromJson<Record<string, unknown>>(block.payloadJson, {}),
-      source: block.source,
-      confidence: block.confidence,
-      sensitivity: block.sensitivity,
-      schemaVersion: block.schemaVersion,
-      status: block.status,
-      createdAt: block.createdAt.toISOString(),
-      updatedAt: block.updatedAt.toISOString(),
-    };
-  }
-
-  private toProposalView(proposal: UserMemoryProposal) {
-    return {
-      proposalId: proposal.id,
-      userId: proposal.userId,
-      sessionId: proposal.sessionId,
-      turnIndex: proposal.turnIndex,
-      blockType: proposal.blockType,
-      scope: proposal.scope,
-      payload: fromJson<Record<string, unknown>>(proposal.payloadJson, {}),
-      sourceText: proposal.sourceText,
-      reason: proposal.reason,
-      status: proposal.status,
-      confidence: proposal.confidence,
-      sensitivity: proposal.sensitivity,
-      schemaVersion: proposal.schemaVersion,
-      createdAt: proposal.createdAt.toISOString(),
-      updatedAt: proposal.updatedAt.toISOString(),
-    };
-  }
-
-  private inferSensitivity(blockType: string) {
-    return blockType === 'body_measurements' || blockType === 'size_profile' ? 'high' : 'low';
   }
 
   private async ensureLocalPreferenceUser(deviceId?: string) {

@@ -7,8 +7,8 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
-import { toJsonArrayString, toJsonString, fromJson } from '../../../common/utils/json';
-import { MODEL_ADAPTER, ModelAdapter, ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import { toJsonArrayString, toJsonString } from '../../../common/utils/json';
+import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
   SEARCH_PROVIDER,
@@ -16,10 +16,26 @@ import {
 } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CandidatesService } from '../../candidates/application/candidates.service';
+import {
+  CANDIDATE_ITEM_ADAPTER,
+  CandidateItemAdapter,
+} from '../../candidates/application/candidate-item-adapter.interface';
+import {
+  CANDIDATE_SEARCH_CONTEXT_ADAPTER,
+  CandidateSearchContextAdapter,
+} from '../../candidates/application/candidate-search-context-adapter.interface';
 import { UserMemoryContextService } from '../../user-memory/application/user-memory-context.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
 import { QueryImagePreprocessService } from './query-image-preprocess.service';
+import {
+  SESSION_PRODUCT_PROFILE_ADAPTER,
+  SessionProductProfileAdapter,
+} from './session-product-profile-adapter.interface';
+import {
+  SESSION_VIEW_ADAPTER,
+  SessionViewAdapter,
+} from './session-view-adapter.interface';
 
 interface SearchResult {
   candidates: CandidateSeed[];
@@ -34,10 +50,16 @@ interface CreateSessionOptions {
 export class SessionsService {
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(MODEL_ADAPTER)
-    private readonly model: ModelAdapter,
+    @Inject(SESSION_PRODUCT_PROFILE_ADAPTER)
+    private readonly productProfileAdapter: SessionProductProfileAdapter,
+    @Inject(SESSION_VIEW_ADAPTER)
+    private readonly sessionViewAdapter: SessionViewAdapter,
     @Inject(SEARCH_PROVIDER)
     private readonly searchProvider: SearchProvider,
+    @Inject(CANDIDATE_ITEM_ADAPTER)
+    private readonly candidateItemAdapter: CandidateItemAdapter,
+    @Inject(CANDIDATE_SEARCH_CONTEXT_ADAPTER)
+    private readonly candidateSearchContextAdapter: CandidateSearchContextAdapter,
     private readonly fallbackService: FallbackService,
     private readonly candidatesService: CandidatesService,
     private readonly userMemoryContext: UserMemoryContextService,
@@ -51,8 +73,11 @@ export class SessionsService {
     if (!asset) throw new NotFoundException('IMAGE_ASSET_NOT_FOUND');
 
     const sessionId = createId('sess');
-    const profile = await this.model.identifyShoe({ assetId: dto.assetId });
     const category = dto.categoryHint ?? 'shoe';
+    const profile = await this.productProfileAdapter.identifyProductProfile({
+      assetId: dto.assetId,
+      categoryHint: category,
+    });
     const userMemoryFilter = options.userId
       ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
       : {};
@@ -167,71 +192,7 @@ export class SessionsService {
       },
     });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
-
-    const profile = session.profileSnapshot;
-    const profileRaw = profile ? fromJson<Record<string, unknown>>(profile.rawJson, {}) : {};
-    const activeFilter = session.filterSnapshots[0] ?? null;
-    const activeFilterRaw = activeFilter ? fromJson<Record<string, unknown>>(activeFilter.rawJson, {}) : {};
-    const candidateSnapshot = session.candidateSnapshots[0] ?? null;
-
-    return {
-      session: {
-        sessionId: session.id,
-        status: session.status,
-        stage: session.stage,
-        currentTurnIndex: session.currentTurnIndex,
-        entrySource: session.entrySource,
-        userId: session.userId,
-        startedAt: session.startedAt.toISOString(),
-        lastActiveAt: session.lastActiveAt.toISOString(),
-        degraded: session.degraded,
-      },
-      productProfile: profile
-        ? {
-            category: profile.category,
-            brand: profile.brand,
-            modelLine: typeof profileRaw.modelLine === 'string' ? profileRaw.modelLine : null,
-            colorFamily: typeof profileRaw.colorFamily === 'string' ? profileRaw.colorFamily : null,
-            colorway: typeof profileRaw.colorway === 'string' ? profileRaw.colorway : null,
-            shoeType: typeof profileRaw.shoeType === 'string' ? profileRaw.shoeType : null,
-            size: profile.size,
-            color: profile.color,
-            styleTags: fromJson<string[]>(profile.styleTagsJson, []),
-            sceneTags: fromJson<string[]>(profile.sceneTagsJson, []),
-            keywords: fromJson<string[]>(profile.keywordsJson, []),
-            confidence: profile.confidence,
-            raw: profileRaw,
-          }
-        : null,
-      queryImagePreprocess: session.queryImagePreprocessSnapshots[0]
-        ? this.queryImagePreprocess.formatSnapshot(session.queryImagePreprocessSnapshots[0])
-        : null,
-      activeFilter: activeFilter
-        ? {
-            priceMin: activeFilter.priceMin,
-            priceMax: activeFilter.priceMax,
-            platformsInclude: this.toStringArray(activeFilterRaw.platformsInclude),
-            platformsExclude: this.toStringArray(activeFilterRaw.platformsExclude),
-            excludedProductIds: this.toStringArray(activeFilterRaw.excludedProductIds),
-            excludedCandidateItemIds: this.toStringArray(activeFilterRaw.excludedCandidateItemIds),
-            timeConstraintDays: activeFilter.timeConstraintDays,
-            urgentDeliveryPreferred: activeFilter.urgentDeliveryPreferred,
-            stockOnly: activeFilter.stockOnly,
-            shopType: activeFilter.shopType,
-            color: activeFilter.color,
-            brand: activeFilter.brand,
-            platform: activeFilter.platform,
-            sortRule: activeFilter.sortRule,
-            raw: activeFilterRaw,
-          }
-        : null,
-      candidateSummary: candidateSnapshot
-        ? {
-            candidateSnapshotId: candidateSnapshot.id,
-            candidateCount: candidateSnapshot.items.length,
-          }
-        : null,
-    };
+    return this.sessionViewAdapter.toSessionDetail(session);
   }
 
   async updateSubjectSelection(sessionId: string, dto: UpdateSubjectSelectionDto) {
@@ -255,13 +216,11 @@ export class SessionsService {
     const asset = await this.prisma.imageAsset.findUnique({ where: { id: assetId } });
     if (!asset) throw new NotFoundException('IMAGE_ASSET_NOT_FOUND');
 
-    const profile = session.profileSnapshot
-      ? this.profileFromSnapshot(session.profileSnapshot)
-      : null;
+    const profile = this.candidateSearchContextAdapter.toProfile(
+      session.profileSnapshot,
+    );
     const activeFilter = session.filterSnapshots[0] ?? null;
-    const filterRaw = activeFilter
-      ? fromJson<Record<string, unknown>>(activeFilter.rawJson, {})
-      : { sortRule: 'price_asc', stockOnly: false };
+    const filterRaw = this.candidateSearchContextAdapter.toFilterRaw(activeFilter);
     const preprocess = await this.queryImagePreprocess.createUserSelection({
       sessionId,
       asset,
@@ -271,7 +230,9 @@ export class SessionsService {
     });
 
     const searchResult = await this.searchShoesWithFallback({
-      keywords: profile?.keywords ?? ['shoe'],
+      keywords: this.candidateSearchContextAdapter.toKeywords(
+        session.profileSnapshot,
+      ),
       profile: profile ?? undefined,
       assetId: asset.id,
       queryEmbedding: preprocess.queryEmbedding,
@@ -379,25 +340,13 @@ export class SessionsService {
           fallbackReason: input.fallback?.reason ?? null,
         }),
         items: {
-          create: input.candidates.map((item, index) => ({
-            id: createId('item'),
-            title: item.title,
-            platformName: item.platformName,
-            amount: item.amount,
-            currency: item.currency,
-            shopName: item.shopName,
-            shopType: item.shopType,
-            stockStatus: item.stockStatus,
-            coverImageUrl: item.coverImageUrl,
-            productUrl: item.productUrl,
-            matchSummaryJson: toJsonString(item.matchSummary),
-            normalizedAttributesJson: toJsonString(item.normalizedAttributes),
-            rawPayloadJson: toJsonString(item.rawPayload),
-            recommendationReasonJson: toJsonArrayString(item.recommendationReason),
-            rank: index + 1,
-            pageIndex: 0,
-            productPoolKey: item.productPoolKey ?? this.extractProductPoolKeyFromRawPayload(item.rawPayload),
-          })),
+          create: input.candidates.map((item, index) =>
+            this.candidateItemAdapter.toCandidateItemData({
+              item,
+              rank: index + 1,
+              pageIndex: 0,
+            }),
+          ),
         },
       },
     });
@@ -412,49 +361,6 @@ export class SessionsService {
       });
     }
     return candidateSnapshotId;
-  }
-
-  private profileFromSnapshot(snapshot: {
-    category: string;
-    brand: string | null;
-    size: string | null;
-    color: string | null;
-    keywordsJson: string;
-    styleTagsJson: string;
-    sceneTagsJson: string;
-    confidence: number | null;
-    rawJson: string;
-  }): ProductProfileResult {
-    const raw = fromJson<Record<string, unknown>>(snapshot.rawJson, {});
-    return {
-      category: snapshot.category,
-      brand: snapshot.brand,
-      modelLine: typeof raw.modelLine === 'string' ? raw.modelLine : null,
-      colorFamily: typeof raw.colorFamily === 'string' ? raw.colorFamily : null,
-      colorway: typeof raw.colorway === 'string' ? raw.colorway : null,
-      shoeType: typeof raw.shoeType === 'string' ? raw.shoeType : null,
-      size: snapshot.size,
-      color: snapshot.color,
-      styleTags: fromJson<string[]>(snapshot.styleTagsJson, []),
-      sceneTags: fromJson<string[]>(snapshot.sceneTagsJson, []),
-      keywords: fromJson<string[]>(snapshot.keywordsJson, []),
-      confidence: snapshot.confidence ?? 0,
-      raw,
-    };
-  }
-
-  private extractProductPoolKeyFromRawPayload(rawPayload: Record<string, unknown>) {
-    const source = this.asRecord(rawPayload.productPoolSource);
-    const productId = this.toString(source.productId);
-    if (!productId) return null;
-    const styleId = this.toString(source.styleId);
-    return `${productId}:${styleId ?? 'product'}`;
-  }
-
-  private asRecord(value: unknown): Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
   }
 
   private toString(value: unknown) {

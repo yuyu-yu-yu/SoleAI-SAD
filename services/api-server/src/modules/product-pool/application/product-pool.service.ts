@@ -8,44 +8,72 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, Product } from '@prisma/client';
-import { readFile } from 'fs/promises';
 import { createId } from '../../../common/utils/id';
-import { fromJson, toJsonString, toJsonArrayString } from '../../../common/utils/json';
+import { toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
-import { MODEL_ADAPTER, ModelAdapter, ProductTagResult } from '../../../adapters/model/model-adapter.interface';
+import { ProductTagResult } from '../../../adapters/model/model-adapter.interface';
 import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 import { EMBEDDING_PROVIDER } from './embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from './embedding-provider.interface';
-import { AnnSearchService } from './ann-search.service';
+import { ANN_SEARCH_PORT, AnnSearchPort } from './ann-search-port.interface';
 import {
-  IMAGE_EMBEDDING_PREPROCESSOR,
-  ImageEmbeddingPreprocessResult,
-  ImageEmbeddingPreprocessor,
-  ImageEmbeddingRole,
-} from './image-embedding-preprocessor.interface';
+  PRODUCT_BATCH_VIEW_ADAPTER,
+  ProductBatchViewAdapter,
+} from './product-batch-view-adapter.interface';
+import {
+  PRODUCT_IMAGE_EMBEDDING_ADAPTER,
+  ProductImageEmbeddingAdapter,
+} from './product-image-embedding-adapter.interface';
+import {
+  PRODUCT_IMAGE_CONTENT_ADAPTER,
+  ProductImageContent,
+  ProductImageContentAdapter,
+} from './product-image-content-adapter.interface';
+import {
+  PRODUCT_MODEL_TAGGING_ADAPTER,
+  ProductModelTaggingAdapter,
+} from './product-model-tagging-adapter.interface';
+import {
+  PRODUCT_RAW_PAYLOAD_ADAPTER,
+  ProductRawPayloadAdapter,
+} from './product-raw-payload-adapter.interface';
+import {
+  PRODUCT_SOURCE_TAG_ADAPTER,
+  ProductSourceTagAdapter,
+} from './product-source-tag-adapter.interface';
+import {
+  PRODUCT_PERSISTENCE_ADAPTER,
+  ProductPersistenceAdapter,
+} from './product-persistence-adapter.interface';
 import {
   ImportProductsDto,
   PRODUCT_PLATFORMS,
   PRODUCT_STOCK_STATUSES,
   ProductImportItemDto,
 } from '../dto/import-products.dto';
-
-interface ImageContent {
-  buffer: Buffer;
-  contentType: string;
-  filename: string;
-}
+import {
+  PRODUCT_IMPORT_ADAPTER,
+  ProductImportAdapter,
+} from './product-import-adapter.interface';
+import {
+  PRODUCT_IMPORT_BATCH_STATE_ADAPTER,
+  ProductImportBatchStateAdapter,
+} from './product-import-batch-state-adapter.interface';
+import {
+  PRODUCT_UPDATE_ADAPTER,
+  ProductUpdateAdapter,
+} from './product-update-adapter.interface';
+import {
+  PRODUCT_VIEW_ADAPTER,
+  ProductViewAdapter,
+} from './product-view-adapter.interface';
 
 interface ConsensusResult {
   accepted: boolean;
   status: string;
   tag: ProductTagResult;
   conflict: Record<string, unknown>;
-}
-
-interface EmbeddingWithPreprocess extends EmbeddingResult {
-  preprocess: ImageEmbeddingPreprocessResult;
 }
 
 interface ListProductsInput {
@@ -73,15 +101,34 @@ export class ProductPoolService implements OnApplicationBootstrap {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
-    private readonly annSearch: AnnSearchService,
-    @Inject(MODEL_ADAPTER)
-    private readonly model: ModelAdapter,
+    @Inject(ANN_SEARCH_PORT)
+    private readonly annSearch: AnnSearchPort,
+    @Inject(PRODUCT_BATCH_VIEW_ADAPTER)
+    private readonly productBatchViewAdapter: ProductBatchViewAdapter,
     @Inject(OBJECT_STORAGE_ADAPTER)
     private readonly storage: StorageAdapter,
     @Inject(EMBEDDING_PROVIDER)
     private readonly embeddingProvider: EmbeddingProvider,
-    @Inject(IMAGE_EMBEDDING_PREPROCESSOR)
-    private readonly imagePreprocessor: ImageEmbeddingPreprocessor,
+    @Inject(PRODUCT_IMAGE_EMBEDDING_ADAPTER)
+    private readonly productImageEmbeddingAdapter: ProductImageEmbeddingAdapter,
+    @Inject(PRODUCT_IMAGE_CONTENT_ADAPTER)
+    private readonly productImageContentAdapter: ProductImageContentAdapter,
+    @Inject(PRODUCT_MODEL_TAGGING_ADAPTER)
+    private readonly productModelTaggingAdapter: ProductModelTaggingAdapter,
+    @Inject(PRODUCT_RAW_PAYLOAD_ADAPTER)
+    private readonly productRawPayloadAdapter: ProductRawPayloadAdapter,
+    @Inject(PRODUCT_SOURCE_TAG_ADAPTER)
+    private readonly productSourceTagAdapter: ProductSourceTagAdapter,
+    @Inject(PRODUCT_PERSISTENCE_ADAPTER)
+    private readonly productPersistenceAdapter: ProductPersistenceAdapter,
+    @Inject(PRODUCT_IMPORT_ADAPTER)
+    private readonly productImportAdapter: ProductImportAdapter,
+    @Inject(PRODUCT_IMPORT_BATCH_STATE_ADAPTER)
+    private readonly productImportBatchStateAdapter: ProductImportBatchStateAdapter,
+    @Inject(PRODUCT_UPDATE_ADAPTER)
+    private readonly productUpdateAdapter: ProductUpdateAdapter,
+    @Inject(PRODUCT_VIEW_ADAPTER)
+    private readonly productViewAdapter: ProductViewAdapter,
   ) {}
 
   onApplicationBootstrap() {
@@ -91,26 +138,21 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   async importProducts(dto: ImportProductsDto) {
-    this.validateImportDto(dto);
+    const adapterResult = this.productImportAdapter.normalizeBatch(dto);
+    const normalizedDto = adapterResult.dto;
+    this.validateImportDto(normalizedDto);
 
     const batchId = createId('product_batch');
     await this.prisma.productImportBatch.create({
       data: {
         id: batchId,
-        batchSource: dto.batchSource,
+        batchSource: normalizedDto.batchSource,
         status: 'queued',
-        totalCount: dto.items.length,
-        rawJson: toJsonString({
-          schemaVersion: 'product_import_async_v1',
-          batchSource: dto.batchSource,
-          items: dto.items,
-          acceptedAt: new Date().toISOString(),
-          progress: {
-            succeededCount: 0,
-            failedCount: 0,
-            createdCount: 0,
-            updatedCount: 0,
-          },
+        totalCount: normalizedDto.items.length,
+        rawJson: this.productImportBatchStateAdapter.buildAcceptedRaw({
+          batchSource: normalizedDto.batchSource,
+          items: normalizedDto.items,
+          adapterMetadata: adapterResult.metadata,
         }),
       },
     });
@@ -119,13 +161,14 @@ export class ProductPoolService implements OnApplicationBootstrap {
 
     return {
       batchId,
-      batchSource: dto.batchSource,
-      totalCount: dto.items.length,
+      batchSource: normalizedDto.batchSource,
+      totalCount: normalizedDto.items.length,
       status: 'queued',
       accepted: true,
       mode: 'async',
       pollPath: `/api/v1/product-pool/batches/${batchId}`,
       duplicateStrategy: 'upsert_by_platform_externalId',
+      adapter: adapterResult.metadata,
     };
   }
 
@@ -144,15 +187,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
       totalProducts,
       searchableProducts,
       embeddingCount,
-      recentBatches: batches.map((batch) => ({
-        batchId: batch.id,
-        batchSource: batch.batchSource,
-        status: batch.status,
-        totalCount: batch.totalCount,
-        succeededCount: batch.succeededCount,
-        failedCount: batch.failedCount,
-        createdAt: batch.createdAt.toISOString(),
-      })),
+      recentBatches: batches.map((batch) =>
+        this.productBatchViewAdapter.toRecentBatch(batch),
+      ),
     };
   }
 
@@ -303,12 +340,14 @@ export class ProductPoolService implements OnApplicationBootstrap {
 
     return {
       ...summary,
-      raw: this.summarizeBatchRaw(batch.rawJson),
-      auditStatusCounts: auditStatusRows.map((row) => ({
-        status: row.status,
-        count: row._count.status,
-      })),
-      products: products.map((product) => this.formatProductListItem(product)),
+      raw: this.productBatchViewAdapter.summarizeRaw(batch.rawJson),
+      auditStatusCounts: this.productBatchViewAdapter.toAuditStatusCounts(
+        auditStatusRows.map((row) => ({
+          status: row.status,
+          count: row._count.status,
+        })),
+      ),
+      products: products.map((product) => this.productViewAdapter.toListItem(product)),
     };
   }
 
@@ -317,8 +356,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       where: { id: batchId },
     });
     if (!batch) throw new NotFoundException('PRODUCT_IMPORT_BATCH_NOT_FOUND');
-    const raw = fromJson<Record<string, unknown>>(batch.rawJson, {});
-    if (!Array.isArray(raw.items) || raw.items.length === 0) {
+    if (!this.productImportBatchStateAdapter.hasImportItems(batch.rawJson)) {
       throw new BadRequestException('PRODUCT_IMPORT_BATCH_ITEMS_NOT_AVAILABLE');
     }
 
@@ -328,16 +366,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
         status: 'queued',
         succeededCount: 0,
         failedCount: 0,
-        rawJson: toJsonString({
-          ...raw,
-          retriedAt: new Date().toISOString(),
-          progress: {
-            succeededCount: 0,
-            failedCount: 0,
-            createdCount: 0,
-            updatedCount: 0,
-          },
-        }),
+        rawJson: this.productImportBatchStateAdapter.buildRetryRaw(batch.rawJson),
       },
     });
     this.scheduleImportBatch(batchId);
@@ -375,7 +404,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       total,
       limit,
       offset,
-      items: products.map((product) => this.formatProductListItem(product)),
+      items: products.map((product) => this.productViewAdapter.toListItem(product)),
     };
   }
 
@@ -395,54 +424,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     });
     if (!product) throw new NotFoundException('PRODUCT_NOT_FOUND');
 
-    return {
-      ...this.formatProductListItem({
-        ...product,
-        _count: {
-          embeddings: product.embeddings.length,
-          tagAudits: product.tagAudits.length,
-        },
-      }),
-      externalId: product.externalId,
-      importBatch: product.importBatch
-        ? {
-            batchId: product.importBatch.id,
-            batchSource: product.importBatch.batchSource,
-            status: product.importBatch.status,
-            createdAt: product.importBatch.createdAt.toISOString(),
-          }
-        : null,
-      normalizedTags: fromJson<Record<string, unknown>>(
-        product.normalizedTagsJson,
-        {},
-      ),
-      keywords: fromJson<string[]>(product.keywordsJson, []),
-      rawPayload: fromJson<Record<string, unknown>>(product.rawPayloadJson, {}),
-      embeddings: product.embeddings.map((embedding) => ({
-        embeddingId: embedding.id,
-        styleId: embedding.styleId,
-        imageRole: embedding.imageRole,
-        sourceImageUrl: embedding.sourceImageUrl,
-        imageBucketGroup: embedding.imageBucketGroup,
-        imageObjectKey: embedding.imageObjectKey,
-        provider: embedding.provider,
-        modelName: embedding.modelName,
-        dimension: embedding.dimension,
-        vectorHash: embedding.vectorHash,
-        qualityScore: embedding.qualityScore,
-        preprocess: fromJson<Record<string, unknown>>(embedding.preprocessJson, {}),
-        createdAt: embedding.createdAt.toISOString(),
-      })),
-      tagAudits: product.tagAudits.map((audit) => ({
-        auditId: audit.id,
-        status: audit.status,
-        modelA: fromJson<Record<string, unknown>>(audit.modelAJson, {}),
-        modelB: fromJson<Record<string, unknown>>(audit.modelBJson, {}),
-        consensus: fromJson<Record<string, unknown>>(audit.consensusJson, {}),
-        conflict: fromJson<Record<string, unknown>>(audit.conflictJson, {}),
-        createdAt: audit.createdAt.toISOString(),
-      })),
-    };
+    return this.productViewAdapter.toDetail(product);
   }
 
   async updateProduct(productId: string, body: Record<string, unknown>) {
@@ -452,7 +434,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     });
     if (!existing) throw new NotFoundException('PRODUCT_NOT_FOUND');
 
-    const data = this.buildProductUpdateData(body);
+    const data = this.productUpdateAdapter.toProductUpdateData(body);
     if (Object.keys(data).length === 0) {
       throw new BadRequestException('PRODUCT_UPDATE_FIELDS_REQUIRED');
     }
@@ -720,27 +702,24 @@ export class ProductPoolService implements OnApplicationBootstrap {
     if (!batch) return;
     if (!['queued', 'processing'].includes(batch.status)) return;
 
-    const raw = fromJson<Record<string, unknown>>(batch.rawJson, {});
-    const items = Array.isArray(raw.items)
-      ? (raw.items as ProductImportItemDto[])
-      : [];
+    const items = this.productImportBatchStateAdapter.normalizeItemsForProcessing({
+      batchSource: batch.batchSource,
+      rawJson: batch.rawJson,
+    });
     if (items.length === 0) {
       await this.prisma.productImportBatch.update({
         where: { id: batchId },
         data: {
           status: 'failed',
-          rawJson: toJsonString({
-            ...raw,
-            failedAt: new Date().toISOString(),
-            failureReason: 'PRODUCT_IMPORT_BATCH_ITEMS_NOT_AVAILABLE',
-          }),
+          rawJson: this.productImportBatchStateAdapter.buildItemsUnavailableFailureRaw(
+            batch.rawJson,
+          ),
         },
       });
       return;
     }
 
-    const startedAt =
-      typeof raw.startedAt === 'string' ? raw.startedAt : new Date().toISOString();
+    const startedAt = this.productImportBatchStateAdapter.getStartedAt(batch.rawJson);
     await this.prisma.productImportBatch.update({
       where: { id: batchId },
       data: {
@@ -748,15 +727,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
         totalCount: items.length,
         succeededCount: 0,
         failedCount: 0,
-        rawJson: toJsonString({
-          ...raw,
+        rawJson: this.productImportBatchStateAdapter.buildProcessingRaw({
+          rawJson: batch.rawJson,
           startedAt,
-          progress: {
-            succeededCount: 0,
-            failedCount: 0,
-            createdCount: 0,
-            updatedCount: 0,
-          },
         }),
       },
     });
@@ -794,8 +767,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
         data: {
           succeededCount,
           failedCount,
-          rawJson: toJsonString({
-            ...raw,
+          rawJson: this.productImportBatchStateAdapter.buildProgressRaw({
+            rawJson: batch.rawJson,
             startedAt,
             progress: {
               succeededCount,
@@ -817,8 +790,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
         status: failedCount > 0 ? 'completed_with_errors' : 'completed',
         succeededCount,
         failedCount,
-        rawJson: toJsonString({
-          ...raw,
+        rawJson: this.productImportBatchStateAdapter.buildCompletedRaw({
+          rawJson: batch.rawJson,
           startedAt,
           completedAt,
           progress: {
@@ -861,23 +834,12 @@ export class ProductPoolService implements OnApplicationBootstrap {
       }),
     ]);
 
-    return {
-      batchId: batch.id,
-      batchSource: batch.batchSource,
-      status: batch.status,
-      totalCount: batch.totalCount,
-      succeededCount: batch.succeededCount,
-      failedCount: batch.failedCount,
+    return this.productBatchViewAdapter.toBatchSummary(batch, {
       productCount,
       searchableProductCount,
       productsWithEmbeddingCount,
       embeddingCount,
-      embeddingCoverage:
-        productCount > 0
-          ? Number((productsWithEmbeddingCount / productCount).toFixed(4))
-          : 0,
-      createdAt: batch.createdAt.toISOString(),
-    };
+    });
   }
 
   private buildProductWhere(input: ListProductsInput): Prisma.ProductWhereInput {
@@ -905,145 +867,6 @@ export class ProductPoolService implements OnApplicationBootstrap {
           }
         : {}),
     };
-  }
-
-  private summarizeBatchRaw(rawJson: string) {
-    const raw = fromJson<Record<string, unknown>>(rawJson, {});
-    const items = Array.isArray(raw.items) ? raw.items : [];
-    const summarized = { ...raw };
-    delete summarized.items;
-    return {
-      ...summarized,
-      itemCount: items.length,
-    };
-  }
-
-  private formatProductListItem(
-    product: Product & {
-      _count?: { embeddings?: number; tagAudits?: number };
-    },
-  ) {
-    const embeddingCount = product._count?.embeddings ?? 0;
-    return {
-      productId: product.id,
-      importBatchId: product.importBatchId,
-      externalId: product.externalId,
-      platform: product.platform,
-      title: product.title,
-      price: { amount: product.priceAmount, currency: product.currency },
-      stockStatus: product.stockStatus,
-      shopName: product.shopName,
-      shopType: product.shopType,
-      productUrl: product.productUrl,
-      imageUrl: product.imagePublicUrl ?? product.sourceImageUrl,
-      imageRef:
-        product.imageBucketGroup && product.imageObjectKey
-          ? {
-              bucketGroup: product.imageBucketGroup,
-              objectKey: product.imageObjectKey,
-            }
-          : null,
-      tagStatus: product.tagStatus,
-      tagConfidence: product.tagConfidence,
-      brand: product.brand,
-      category: product.category,
-      modelLine: product.modelLine,
-      colorFamily: product.colorFamily,
-      colorway: product.colorway,
-      shoeType: product.shoeType,
-      embeddingReady: embeddingCount > 0,
-      counts: {
-        embeddings: embeddingCount,
-        tagAudits: product._count?.tagAudits ?? 0,
-      },
-      createdAt: product.createdAt.toISOString(),
-      updatedAt: product.updatedAt.toISOString(),
-    };
-  }
-
-  private buildProductUpdateData(body: Record<string, unknown>) {
-    const data: Record<string, unknown> = {};
-    const stringFields = [
-      'title',
-      'priceAmount',
-      'currency',
-      'shopName',
-      'shopType',
-      'productUrl',
-      'sourceImageUrl',
-      'imagePublicUrl',
-      'tagStatus',
-      'brand',
-      'category',
-      'modelLine',
-      'colorFamily',
-      'colorway',
-      'shoeType',
-    ];
-
-    if ('price' in body && !('priceAmount' in body)) {
-      const price = this.readString(body.price);
-      if (!price) throw new BadRequestException('PRODUCT_UPDATE_PRICE_INVALID');
-      data.priceAmount = price;
-    }
-
-    if ('stockStatus' in body) {
-      const stockStatus = this.readString(body.stockStatus);
-      if (!stockStatus || !PRODUCT_STOCK_STATUSES.includes(stockStatus as ProductImportItemDto['stockStatus'])) {
-        throw new BadRequestException('PRODUCT_UPDATE_STOCK_STATUS_INVALID');
-      }
-      data.stockStatus = stockStatus;
-    }
-
-    for (const field of stringFields) {
-      if (!(field in body)) continue;
-      const value = body[field];
-      if (value === null) {
-        if (['title', 'priceAmount', 'currency', 'productUrl', 'tagStatus'].includes(field)) {
-          throw new BadRequestException(`PRODUCT_UPDATE_${field.toUpperCase()}_INVALID`);
-        }
-        data[field] = null;
-        continue;
-      }
-      const stringValue = this.readString(value);
-      if (!stringValue) {
-        throw new BadRequestException(`PRODUCT_UPDATE_${field.toUpperCase()}_INVALID`);
-      }
-      data[field] = stringValue;
-    }
-
-    if ('keywords' in body) {
-      if (!Array.isArray(body.keywords)) {
-        throw new BadRequestException('PRODUCT_UPDATE_KEYWORDS_INVALID');
-      }
-      data.keywordsJson = toJsonArrayString(
-        body.keywords.filter((item): item is string => typeof item === 'string' && item.length > 0),
-      );
-    }
-
-    if ('normalizedTags' in body) {
-      if (!this.isRecord(body.normalizedTags)) {
-        throw new BadRequestException('PRODUCT_UPDATE_NORMALIZED_TAGS_INVALID');
-      }
-      data.normalizedTagsJson = toJsonString(body.normalizedTags);
-    }
-
-    if ('rawPayload' in body) {
-      if (!this.isRecord(body.rawPayload)) {
-        throw new BadRequestException('PRODUCT_UPDATE_RAW_PAYLOAD_INVALID');
-      }
-      data.rawPayloadJson = toJsonString(body.rawPayload);
-    }
-
-    if ('tagConfidence' in body) {
-      const value = this.toOptionalNumber(body.tagConfidence);
-      if (value === null || value < 0 || value > 1) {
-        throw new BadRequestException('PRODUCT_UPDATE_TAG_CONFIDENCE_INVALID');
-      }
-      data.tagConfidence = value;
-    }
-
-    return data as Prisma.ProductUpdateInput;
   }
 
   private async importOneProduct(batchId: string, item: ProductImportItemDto) {
@@ -1082,46 +905,21 @@ export class ProductPoolService implements OnApplicationBootstrap {
       imageUrl: signedImageUrl ?? item.imageUrl ?? null,
       rawPayload: item.rawPayload,
     };
-    const sourceTag = this.buildTagFromSourceAttributes(item);
-    const modelA = sourceTag ?? (await this.model.tagProduct(tagInput));
+    const sourceTag =
+      this.productSourceTagAdapter.buildTagFromSourceAttributes(item);
+    const modelA =
+      sourceTag ?? (await this.productModelTaggingAdapter.tagProduct(tagInput));
     const consensus = sourceTag
       ? this.buildSourceAttributeConsensus(sourceTag)
       : this.buildConsensus(modelA);
 
-    const productData = {
-      importBatchId: batchId,
-      externalId: item.externalId,
-      platform: item.platform,
-      title: item.title,
-      priceAmount: item.price,
-      currency: item.currency,
-      stockStatus: item.stockStatus,
-      shopName: item.shopName,
-      shopType: item.shopType,
-      productUrl: item.productUrl,
-      sourceImageUrl: this.resolveSourceImageUrl(item),
-      imageBucketGroup: storedImage?.bucketGroup,
-      imageObjectKey: storedImage?.objectKey,
-      imagePublicUrl: storedImage?.publicUrl,
+    const productData = this.productPersistenceAdapter.buildProductUpsertData({
+      batchId,
+      item,
+      storedImage,
+      consensus,
       tagStatus: consensus.accepted ? 'verified' : 'review_needed',
-      brand: consensus.tag.brand,
-      category: consensus.tag.category,
-      modelLine: consensus.tag.modelLine,
-      colorFamily: consensus.tag.colorFamily,
-      colorway: consensus.tag.colorway,
-      shoeType: consensus.tag.shoeType,
-      keywordsJson: toJsonArrayString(consensus.tag.keywords),
-      normalizedTagsJson: toJsonString({
-        category: consensus.tag.category,
-        brand: consensus.tag.brand,
-        modelLine: consensus.tag.modelLine,
-        colorFamily: consensus.tag.colorFamily,
-        colorway: consensus.tag.colorway,
-        shoeType: consensus.tag.shoeType,
-      }),
-      rawPayloadJson: toJsonString(item.rawPayload ?? {}),
-      tagConfidence: consensus.tag.confidence,
-    };
+    });
 
     if (existingProduct) {
       await this.prisma.productImageEmbedding.deleteMany({
@@ -1142,25 +940,13 @@ export class ProductPoolService implements OnApplicationBootstrap {
         });
 
     await this.prisma.productTagAudit.create({
-      data: {
-        id: createId('product_audit'),
+      data: this.productPersistenceAdapter.buildTagAuditCreateData({
         productId: product.id,
-        importBatchId: batchId,
-        status: consensus.status,
-        modelAJson: toJsonString(
-          sourceTag
-            ? { source: 'rawPayload.attributes', result: sourceTag }
-            : modelA,
-        ),
-        modelBJson: toJsonString({
-          skipped: true,
-          reason: sourceTag
-            ? 'source_attributes_already_normalized'
-            : 'final_link_uses_single_real_vision_model',
-        }),
-        consensusJson: toJsonString(consensus.tag),
-        conflictJson: toJsonString(consensus.conflict),
-      },
+        batchId,
+        sourceTag,
+        modelTag: modelA,
+        consensus,
+      }),
     });
 
     if (consensus.accepted) {
@@ -1210,7 +996,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
 
     try {
       const embedding = imageUrl
-        ? await this.embedImageForVector({
+        ? await this.productImageEmbeddingAdapter.embedImageForVector({
             imageUrl,
             textHint,
             tags,
@@ -1223,22 +1009,15 @@ export class ProductPoolService implements OnApplicationBootstrap {
           });
 
       await this.prisma.productImageEmbedding.create({
-        data: {
-          id: createId('product_emb'),
+        data: this.productImageEmbeddingAdapter.buildCreateData({
           productId: input.productId,
-          styleId: null,
           imageRole: 'main',
           sourceImageUrl: input.item.imageUrl ?? null,
           imageBucketGroup: input.storedImage?.bucketGroup ?? null,
           imageObjectKey: input.storedImage?.objectKey ?? null,
-          provider: embedding.provider,
-          modelName: embedding.modelName,
-          dimension: embedding.dimension,
-          vectorJson: JSON.stringify(embedding.vector),
-          vectorHash: embedding.vectorHash,
+          embedding,
           qualityScore: imageUrl ? 1 : 0.4,
-          preprocessJson: toJsonString(this.buildOptionalPreprocessMetadata(embedding)),
-        },
+        }),
       });
     } catch (error) {
       await this.prisma.productTagAudit.create({
@@ -1259,7 +1038,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
     item: ProductImportItemDto;
     tag: ProductTagResult;
   }) {
-    const styleImages = this.extractStyleImages(input.item.rawPayload).slice(0, 12);
+    const styleImages = this.productRawPayloadAdapter
+      .extractStyleImages(input.item.rawPayload)
+      .slice(0, 12);
     if (styleImages.length === 0) return;
 
     const baseText = this.buildEmbeddingText({
@@ -1286,7 +1067,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
           signedStyleImageUrl && !signedStyleImageUrl.startsWith('mock://')
             ? signedStyleImageUrl
             : styleImage.imageUrl;
-        const embedding = await this.embedImageForVector({
+        const embedding = await this.productImageEmbeddingAdapter.embedImageForVector({
           imageUrl,
           textHint: [baseText, styleImage.styleName].filter(Boolean).join(' '),
           tags: {
@@ -1304,22 +1085,16 @@ export class ProductPoolService implements OnApplicationBootstrap {
         });
 
         await this.prisma.productImageEmbedding.create({
-          data: {
-            id: createId('product_emb'),
+          data: this.productImageEmbeddingAdapter.buildCreateData({
             productId: input.productId,
             styleId: styleImage.styleId,
             imageRole: 'style',
             sourceImageUrl: styleImage.imageUrl,
             imageBucketGroup: storedStyleImage?.bucketGroup ?? null,
             imageObjectKey: storedStyleImage?.objectKey ?? null,
-            provider: embedding.provider,
-            modelName: embedding.modelName,
-            dimension: embedding.dimension,
-            vectorJson: JSON.stringify(embedding.vector),
-            vectorHash: embedding.vectorHash,
+            embedding,
             qualityScore: 0.85,
-            preprocessJson: toJsonString(this.buildPreprocessMetadata(embedding.preprocess)),
-          },
+          }),
         });
       } catch (error) {
         await this.prisma.productTagAudit.create({
@@ -1338,8 +1113,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   private async createEmbeddingsForExistingProduct(product: Product) {
-    const rawPayload = fromJson<Record<string, unknown>>(product.rawPayloadJson, {});
-    const tag = this.productTagFromProduct(product);
+    const tag = this.productSourceTagAdapter.buildTagFromProduct(product);
     const baseText = this.buildEmbeddingText({
       title: product.title,
       platform: product.platform,
@@ -1358,7 +1132,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     }
 
     const created: EmbeddingResult[] = [];
-    const mainEmbedding = await this.embedImageForVector({
+    const mainEmbedding = await this.productImageEmbeddingAdapter.embedImageForVector({
       imageUrl: mainImageUrl,
       textHint: baseText,
       tags,
@@ -1366,26 +1140,21 @@ export class ProductPoolService implements OnApplicationBootstrap {
       productId: product.id,
     });
     await this.prisma.productImageEmbedding.create({
-      data: {
-        id: createId('product_emb'),
+      data: this.productImageEmbeddingAdapter.buildCreateData({
         productId: product.id,
-        styleId: null,
         imageRole: 'main',
         sourceImageUrl: product.sourceImageUrl,
         imageBucketGroup: product.imageBucketGroup,
         imageObjectKey: product.imageObjectKey,
-        provider: mainEmbedding.provider,
-        modelName: mainEmbedding.modelName,
-        dimension: mainEmbedding.dimension,
-        vectorJson: JSON.stringify(mainEmbedding.vector),
-        vectorHash: mainEmbedding.vectorHash,
+        embedding: mainEmbedding,
         qualityScore: 1,
-        preprocessJson: toJsonString(this.buildPreprocessMetadata(mainEmbedding.preprocess)),
-      },
+      }),
     });
     created.push(mainEmbedding);
 
-    for (const styleImage of this.extractStyleImages(rawPayload).slice(0, 12)) {
+    for (const styleImage of this.productRawPayloadAdapter
+      .extractStyleImagesFromJson(product.rawPayloadJson)
+      .slice(0, 12)) {
       const storedStyleImage = await this.storeStyleImage({
         productId: product.id,
         styleId: styleImage.styleId,
@@ -1401,7 +1170,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       const imageUrl = signedStyleImageUrl && !signedStyleImageUrl.startsWith('mock://')
         ? signedStyleImageUrl
         : styleImage.imageUrl;
-      const embedding = await this.embedImageForVector({
+      const embedding = await this.productImageEmbeddingAdapter.embedImageForVector({
         imageUrl,
         textHint: [baseText, styleImage.styleName].filter(Boolean).join(' '),
         tags: {
@@ -1414,93 +1183,21 @@ export class ProductPoolService implements OnApplicationBootstrap {
         styleId: styleImage.styleId,
       });
       await this.prisma.productImageEmbedding.create({
-        data: {
-          id: createId('product_emb'),
+        data: this.productImageEmbeddingAdapter.buildCreateData({
           productId: product.id,
           styleId: styleImage.styleId,
           imageRole: 'style',
           sourceImageUrl: styleImage.imageUrl,
           imageBucketGroup: storedStyleImage?.bucketGroup ?? null,
           imageObjectKey: storedStyleImage?.objectKey ?? null,
-          provider: embedding.provider,
-          modelName: embedding.modelName,
-          dimension: embedding.dimension,
-          vectorJson: JSON.stringify(embedding.vector),
-          vectorHash: embedding.vectorHash,
+          embedding,
           qualityScore: 0.85,
-          preprocessJson: toJsonString(this.buildPreprocessMetadata(embedding.preprocess)),
-        },
+        }),
       });
       created.push(embedding);
     }
 
     return created;
-  }
-
-  private async embedImageForVector(input: {
-    imageUrl: string;
-    textHint: string;
-    tags: Record<string, unknown>;
-    role: ImageEmbeddingRole;
-    productId?: string | null;
-    styleId?: string | null;
-  }): Promise<EmbeddingWithPreprocess> {
-    const preprocessed = await this.imagePreprocessor.preprocess({
-      imageUrl: input.imageUrl,
-      role: input.role,
-      productId: input.productId ?? null,
-      styleId: input.styleId ?? null,
-      tags: input.tags,
-    });
-
-    const embedding = await this.embeddingProvider.embedImage({
-      imageUrl: preprocessed.embeddingImageUrl,
-      textHint: input.textHint,
-      tags: {
-        ...input.tags,
-        embeddingPreprocess: {
-          strategy: preprocessed.strategy,
-          usedOriginalImage: preprocessed.usedOriginalImage,
-          metadata: preprocessed.metadata,
-        },
-      },
-    });
-
-    return {
-      ...embedding,
-      preprocess: preprocessed,
-    };
-  }
-
-  private buildPreprocessMetadata(preprocess: ImageEmbeddingPreprocessResult) {
-    return {
-      strategy: preprocess.strategy,
-      usedOriginalImage: preprocess.usedOriginalImage,
-      metadata: preprocess.metadata,
-    };
-  }
-
-  private buildOptionalPreprocessMetadata(embedding: EmbeddingResult | EmbeddingWithPreprocess) {
-    if ('preprocess' in embedding) return this.buildPreprocessMetadata(embedding.preprocess);
-    return {
-      strategy: 'text_embedding_no_image',
-      usedOriginalImage: true,
-      metadata: {},
-    };
-  }
-
-  private productTagFromProduct(product: Product): ProductTagResult {
-    return {
-      category: product.category ?? 'shoe',
-      brand: product.brand,
-      modelLine: product.modelLine,
-      colorFamily: product.colorFamily,
-      colorway: product.colorway,
-      shoeType: product.shoeType,
-      keywords: fromJson<string[]>(product.keywordsJson, []),
-      confidence: product.tagConfidence ?? 0,
-      raw: fromJson<Record<string, unknown>>(product.normalizedTagsJson, {}),
-    };
   }
 
   private async resolveProductImageUrl(product: Product) {
@@ -1645,26 +1342,14 @@ export class ProductPoolService implements OnApplicationBootstrap {
     }
   }
 
-  private async loadImageContent(item: ProductImportItemDto): Promise<ImageContent | null> {
-    if (item.imageDataBase64) {
-      return {
-        buffer: Buffer.from(item.imageDataBase64, 'base64'),
-        contentType: item.imageContentType ?? 'image/jpeg',
-        filename: `${item.externalId ?? 'product'}.jpg`,
-      };
-    }
-
-    if (item.localImagePath) {
-      return {
-        buffer: await readFile(item.localImagePath),
-        contentType: item.imageContentType ?? 'image/jpeg',
-        filename: item.localImagePath.split(/[\\/]/).pop() ?? 'product.jpg',
-      };
-    }
-
-    if (!item.imageUrl) return null;
-
-    return this.loadImageFromUrl(item.imageUrl, `${item.externalId ?? 'product'}.jpg`, item.imageContentType);
+  private async loadImageContent(item: ProductImportItemDto): Promise<ProductImageContent | null> {
+    return this.productImageContentAdapter.loadImageContent({
+      imageDataBase64: item.imageDataBase64,
+      localImagePath: item.localImagePath,
+      imageUrl: item.imageUrl,
+      contentType: item.imageContentType,
+      filename: `${item.externalId ?? 'product'}.jpg`,
+    });
   }
 
   private async storeStyleImage(input: {
@@ -1672,10 +1357,10 @@ export class ProductPoolService implements OnApplicationBootstrap {
     styleId: string | null;
     imageUrl: string;
   }) {
-    const imageContent = await this.loadImageFromUrl(
-      input.imageUrl,
-      `${input.productId}-${input.styleId ?? 'style'}.jpg`,
-    );
+    const imageContent = await this.productImageContentAdapter.loadImageContent({
+      imageUrl: input.imageUrl,
+      filename: `${input.productId}-${input.styleId ?? 'style'}.jpg`,
+    });
     if (!imageContent) return null;
 
     try {
@@ -1693,46 +1378,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
     }
   }
 
-  private async loadImageFromUrl(imageUrl: string, filename: string, contentType?: string) {
-    try {
-      const response = await fetch(imageUrl);
-      if (!response.ok) return null;
-      const arrayBuffer = await response.arrayBuffer();
-      return {
-        buffer: Buffer.from(arrayBuffer),
-        contentType: response.headers.get('content-type') ?? contentType ?? 'image/jpeg',
-        filename,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  private resolveSourceImageUrl(item: ProductImportItemDto) {
-    if (item.imageUrl) return item.imageUrl;
-    if (item.imageDataBase64) {
-      return `data:${item.imageContentType ?? 'image/jpeg'};base64,${item.imageDataBase64}`;
-    }
-    return null;
-  }
-
   private buildProductAttributeView(rawPayloadJson: string) {
-    const rawPayload = this.asRecord(fromJson<Record<string, unknown>>(rawPayloadJson, {}));
-    const attributes = this.asRecord(rawPayload.attributes);
-    const shop = this.asRecord(rawPayload.shop);
-    const ratings = this.asRecord(shop.ratings);
-    const fulfillment = this.asRecord(rawPayload.fulfillment);
-    return {
-      brand: this.toNonEmptyString(attributes.brand),
-      modelLine: this.toNonEmptyString(attributes.modelLine),
-      shoeType: this.toNonEmptyString(attributes.shoeType),
-      upperMaterial: this.toNonEmptyString(attributes.upperMaterial),
-      soleMaterial: this.toNonEmptyString(attributes.soleMaterial),
-      availableSizes: Array.isArray(attributes.availableSizes) ? attributes.availableSizes : [],
-      colorOptions: Array.isArray(attributes.colorOptions) ? attributes.colorOptions : [],
-      ratingOverall: this.toOptionalNumber(ratings.overall),
-      deliveryTimeText: this.toNonEmptyString(fulfillment.deliveryTimeText),
-    };
+    return this.productRawPayloadAdapter.buildAttributeView(rawPayloadJson);
   }
 
   private buildConsensus(modelA: ProductTagResult): ConsensusResult {
@@ -1767,66 +1414,6 @@ export class ProductPoolService implements OnApplicationBootstrap {
       tag,
       conflict: {},
     };
-  }
-
-  private buildTagFromSourceAttributes(item: ProductImportItemDto): ProductTagResult | null {
-    const attributes = this.getRawPayloadRecord(item.rawPayload, 'attributes');
-    if (!attributes) return null;
-
-    const brand = this.readString(attributes.brand) ?? item.brandHint ?? null;
-    const category =
-      this.readString(attributes.category) ??
-      this.readString(attributes.normalizedCategory) ??
-      'shoe';
-    if (!brand || !category) return null;
-
-    const modelLine = this.readString(attributes.modelLine);
-    const colorOptions = Array.isArray(attributes.colorOptions)
-      ? attributes.colorOptions.filter((value): value is string => typeof value === 'string')
-      : [];
-    const colorFamily =
-      this.readString(attributes.colorFamily) ??
-      this.readString(attributes.color) ??
-      colorOptions[0] ??
-      null;
-
-    const keywords = [
-      item.title,
-      brand,
-      modelLine,
-      colorFamily,
-      this.readString(attributes.shoeType),
-      this.readString(attributes.scene),
-    ].filter((value): value is string => Boolean(value));
-
-    return {
-      category,
-      brand,
-      modelLine,
-      colorFamily,
-      colorway: this.readString(attributes.colorway) ?? colorFamily,
-      shoeType: this.readString(attributes.shoeType) ?? this.readString(attributes.normalizedCategory),
-      keywords: [...new Set(keywords)],
-      confidence: 0.95,
-      raw: {
-        provider: 'source_attributes',
-        source: 'rawPayload.attributes',
-      },
-    };
-  }
-
-  private getRawPayloadRecord(
-    rawPayload: Record<string, unknown> | undefined,
-    key: string,
-  ): Record<string, unknown> | null {
-    const value = rawPayload?.[key];
-    return value && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  }
-
-  private readString(value: unknown): string | null {
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
   private buildEmbeddingText(input: {
@@ -1900,39 +1487,4 @@ export class ProductPoolService implements OnApplicationBootstrap {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
-  private extractStyleImages(rawPayload?: Record<string, unknown>) {
-    const media = rawPayload?.media;
-    const skuOptions = rawPayload?.skuOptions;
-    const mediaImages =
-      media && typeof media === 'object' && Array.isArray((media as Record<string, unknown>).styleImages)
-        ? ((media as Record<string, unknown>).styleImages as unknown[])
-        : [];
-    const skuImages =
-      skuOptions && typeof skuOptions === 'object' && Array.isArray((skuOptions as Record<string, unknown>).styles)
-        ? ((skuOptions as Record<string, unknown>).styles as unknown[])
-        : [];
-
-    const seen = new Set<string>();
-    return [...mediaImages, ...skuImages]
-      .map((item) => {
-        if (!item || typeof item !== 'object') return null;
-        const record = item as Record<string, unknown>;
-        const imageUrl = typeof record.imageUrl === 'string' ? record.imageUrl : null;
-        if (!imageUrl || seen.has(imageUrl)) return null;
-        seen.add(imageUrl);
-        return {
-          styleId: typeof record.styleId === 'string' ? record.styleId : null,
-          styleName:
-            typeof record.styleName === 'string'
-              ? record.styleName
-              : typeof record.name === 'string'
-                ? record.name
-                : null,
-          imageUrl,
-        };
-      })
-      .filter((item): item is { styleId: string | null; styleName: string | null; imageUrl: string } =>
-        Boolean(item),
-      );
-  }
 }

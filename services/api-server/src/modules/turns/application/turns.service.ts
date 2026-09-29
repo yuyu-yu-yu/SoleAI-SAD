@@ -7,8 +7,8 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
-import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
-import { MODEL_ADAPTER, ModelAdapter, ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import { toJsonString } from '../../../common/utils/json';
+import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
   SEARCH_PROVIDER,
@@ -16,11 +16,23 @@ import {
 } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CandidatesService } from '../../candidates/application/candidates.service';
+import {
+  CANDIDATE_ITEM_ADAPTER,
+  CandidateItemAdapter,
+} from '../../candidates/application/candidate-item-adapter.interface';
+import {
+  CANDIDATE_SEARCH_CONTEXT_ADAPTER,
+  CandidateSearchContextAdapter,
+} from '../../candidates/application/candidate-search-context-adapter.interface';
 import { SuggestionsService } from '../../suggestions/application/suggestions.service';
 import { ConversationContextService } from '../../conversation/application/conversation-context.service';
 import { FilterStateService } from '../../conversation/application/filter-state.service';
 import { UserMemoryExtractionService } from '../../user-memory/application/user-memory-extraction.service';
 import { CreateTurnDto } from '../dto/create-turn.dto';
+import {
+  CONVERSATION_INTENT_ADAPTER,
+  ConversationIntentAdapter,
+} from './conversation-intent-adapter.interface';
 
 interface SearchResult {
   candidates: CandidateSeed[];
@@ -31,10 +43,14 @@ interface SearchResult {
 export class TurnsService {
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(MODEL_ADAPTER)
-    private readonly model: ModelAdapter,
+    @Inject(CONVERSATION_INTENT_ADAPTER)
+    private readonly conversationIntentAdapter: ConversationIntentAdapter,
     @Inject(SEARCH_PROVIDER)
     private readonly searchProvider: SearchProvider,
+    @Inject(CANDIDATE_ITEM_ADAPTER)
+    private readonly candidateItemAdapter: CandidateItemAdapter,
+    @Inject(CANDIDATE_SEARCH_CONTEXT_ADAPTER)
+    private readonly candidateSearchContextAdapter: CandidateSearchContextAdapter,
     private readonly fallbackService: FallbackService,
     private readonly candidatesService: CandidatesService,
     private readonly suggestionsService: SuggestionsService,
@@ -57,10 +73,12 @@ export class TurnsService {
 
     const nextTurnIndex = session.currentTurnIndex + 1;
     const turnId = createId('turn');
-    const keywords = session.profileSnapshot
-      ? fromJson<string[]>(session.profileSnapshot.keywordsJson, [])
-      : ['shoe'];
-    const profile = session.profileSnapshot ? this.buildProfileFromSnapshot(session.profileSnapshot) : null;
+    const keywords = this.candidateSearchContextAdapter.toKeywords(
+      session.profileSnapshot,
+    );
+    const profile = this.candidateSearchContextAdapter.toProfile(
+      session.profileSnapshot,
+    );
     await this.conversationContext.createMessage({
       sessionId,
       turnIndex: nextTurnIndex,
@@ -75,7 +93,7 @@ export class TurnsService {
       latestUserMessage: dto.message,
       productProfile: profile,
     });
-    const parsedTurn = await this.model.parseConversationTurn(context);
+    const parsedTurn = await this.conversationIntentAdapter.parseTurn(context);
     const currentFilter = this.filterState.normalizeState(context.effectiveFilter);
     const filterMerge = this.filterState.merge(currentFilter, parsedTurn, {
       promptVersion: context.prompt.version,
@@ -83,11 +101,8 @@ export class TurnsService {
       outputSchemaVersion: context.outputSchema.version,
     });
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
-    const queryEmbedding = latestPreprocess
-      ? fromJson<number[]>(latestPreprocess.embeddingVectorJson, []).filter(
-          (value): value is number => typeof value === 'number' && Number.isFinite(value),
-        )
-      : [];
+    const queryEmbedding =
+      this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess);
     const searchResult = await this.searchShoesWithFallback({
       keywords,
       filters: filterMerge.effectiveFilter,
@@ -135,25 +150,13 @@ export class TurnsService {
             fallbackReason: fallback?.reason ?? null,
           }),
           items: {
-            create: candidates.map((item, index) => ({
-              id: createId('item'),
-              title: item.title,
-              platformName: item.platformName,
-              amount: item.amount,
-              currency: item.currency,
-              shopName: item.shopName,
-              shopType: item.shopType,
-              stockStatus: item.stockStatus,
-              coverImageUrl: item.coverImageUrl,
-              productUrl: item.productUrl,
-              matchSummaryJson: toJsonString(item.matchSummary),
-              normalizedAttributesJson: toJsonString(item.normalizedAttributes),
-              rawPayloadJson: toJsonString(item.rawPayload),
-              recommendationReasonJson: toJsonArrayString(item.recommendationReason),
-              rank: index + 1,
-              pageIndex: 0,
-              productPoolKey: item.productPoolKey ?? this.extractProductPoolKeyFromRawPayload(item.rawPayload),
-            })),
+            create: candidates.map((item, index) =>
+              this.candidateItemAdapter.toCandidateItemData({
+                item,
+                rank: index + 1,
+                pageIndex: 0,
+              }),
+            ),
           },
         },
       });
@@ -297,50 +300,8 @@ export class TurnsService {
     }
   }
 
-  private extractProductPoolKeyFromRawPayload(rawPayload: Record<string, unknown>) {
-    const source = this.asRecord(rawPayload.productPoolSource);
-    const productId = this.toString(source.productId);
-    if (!productId) return null;
-    const styleId = this.toString(source.styleId);
-    return `${productId}:${styleId ?? 'product'}`;
-  }
-
-  private asRecord(value: unknown): Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
-  }
-
   private toString(value: unknown) {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
-  private buildProfileFromSnapshot(snapshot: {
-    category: string;
-    brand: string | null;
-    size: string | null;
-    color: string | null;
-    keywordsJson: string;
-    styleTagsJson: string;
-    sceneTagsJson: string;
-    confidence: number | null;
-    rawJson: string;
-  }): ProductProfileResult {
-    const raw = fromJson<Record<string, unknown>>(snapshot.rawJson, {});
-    return {
-      category: snapshot.category,
-      brand: snapshot.brand,
-      modelLine: typeof raw.modelLine === 'string' ? raw.modelLine : null,
-      colorFamily: typeof raw.colorFamily === 'string' ? raw.colorFamily : null,
-      colorway: typeof raw.colorway === 'string' ? raw.colorway : null,
-      shoeType: typeof raw.shoeType === 'string' ? raw.shoeType : null,
-      size: snapshot.size,
-      color: snapshot.color,
-      styleTags: fromJson<string[]>(snapshot.styleTagsJson, []),
-      sceneTags: fromJson<string[]>(snapshot.sceneTagsJson, []),
-      keywords: fromJson<string[]>(snapshot.keywordsJson, []),
-      confidence: snapshot.confidence ?? 0,
-      raw,
-    };
-  }
 }
