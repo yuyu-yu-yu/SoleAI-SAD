@@ -2,32 +2,16 @@ import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { fromJson } from '../../../common/utils/json';
-
-export interface AnnSearchResult {
-  productId: string;
-  styleId: string | null;
-  imageRole: string;
-  rawScore: number;
-  score: number;
-  passedMinScore: boolean;
-  embeddingId: string;
-  provider: string;
-  embeddingProvider: string;
-}
+import { AnnSearchInput, AnnSearchPort, AnnSearchResult } from './ann-search-port.interface';
 
 @Injectable()
-export class AnnSearchService {
+export class AnnSearchService implements AnnSearchPort {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {}
 
-  async search(input: {
-    queryVector: number[];
-    productIds?: string[];
-    topK?: number;
-    minScore?: number;
-  }): Promise<AnnSearchResult[]> {
+  async search(input: AnnSearchInput): Promise<AnnSearchResult[]> {
     const productIds = input.productIds ?? [];
     const embeddings = await this.prisma.productImageEmbedding.findMany({
       where: productIds.length > 0 ? { productId: { in: productIds } } : undefined,
