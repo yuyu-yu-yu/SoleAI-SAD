@@ -8,12 +8,19 @@ class ShoppingApiClient {
   ShoppingApiClient({
     required this.baseUrl,
     http.Client? httpClient,
-    this.timeout = const Duration(seconds: 12),
+    this.timeout = const Duration(seconds: 60),
+    this.enableAutoAuth = true,
   }) : _httpClient = httpClient ?? http.Client();
 
   final String baseUrl;
   final Duration timeout;
+  final bool enableAutoAuth;
   final http.Client _httpClient;
+  String? _accessToken;
+  Future<String?>? _pendingAuth;
+
+  static const _deviceEmail = 'legacy@example.invalid';
+  static const _devicePassword = 'REDACTED_TEST_ONLY';
 
   Uri endpoint(String path) {
     final normalizedBase = baseUrl.endsWith('/')
@@ -27,10 +34,12 @@ class ShoppingApiClient {
     required File imageFile,
     required String sourceType,
   }) async {
+    final headers = await _authHeaders();
     final request = http.MultipartRequest(
       'POST',
       endpoint('/api/v1/assets/images'),
     )
+      ..headers.addAll(headers)
       ..fields['variantType'] = 'compressed_recognition'
       ..fields['isPrimaryRecognitionAsset'] = 'true'
       ..fields['sourceType'] = sourceType
@@ -59,11 +68,62 @@ class ShoppingApiClient {
     return CreateSessionResponse.fromJson(data);
   }
 
+  Future<CreateSessionResponse> createTextSession({
+    required String message,
+  }) async {
+    final data = await _postJson('/api/v1/sessions/text', {
+      'message': message,
+      'entrySource': 'android_app',
+      'categoryHint': 'shoe',
+    });
+    return CreateSessionResponse.fromJson(data);
+  }
+
   Future<CandidateListResponse> getCandidates(String sessionId) async {
     final response = await _httpClient
-        .get(endpoint('/api/v1/sessions/$sessionId/candidates'))
+        .get(
+          endpoint('/api/v1/sessions/$sessionId/candidates'),
+          headers: await _authHeaders(),
+        )
         .timeout(timeout);
     return CandidateListResponse.fromJson(_decodeData(response));
+  }
+
+  Future<void> updateSubjectSelection({
+    required String sessionId,
+    required double left,
+    required double top,
+    required double width,
+    required double height,
+    String? assetId,
+  }) async {
+    final body = <String, dynamic>{
+      if (assetId != null && assetId.isNotEmpty) 'assetId': assetId,
+      'selectionSource': 'user_adjusted',
+      'box': {
+        'x': left,
+        'y': top,
+        'width': width,
+        'height': height,
+        'confidence': 1,
+        'label': 'user_selected_subject',
+      },
+    };
+    await _postJson('/api/v1/sessions/$sessionId/subject-selection', body);
+  }
+
+  Future<CandidateListResponse> getMoreCandidates({
+    required String sessionId,
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final body = <String, dynamic>{'limit': limit};
+    if (cursor != null && cursor.isNotEmpty) body['cursor'] = cursor;
+    final data = await _postJson(
+      '/api/v1/sessions/$sessionId/candidates/more',
+      body,
+    );
+    return CandidateListResponse.fromJson(data);
   }
 
   Future<Map<String, dynamic>> getCandidateDetail(String candidateItemId) {
@@ -92,14 +152,14 @@ class ShoppingApiClient {
     });
   }
 
-  Future<CandidateListResponse> submitTurn({
+  Future<TurnSubmitResponse> submitTurn({
     required String sessionId,
     required String message,
   }) async {
     final data = await _postJson('/api/v1/sessions/$sessionId/turns', {
       'message': message,
     });
-    return CandidateListResponse.fromJson(_asMap(data['candidates']));
+    return TurnSubmitResponse.fromJson(data);
   }
 
   Future<List<BackendCandidateItem>> searchShoesByText(String text) async {
@@ -126,6 +186,90 @@ class ShoppingApiClient {
     String path,
     Map<String, dynamic> body,
   ) async {
+    final headers = await _jsonHeaders();
+    final response = await _httpClient
+        .post(
+          endpoint(path),
+          headers: headers,
+          body: jsonEncode(body),
+        )
+        .timeout(timeout);
+    return _decodeData(response);
+  }
+
+  Future<Map<String, dynamic>> _getJson(String path) async {
+    final response = await _httpClient
+        .get(endpoint(path), headers: await _authHeaders())
+        .timeout(timeout);
+    return _decodeData(response);
+  }
+
+  Future<Map<String, String>> _jsonHeaders() async {
+    return {
+      'Content-Type': 'application/json',
+      ...await _authHeaders(),
+    };
+  }
+
+  Future<Map<String, String>> _authHeaders() async {
+    final token = await _ensureAuthToken();
+    if (token == null || token.isEmpty) return const {};
+    return {'Authorization': 'Bearer $token'};
+  }
+
+  Future<String?> _ensureAuthToken() async {
+    if (!enableAutoAuth) return null;
+    final cached = _accessToken;
+    if (cached != null && cached.isNotEmpty) return cached;
+
+    final pending = _pendingAuth;
+    if (pending != null) return pending;
+
+    final authFuture = _loginOrRegisterDeviceUser();
+    _pendingAuth = authFuture;
+    try {
+      _accessToken = await authFuture;
+      return _accessToken;
+    } finally {
+      _pendingAuth = null;
+    }
+  }
+
+  Future<String?> _loginOrRegisterDeviceUser() async {
+    try {
+      return _tokenFromAuthResponse(
+        await _postJsonWithoutAuth('/api/v1/auth/login', {
+          'email': _deviceEmail,
+          'password': _devicePassword,
+        }),
+      );
+    } on ShoppingApiException catch (error) {
+      if (error.code != 'AUTH_INVALID_CREDENTIALS') rethrow;
+    }
+
+    try {
+      return _tokenFromAuthResponse(
+        await _postJsonWithoutAuth('/api/v1/auth/register', {
+          'email': _deviceEmail,
+          'password': _devicePassword,
+          'displayName': 'Mobile MVP User',
+        }),
+      );
+    } on ShoppingApiException catch (error) {
+      if (error.code != 'AUTH_EMAIL_ALREADY_REGISTERED') rethrow;
+      return _tokenFromAuthResponse(
+        await _postJsonWithoutAuth('/api/v1/auth/login', {
+          'email': _deviceEmail,
+          'password': _devicePassword,
+        }),
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> _postJsonWithoutAuth(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     final response = await _httpClient
         .post(
           endpoint(path),
@@ -136,9 +280,9 @@ class ShoppingApiClient {
     return _decodeData(response);
   }
 
-  Future<Map<String, dynamic>> _getJson(String path) async {
-    final response = await _httpClient.get(endpoint(path)).timeout(timeout);
-    return _decodeData(response);
+  String? _tokenFromAuthResponse(Map<String, dynamic> data) {
+    final token = data['accessToken']?.toString();
+    return token == null || token.isEmpty ? null : token;
   }
 
   Map<String, dynamic> _decodeData(http.Response response) {
@@ -168,13 +312,28 @@ class ShoppingApiClient {
 
   static Map<String, dynamic> _filtersFromText(String text) {
     final filters = <String, dynamic>{};
-    final priceMatch = RegExp(r'(\d{2,5})\s*(?:元|块|以内|以下|内)?').firstMatch(text);
-    if (priceMatch != null) filters['priceMax'] = priceMatch.group(1);
+    final priceMax = _extractPriceMax(text);
+    if (priceMax != null) filters['priceMax'] = priceMax;
     if (text.contains('有货') || text.contains('现货')) filters['stockOnly'] = true;
     if (text.contains('最低') || text.contains('低价') || text.contains('便宜')) {
       filters['sortRule'] = 'price_asc';
     }
     return filters;
+  }
+
+  static String? _extractPriceMax(String text) {
+    final explicitCurrency = RegExp(
+      r'(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)?\s*(\d{2,5})\s*(?:元|块|rmb|RMB|¥)',
+    ).firstMatch(text);
+    if (explicitCurrency != null) return explicitCurrency.group(1);
+
+    final explicitBudget = RegExp(
+      r'(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)\D{0,8}(\d{2,5})',
+    ).firstMatch(text);
+    if (explicitBudget != null) return explicitBudget.group(1);
+
+    final rangeLimit = RegExp(r'(\d{3,5})\s*(?:以内|以下|内)').firstMatch(text);
+    return rangeLimit?.group(1);
   }
 }
 
@@ -206,14 +365,58 @@ class ImageAssetResponse {
 }
 
 class CreateSessionResponse {
-  const CreateSessionResponse({required this.sessionId});
+  const CreateSessionResponse({
+    required this.sessionId,
+    this.assistantMessage,
+    this.intent,
+    this.stateChangingTurn = true,
+  });
 
   final String sessionId;
+  final String? assistantMessage;
+  final String? intent;
+  final bool stateChangingTurn;
 
   factory CreateSessionResponse.fromJson(Map<String, dynamic> json) {
     final session = _asMap(json['session']);
+    final textQuery = _asMap(json['textQuery']);
+    final stateChangingTurn = textQuery['stateChangingTurn'];
     return CreateSessionResponse(
       sessionId: session['sessionId']?.toString() ?? '',
+      assistantMessage: json['assistantMessage']?.toString(),
+      intent: json['intent']?.toString() ?? textQuery['intent']?.toString(),
+      stateChangingTurn:
+          stateChangingTurn is bool ? stateChangingTurn : true,
+    );
+  }
+}
+
+class TurnSubmitResponse {
+  const TurnSubmitResponse({
+    required this.candidates,
+    required this.assistantMessage,
+    required this.intent,
+    required this.stateChangingTurn,
+  });
+
+  final CandidateListResponse candidates;
+  final String assistantMessage;
+  final String intent;
+  final bool stateChangingTurn;
+
+  factory TurnSubmitResponse.fromJson(Map<String, dynamic> json) {
+    final turn = _asMap(json['turn']);
+    final parsedFilter = _asMap(turn['parsedFilter']);
+    final conversationState = _asMap(json['conversationState']);
+    final intent = parsedFilter['intent']?.toString() ?? '';
+    final stateChangingTurn = conversationState['stateChangingTurn'];
+    return TurnSubmitResponse(
+      candidates: CandidateListResponse.fromJson(_asMap(json['candidates'])),
+      assistantMessage: json['assistantMessage']?.toString() ?? '',
+      intent: intent,
+      stateChangingTurn: stateChangingTurn is bool
+          ? stateChangingTurn
+          : intent == 'refine_filter' || intent == 'reset_filter',
     );
   }
 }
@@ -222,15 +425,22 @@ class CandidateListResponse {
   const CandidateListResponse({
     required this.candidateSnapshotId,
     required this.items,
+    required this.nextCursor,
+    required this.hasMore,
   });
 
   final String candidateSnapshotId;
   final List<BackendCandidateItem> items;
+  final String? nextCursor;
+  final bool hasMore;
 
   factory CandidateListResponse.fromJson(Map<String, dynamic> json) {
     final items = _asList(json['items']);
+    final cursor = _asMap(json['cursor']);
     return CandidateListResponse(
       candidateSnapshotId: json['candidateSnapshotId']?.toString() ?? '',
+      nextCursor: cursor['nextCursor']?.toString(),
+      hasMore: cursor['hasMore'] is bool ? cursor['hasMore'] as bool : true,
       items: [
         for (var index = 0; index < items.length; index += 1)
           BackendCandidateItem.fromJson(_asMap(items[index]), index),

@@ -17,17 +17,17 @@
 ## 本地运行
 
 ```powershell
-Set-Location "D:\Selling-program\shopping-assistant\apps\mobile-flutter"
-D:\dev\flutter\bin\flutter.bat pub get
-D:\dev\flutter\bin\flutter.bat devices
-D:\dev\flutter\bin\flutter.bat run
+Set-Location "D:\shopping-assistant\apps\mobile-flutter"
+E:\Scoop\apps\flutter\current\bin\flutter.bat pub get
+E:\Scoop\apps\flutter\current\bin\flutter.bat devices
+E:\Scoop\apps\flutter\current\bin\flutter.bat run
 ```
 
 生成并安装 debug APK：
 
 ```powershell
-D:\dev\flutter\bin\flutter.bat build apk --debug
-D:\dev\android-sdk\platform-tools\adb.exe install -r build\app\outputs\flutter-apk\app-debug.apk
+E:\Scoop\apps\flutter\current\bin\flutter.bat build apk --debug
+E:\Scoop\apps\android-clt\current\platform-tools\adb.exe install -r build\app\outputs\flutter-apk\app-debug.apk
 ```
 
 首版页面范围：
@@ -44,7 +44,7 @@ D:\dev\android-sdk\platform-tools\adb.exe install -r build\app\outputs\flutter-a
 真机连接本地后端时，不要使用 `localhost`。请使用电脑在同一 Wi-Fi 下的局域网 IP：
 
 ```powershell
-D:\dev\flutter\bin\flutter.bat run --dart-define=ENABLE_BACKEND=true --dart-define=API_BASE_URL=http://你的电脑局域网IP:3000
+E:\Scoop\apps\flutter\current\bin\flutter.bat run --dart-define=ENABLE_BACKEND=true --dart-define=API_BASE_URL=http://你的电脑局域网IP:3000
 ```
 
 前端接口已按以下顺序预留：

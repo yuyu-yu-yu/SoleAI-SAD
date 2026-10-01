@@ -47,9 +47,32 @@ class RequirementSubmitter {
     }
   }
 
+  Future<RemoteSessionDraft?> createSessionFromText(String text) async {
+    debugPrint('create text session at $apiBaseUrl: $text');
+    if (!backendEnabled) return null;
+    try {
+      final session = await _api.createTextSession(message: text);
+      if (session.sessionId.isEmpty) return null;
+      final candidates = await _api.getCandidates(session.sessionId);
+      return RemoteSessionDraft(
+        sessionId: session.sessionId,
+        candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
+        assistantMessage: session.assistantMessage,
+        intent: session.intent,
+        stateChangingTurn: session.stateChangingTurn,
+      );
+    } catch (error) {
+      debugPrint('text session fallback to local demo: $error');
+      return null;
+    }
+  }
+
   Future<RemoteSessionDraft?> createSessionFromImage({
     required File imageFile,
     required ImageSource source,
+    RecognitionImageSelection? selection,
   }) async {
     if (!backendEnabled) return null;
     try {
@@ -59,13 +82,51 @@ class RequirementSubmitter {
       );
       final session = await _api.createSession(assetId: asset.assetId);
       if (session.sessionId.isEmpty) return null;
+      if (selection != null) {
+        await _api.updateSubjectSelection(
+          sessionId: session.sessionId,
+          assetId: asset.assetId,
+          left: selection.left,
+          top: selection.top,
+          width: selection.width,
+          height: selection.height,
+        );
+      }
       final candidates = await _api.getCandidates(session.sessionId);
       return RemoteSessionDraft(
         sessionId: session.sessionId,
         candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
       );
     } catch (error) {
       debugPrint('image session fallback to local demo: $error');
+      return null;
+    }
+  }
+
+  Future<RemoteCandidatePage?> updateSubjectSelection({
+    required String sessionId,
+    required RecognitionImageSelection selection,
+  }) async {
+    debugPrint('update subject selection $sessionId at $apiBaseUrl');
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    try {
+      await _api.updateSubjectSelection(
+        sessionId: sessionId,
+        left: selection.left,
+        top: selection.top,
+        width: selection.width,
+        height: selection.height,
+      );
+      final candidates = await _api.getCandidates(sessionId);
+      return RemoteCandidatePage(
+        candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
+      );
+    } catch (error) {
+      debugPrint('subject selection fallback to current results: $error');
       return null;
     }
   }
@@ -74,16 +135,57 @@ class RequirementSubmitter {
     required String sessionId,
     required String text,
   }) async {
+    final page = await submitSessionTurnPage(sessionId: sessionId, text: text);
+    if (page == null || !page.stateChangingTurn) return null;
+    return page.candidates;
+  }
+
+  Future<RemoteCandidatePage?> submitSessionTurnPage({
+    required String sessionId,
+    required String text,
+  }) async {
     debugPrint('submit session turn $sessionId to $apiBaseUrl: $text');
     if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
     try {
-      final candidates = await _api.submitTurn(
+      final turn = await _api.submitTurn(
         sessionId: sessionId,
         message: text,
       );
-      return _toDemoCandidates(candidates.items);
+      final candidates = turn.candidates;
+      return RemoteCandidatePage(
+        candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
+        assistantMessage: turn.assistantMessage,
+        intent: turn.intent,
+        stateChangingTurn: turn.stateChangingTurn,
+      );
     } catch (error) {
       debugPrint('turn fallback to local refine: $error');
+      return null;
+    }
+  }
+
+  Future<RemoteCandidatePage?> fetchMoreCandidates({
+    required String sessionId,
+    String? cursor,
+    int limit = 30,
+  }) async {
+    debugPrint('fetch more candidates $sessionId from $apiBaseUrl');
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    try {
+      final candidates = await _api.getMoreCandidates(
+        sessionId: sessionId,
+        cursor: cursor,
+        limit: limit,
+      );
+      return RemoteCandidatePage(
+        candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
+      );
+    } catch (error) {
+      debugPrint('more candidates fallback to current list: $error');
       return null;
     }
   }
@@ -91,6 +193,35 @@ class RequirementSubmitter {
   Future<List<DemoCandidate>?> submitVoiceSearch(String text) async {
     debugPrint('submit voice search to $apiBaseUrl: $text');
     return submitInitialRequirement(text);
+  }
+
+  Future<Map<String, dynamic>?> fetchCandidateDetail(
+    String candidateItemId,
+  ) async {
+    debugPrint('fetch candidate detail from $apiBaseUrl: $candidateItemId');
+    if (!backendEnabled) {
+      return null;
+    }
+    try {
+      return await _api.getCandidateDetail(candidateItemId);
+    } catch (error) {
+      debugPrint('candidate detail fallback to local card: $error');
+      return null;
+    }
+  }
+
+  Future<SoftBackendSuggestionDraft?> fetchSessionSuggestions(
+    String sessionId,
+  ) async {
+    debugPrint('fetch session suggestions from $apiBaseUrl: $sessionId');
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    try {
+      final data = await _api.getSuggestions(sessionId);
+      return SoftBackendSuggestionDraft.fromJson(data);
+    } catch (error) {
+      debugPrint('session suggestions fallback to local prompts: $error');
+      return null;
+    }
   }
 
   Future<String> submitAssistantQuestion(String question) async {
@@ -236,10 +367,38 @@ class RemoteSessionDraft {
   const RemoteSessionDraft({
     required this.sessionId,
     required this.candidates,
+    this.nextCursor,
+    this.hasMore = true,
+    this.assistantMessage,
+    this.intent,
+    this.stateChangingTurn = true,
   });
 
   final String sessionId;
   final List<DemoCandidate> candidates;
+  final String? nextCursor;
+  final bool hasMore;
+  final String? assistantMessage;
+  final String? intent;
+  final bool stateChangingTurn;
+}
+
+class RemoteCandidatePage {
+  const RemoteCandidatePage({
+    required this.candidates,
+    required this.nextCursor,
+    required this.hasMore,
+    this.assistantMessage,
+    this.intent,
+    this.stateChangingTurn = true,
+  });
+
+  final List<DemoCandidate> candidates;
+  final String? nextCursor;
+  final bool hasMore;
+  final String? assistantMessage;
+  final String? intent;
+  final bool stateChangingTurn;
 }
 
 class UserPreferenceMemory {
@@ -267,15 +426,6 @@ String platformDisplayName(String platform) {
   if (normalized.contains('jd')) return '京东';
   if (normalized.contains('pdd')) return '拼多多';
   if (normalized.contains('douyin')) return '抖音';
-  if (normalized.contains('mock_platform_a') || platform.contains('平台 A')) {
-    return '淘宝';
-  }
-  if (normalized.contains('mock_platform_b') || platform.contains('平台 B')) {
-    return '得物';
-  }
-  if (normalized.contains('mock_platform_c') || platform.contains('平台 C')) {
-    return '京东';
-  }
   return platform.isEmpty ? '平台' : platform;
 }
 
@@ -328,17 +478,6058 @@ class ShoppingAssistantApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: '智能比价助手',
       theme: ThemeData(
-        brightness: Brightness.dark,
-        fontFamily: 'sans',
+        brightness: Brightness.light,
+        fontFamily: 'Plus Jakarta Sans',
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF56E8D6),
-          brightness: Brightness.dark,
+          seedColor: const Color(0xFF111111),
+          brightness: Brightness.light,
+        ),
+        scaffoldBackgroundColor: _SoftCommerceTheme.canvas,
+        textTheme: const TextTheme(
+          headlineLarge: TextStyle(
+            fontSize: 32,
+            height: 1.12,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 0,
+            color: _SoftCommerceTheme.ink,
+          ),
+          titleLarge: TextStyle(
+            fontSize: 22,
+            height: 1.22,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 0,
+            color: _SoftCommerceTheme.ink,
+          ),
+          bodyMedium: TextStyle(
+            fontSize: 15,
+            height: 1.45,
+            fontWeight: FontWeight.w500,
+            letterSpacing: 0,
+            color: _SoftCommerceTheme.ink,
+          ),
         ),
       ),
-      home: const AuroraHomePage(),
+      home: const SoftHomePage(),
     );
   }
+}
+
+class _SoftCommerceTheme {
+  const _SoftCommerceTheme._();
+
+  static const canvas = Color(0xFFF2F2F2);
+  static const surface = Color(0xFFFFFFFF);
+  static const recessed = Color(0xFFEDEDED);
+  static const ink = Color(0xFF111111);
+  static const muted = Color(0xFF7A7A7A);
+  static const faint = Color(0xFFA8A8A8);
+  static const border = Color(0xFFE6E6E6);
+  static const stock = Color(0xFF2E8B57);
+  static const warning = Color(0xFFB88900);
+  static const danger = Color(0xFFD65A5A);
+
+  static BoxShadow get shadow => BoxShadow(
+        color: Colors.black.withValues(alpha: 0.08),
+        blurRadius: 36,
+        offset: const Offset(0, 16),
+      );
+
+  static BoxShadow get tightShadow => BoxShadow(
+        color: Colors.black.withValues(alpha: 0.10),
+        blurRadius: 20,
+        offset: const Offset(0, 10),
+      );
+
+  static BoxShadow get buttonShadow => BoxShadow(
+        color: Colors.black.withValues(alpha: 0.18),
+        blurRadius: 24,
+        offset: const Offset(0, 12),
+      );
+}
+
+enum SoftMessageRole { user, assistant, system }
+
+class SoftConversationMessage {
+  const SoftConversationMessage({
+    required this.role,
+    required this.text,
+    required this.createdAt,
+  });
+
+  final SoftMessageRole role;
+  final String text;
+  final DateTime createdAt;
+}
+
+class SoftConversationThread {
+  const SoftConversationThread({
+    required this.id,
+    required this.title,
+    required this.messages,
+    required this.candidates,
+    required this.updatedAt,
+    this.remoteSessionId,
+  });
+
+  final String id;
+  final String title;
+  final List<SoftConversationMessage> messages;
+  final List<DemoCandidate> candidates;
+  final DateTime updatedAt;
+  final String? remoteSessionId;
+
+  int get candidateCount => candidates.length;
+}
+
+class SoftSuggestionAction {
+  const SoftSuggestionAction({
+    required this.title,
+    required this.prompt,
+    this.reason,
+  });
+
+  final String title;
+  final String prompt;
+  final String? reason;
+}
+
+class SoftBackendSuggestionDraft {
+  const SoftBackendSuggestionDraft({
+    required this.conclusion,
+    required this.actions,
+  });
+
+  final String conclusion;
+  final List<SoftSuggestionAction> actions;
+
+  factory SoftBackendSuggestionDraft.fromJson(Map<String, dynamic> json) {
+    final actions = <SoftSuggestionAction>[];
+    for (final option in _list(json['nextRefineOptions'])) {
+      final map = _map(option);
+      final title = map['title']?.toString().trim();
+      final message = map['message']?.toString().trim();
+      if (title == null || title.isEmpty) continue;
+      actions.add(
+        SoftSuggestionAction(
+          title: title,
+          prompt: message == null || message.isEmpty ? title : message,
+        ),
+      );
+    }
+    for (final card in _list(json['cards'])) {
+      final map = _map(card);
+      final title = map['title']?.toString().trim();
+      if (title == null || title.isEmpty) continue;
+      actions.add(
+        SoftSuggestionAction(
+          title: title,
+          prompt: _promptFromSuggestionCard(map),
+          reason: map['triggerReason']?.toString(),
+        ),
+      );
+    }
+    return SoftBackendSuggestionDraft(
+      conclusion: json['recommendationConclusion']?.toString() ?? '',
+      actions: actions.take(4).toList(growable: false),
+    );
+  }
+
+  static String _promptFromSuggestionCard(Map<String, dynamic> card) {
+    final payload = _map(card['payload']);
+    if (payload['stockOnly'] == true) return '只看有货';
+    final shopType = payload['shopType']?.toString();
+    if (shopType == 'flagship') return '只看旗舰店';
+    final priceMax = payload['priceMax'] ?? payload['maxPrice'];
+    if (priceMax != null) return '$priceMax以内';
+    return card['title']?.toString() ?? '继续筛选';
+  }
+
+  static List<dynamic> _list(dynamic value) {
+    if (value is List) return value;
+    return const [];
+  }
+
+  static Map<String, dynamic> _map(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) {
+      return value.map((key, item) => MapEntry(key.toString(), item));
+    }
+    return const {};
+  }
+}
+
+class SoftHomePage extends StatefulWidget {
+  const SoftHomePage({super.key});
+
+  @override
+  State<SoftHomePage> createState() => _SoftHomePageState();
+}
+
+class _SoftHomePageState extends State<SoftHomePage> {
+  final _picker = ImagePicker();
+  final _promptController = TextEditingController();
+  final _promptFocusNode = FocusNode();
+  bool _isPicking = false;
+  bool _isListening = false;
+  bool _isLocating = false;
+  bool _showSourceMenu = false;
+  bool _homeHasConversation = false;
+  bool _homeWaitingForRemote = false;
+  String _cityLabel = '定位';
+  String _lastHomePrompt = '';
+  String? _homeRemoteSessionId;
+  String? _activeThreadId;
+  List<DemoCandidate> _homeCandidates = const [];
+  final List<SoftConversationMessage> _homeMessages = [];
+  final List<SoftConversationThread> _conversationThreads = [];
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadCurrentCity(silent: true));
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _promptFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _saveCurrentThread() {
+    if (_homeMessages.isEmpty) return;
+    final id =
+        _activeThreadId ?? 'thread_${DateTime.now().microsecondsSinceEpoch}';
+    _activeThreadId = id;
+    final thread = SoftConversationThread(
+      id: id,
+      title: _threadTitleFromMessages(_homeMessages),
+      messages: List.unmodifiable(_homeMessages),
+      candidates: List.unmodifiable(_homeCandidates),
+      remoteSessionId: _homeRemoteSessionId,
+      updatedAt: DateTime.now(),
+    );
+    _conversationThreads.removeWhere((item) => item.id == id);
+    _conversationThreads.insert(0, thread);
+    if (_conversationThreads.length > 12) {
+      _conversationThreads.removeRange(12, _conversationThreads.length);
+    }
+  }
+
+  void _openThread(SoftConversationThread thread) {
+    Navigator.of(context).maybePop();
+    setState(() {
+      _activeThreadId = thread.id;
+      _homeRemoteSessionId = thread.remoteSessionId;
+      _homeMessages
+        ..clear()
+        ..addAll(thread.messages);
+      _homeCandidates = thread.candidates;
+      _lastHomePrompt = _threadTitleFromMessages(thread.messages);
+      _homeHasConversation = true;
+      _homeWaitingForRemote = false;
+      _showSourceMenu = false;
+      _promptController.clear();
+    });
+  }
+
+  String _threadTitleFromMessages(List<SoftConversationMessage> messages) {
+    for (final message in messages) {
+      if (message.role == SoftMessageRole.user &&
+          message.text.trim().isNotEmpty) {
+        return _compactThreadTitle(message.text);
+      }
+    }
+    return '新对话';
+  }
+
+  String _compactThreadTitle(String text) {
+    final normalized = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (normalized.length <= 18) return normalized;
+    return '${normalized.substring(0, 18)}...';
+  }
+
+  Future<void> _startConversationFromPrompt() async {
+    if (_homeWaitingForRemote) {
+      _showMessage('正在处理上一条消息，请稍等。');
+      return;
+    }
+    final prompt = _promptController.text.trim();
+    if (prompt.isEmpty) {
+      _showMessage('先输入你想找的商品、预算或筛选条件。');
+      _promptFocusNode.requestFocus();
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    final canContinueRemoteSession = _homeHasConversation &&
+        _homeRemoteSessionId != null &&
+        !_homeRemoteSessionId!.startsWith('LOCAL-');
+    final pendingRemoteSession = canContinueRemoteSession
+        ? null
+        : requirementSubmitter.createSessionFromText(prompt);
+    final pendingRemoteTurn = canContinueRemoteSession
+        ? requirementSubmitter.submitSessionTurnPage(
+            sessionId: _homeRemoteSessionId!,
+            text: prompt,
+          )
+        : null;
+    setState(() {
+      _showSourceMenu = false;
+      _homeHasConversation = true;
+      _homeWaitingForRemote = true;
+      _lastHomePrompt = prompt;
+      _promptController.clear();
+      _homeMessages.add(
+        SoftConversationMessage(
+          role: SoftMessageRole.user,
+          text: prompt,
+          createdAt: DateTime.now(),
+        ),
+      );
+      if (!canContinueRemoteSession) {
+        _homeMessages.add(
+          SoftConversationMessage(
+            role: SoftMessageRole.assistant,
+            text: '我先理解你的需求，正在准备回复。',
+            createdAt: DateTime.now(),
+          ),
+        );
+      }
+      _saveCurrentThread();
+    });
+    if (pendingRemoteTurn != null) {
+      unawaited(_applyHomeRemoteTurn(pendingRemoteTurn));
+    } else {
+      unawaited(_applyHomeRemoteCandidates(pendingRemoteSession!));
+    }
+  }
+
+  Future<void> _applyHomeRemoteCandidates(
+    Future<RemoteSessionDraft?> pendingRemote,
+  ) async {
+    final remote = await pendingRemote;
+    final remoteCandidates = remote?.candidates ?? const <DemoCandidate>[];
+    if (!mounted) return;
+    setState(() {
+      _homeWaitingForRemote = false;
+      if (remote != null) {
+        _homeRemoteSessionId = remote.sessionId;
+      }
+      final assistantMessage = remote?.assistantMessage?.trim();
+      if (assistantMessage != null && assistantMessage.isNotEmpty) {
+        _replaceOrAppendLastAssistantMessage(assistantMessage);
+      }
+      if (remote != null && remote.stateChangingTurn && remoteCandidates.isNotEmpty) {
+        _homeCandidates = remoteCandidates;
+      }
+      _saveCurrentThread();
+    });
+  }
+
+  Future<void> _applyHomeRemoteTurn(
+    Future<RemoteCandidatePage?> pendingRemote,
+  ) async {
+    final remote = await pendingRemote;
+    final remoteCandidates = remote?.candidates ?? const <DemoCandidate>[];
+    if (!mounted) return;
+    setState(() {
+      _homeWaitingForRemote = false;
+      final assistantMessage = remote?.assistantMessage?.trim();
+      if (assistantMessage != null && assistantMessage.isNotEmpty) {
+        _homeMessages.add(
+          SoftConversationMessage(
+            role: SoftMessageRole.assistant,
+            text: assistantMessage,
+            createdAt: DateTime.now(),
+          ),
+        );
+      }
+      if (remote != null && remote.stateChangingTurn && remoteCandidates.isNotEmpty) {
+        _homeCandidates = remoteCandidates;
+      }
+      _saveCurrentThread();
+    });
+  }
+
+  void _replaceOrAppendLastAssistantMessage(String text) {
+    if (_homeMessages.isNotEmpty &&
+        _homeMessages.last.role == SoftMessageRole.assistant) {
+      _homeMessages[_homeMessages.length - 1] = SoftConversationMessage(
+        role: SoftMessageRole.assistant,
+        text: text,
+        createdAt: DateTime.now(),
+      );
+      return;
+    }
+    _homeMessages.add(
+      SoftConversationMessage(
+        role: SoftMessageRole.assistant,
+        text: text,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  Future<void> _openHomeResults() async {
+    await _openConversation(
+      FigmaResultsPage(
+        initialPrompt: _lastHomePrompt,
+        remoteSessionId: _homeRemoteSessionId,
+        remoteCandidates: _homeCandidates,
+      ),
+    );
+  }
+
+  Future<void> _startVoiceConversation() async {
+    final text = await _listenForVoiceText();
+    if (!mounted || text == null) return;
+    _promptController.text = text;
+    _promptController.selection = TextSelection.collapsed(offset: text.length);
+    await _startConversationFromPrompt();
+  }
+
+  Future<String?> _listenForVoiceText() async {
+    if (_isListening) return null;
+    setState(() => _isListening = true);
+    try {
+      await voiceChannel.invokeMethod<bool>('ensurePermission');
+      final spokenText = await voiceChannel.invokeMethod<String>('listen');
+      if (!mounted) return null;
+      final text = spokenText?.trim();
+      if (text == null || text.isEmpty) {
+        _showMessage('没有听到内容，可以直接输入。');
+        return null;
+      }
+      return text;
+    } on PlatformException catch (error) {
+      if (mounted) _showMessage(error.message ?? '暂时无法使用语音输入。');
+      return null;
+    } on MissingPluginException {
+      if (mounted) _showMessage('当前平台暂不支持语音输入，可以先手动输入。');
+      return null;
+    } finally {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
+  Future<void> _chooseImageSource() async {
+    if (_isPicking) return;
+    setState(() => _showSourceMenu = !_showSourceMenu);
+  }
+
+  Future<void> _selectImageSource(ImageSource source) async {
+    if (_isPicking) return;
+    setState(() => _showSourceMenu = false);
+    await _pickImage(source);
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    if (_isPicking) return;
+    setState(() => _isPicking = true);
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 78,
+      );
+      if (!mounted || picked == null) return;
+
+      final selection =
+          await Navigator.of(context).push<RecognitionImageSelection>(
+        PageRouteBuilder<RecognitionImageSelection>(
+          transitionDuration: const Duration(milliseconds: 260),
+          pageBuilder: (_, animation, __) => FadeTransition(
+            opacity: animation,
+            child: ProductSubjectSelectionPage(imageFile: File(picked.path)),
+          ),
+        ),
+      );
+      if (!mounted || selection == null) return;
+
+      final compressedImage = await RecognitionImageCompressor.compress(
+        File(picked.path),
+      );
+      debugPrint(
+        'recognition image ${compressedImage.originalBytes} -> '
+        '${compressedImage.compressedBytes} bytes, '
+        'edge=${compressedImage.targetLongEdge}, '
+        'quality=${compressedImage.quality}, '
+        'fallback=${compressedImage.usedFallback}',
+      );
+
+      final imageFile = compressedImage.file;
+      final prompt = _promptController.text.trim();
+      final pendingRemoteSession = requirementSubmitter.createSessionFromImage(
+        imageFile: imageFile,
+        source: source,
+        selection: selection,
+      );
+      _promptController.clear();
+      if (!mounted) return;
+
+      await _openConversation(
+        FigmaResultsPage(
+          imageFile: imageFile,
+          initialPrompt: prompt,
+          pendingRemoteSession: pendingRemoteSession,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isPicking = false);
+    }
+  }
+
+  Future<void> _openConversation(Widget page) async {
+    await Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (_, animation, __) => FadeTransition(
+          opacity: animation,
+          child: page,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadCurrentCity({bool silent = false}) async {
+    if (_isLocating) return;
+    setState(() => _isLocating = true);
+    try {
+      final city = await locationChannel.invokeMethod<String>('currentCity');
+      if (!mounted) return;
+      final normalized = city?.trim();
+      setState(() {
+        _cityLabel =
+            normalized == null || normalized.isEmpty ? '未知城市' : normalized;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() => _cityLabel = '定位');
+      if (!silent) _showMessage(error.message ?? '暂时无法获取定位。');
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() => _cityLabel = '定位');
+      if (!silent) _showMessage('当前平台暂不支持定位。');
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      drawerScrimColor: Colors.black.withValues(alpha: 0.86),
+      drawer: SoftHistoryDrawer(
+        threads: _conversationThreads,
+        activeThreadId: _activeThreadId,
+        onNewChat: () {
+          Navigator.of(context).maybePop();
+          setState(() {
+            _saveCurrentThread();
+            _promptController.clear();
+            _homeMessages.clear();
+            _homeCandidates = const [];
+            _homeRemoteSessionId = null;
+            _activeThreadId = null;
+            _homeHasConversation = false;
+            _homeWaitingForRemote = false;
+          });
+        },
+        onSelectThread: _openThread,
+      ),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                FocusScope.of(context).unfocus();
+                if (_showSourceMenu) {
+                  setState(() => _showSourceMenu = false);
+                }
+              },
+              child: const DecoratedBox(
+                decoration: BoxDecoration(color: _SoftCommerceTheme.canvas),
+              ),
+            ),
+          ),
+          if (_homeHasConversation)
+            Positioned.fill(
+              child: Builder(
+                builder: (context) => FigmaHomeChatState(
+                  messages: _homeMessages,
+                  candidates: _homeCandidates,
+                  isLoading: _homeWaitingForRemote,
+                  controller: _promptController,
+                  focusNode: _promptFocusNode,
+                  isListening: _isListening,
+                  onMenuPressed: () => Scaffold.of(context).openDrawer(),
+                  onSubmit: _startConversationFromPrompt,
+                  onVoicePressed: _startVoiceConversation,
+                  onOpenResults: _openHomeResults,
+                ),
+              ),
+            )
+          else
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: Builder(
+                builder: (context) => Semantics(
+                  label: '当前位置 $_cityLabel',
+                  child: FigmaHomeHeader(
+                    onMenuPressed: () => Scaffold.of(context).openDrawer(),
+                  ),
+                ),
+              ),
+            ),
+          if (!_homeHasConversation)
+            Positioned(
+              left: 18,
+              right: 18,
+              bottom: 18 + MediaQuery.of(context).padding.bottom,
+              child: FigmaHomeComposer(
+                controller: _promptController,
+                focusNode: _promptFocusNode,
+                isListening: _isListening,
+                isPicking: _isPicking,
+                onSubmit: _startConversationFromPrompt,
+                onVoicePressed: _startVoiceConversation,
+                onCameraPressed: _chooseImageSource,
+              ),
+            ),
+          if (_showSourceMenu && !_homeHasConversation)
+            Positioned(
+              right: 24,
+              bottom: 108 + MediaQuery.of(context).padding.bottom,
+              child: FigmaSourcePopover(
+                onGallery: () => _selectImageSource(ImageSource.gallery),
+                onCamera: () => _selectImageSource(ImageSource.camera),
+                onFile: () => _selectImageSource(ImageSource.gallery),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaHomeHeader extends StatelessWidget {
+  const FigmaHomeHeader({required this.onMenuPressed, super.key});
+
+  final VoidCallback onMenuPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final topPadding = MediaQuery.of(context).padding.top;
+    return Container(
+      height: topPadding + 66,
+      padding: EdgeInsets.only(top: topPadding),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 18,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned(
+            left: 28,
+            top: 10,
+            child: IconButton(
+              icon: const Icon(Icons.menu_rounded),
+              iconSize: 34,
+              color: _SoftCommerceTheme.ink,
+              onPressed: onMenuPressed,
+            ),
+          ),
+          const Text(
+            'SoleAI',
+            style: TextStyle(
+              color: _SoftCommerceTheme.ink,
+              fontSize: 34,
+              height: 1,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaHomeComposer extends StatelessWidget {
+  const FigmaHomeComposer({
+    required this.controller,
+    required this.focusNode,
+    required this.isListening,
+    required this.isPicking,
+    required this.onSubmit,
+    required this.onVoicePressed,
+    required this.onCameraPressed,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool isListening;
+  final bool isPicking;
+  final VoidCallback onSubmit;
+  final VoidCallback onVoicePressed;
+  final VoidCallback onCameraPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Container(
+            height: 58,
+            padding: const EdgeInsets.only(left: 18, right: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF5F5F5),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: const Color(0xFFE1E1E1)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.06),
+                  blurRadius: 22,
+                  offset: const Offset(0, 9),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    focusNode: focusNode,
+                    maxLines: 1,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => onSubmit(),
+                    decoration: const InputDecoration(
+                      hintText: '说出你想找的鞋、预算和货源要求',
+                      border: InputBorder.none,
+                      hintStyle: TextStyle(
+                        color: Color(0xFFA9A9A9),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    style: const TextStyle(
+                      color: _SoftCommerceTheme.ink,
+                      fontSize: 16,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                  ),
+                  iconSize: 28,
+                  color: const Color(0xFF626262),
+                  onPressed: onVoicePressed,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Material(
+          color: Colors.black,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onCameraPressed,
+            child: SizedBox(
+              width: 64,
+              height: 64,
+              child: Icon(
+                isPicking ? Icons.hourglass_top_rounded : Icons.camera_alt,
+                size: 30,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class FigmaSourcePopover extends StatelessWidget {
+  const FigmaSourcePopover({
+    required this.onGallery,
+    required this.onCamera,
+    required this.onFile,
+    super.key,
+  });
+
+  final VoidCallback onGallery;
+  final VoidCallback onCamera;
+  final VoidCallback onFile;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 220,
+      padding: const EdgeInsets.fromLTRB(22, 20, 18, 18),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(28),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 44,
+            offset: const Offset(0, 20),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FigmaSourceOption(
+            icon: Icons.photo_library_outlined,
+            label: '照片图库',
+            onTap: onGallery,
+          ),
+          const SizedBox(height: 20),
+          FigmaSourceOption(
+            icon: Icons.photo_camera_outlined,
+            label: '拍照或录像',
+            onTap: onCamera,
+          ),
+          const SizedBox(height: 20),
+          FigmaSourceOption(
+            icon: Icons.folder_open_outlined,
+            label: '选取文件',
+            onTap: onFile,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaSourceOption extends StatelessWidget {
+  const FigmaSourceOption({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Row(
+          children: [
+            Icon(icon, color: const Color(0xFF404040), size: 34),
+            const SizedBox(width: 18),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Color(0xFF2B2B2B),
+                fontSize: 18,
+                height: 1.1,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaHomeChatState extends StatelessWidget {
+  const FigmaHomeChatState({
+    required this.messages,
+    required this.candidates,
+    required this.isLoading,
+    required this.controller,
+    required this.focusNode,
+    required this.isListening,
+    required this.onMenuPressed,
+    required this.onSubmit,
+    required this.onVoicePressed,
+    required this.onOpenResults,
+    super.key,
+  });
+
+  final List<SoftConversationMessage> messages;
+  final List<DemoCandidate> candidates;
+  final bool isLoading;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool isListening;
+  final VoidCallback onMenuPressed;
+  final VoidCallback onSubmit;
+  final VoidCallback onVoicePressed;
+  final VoidCallback onOpenResults;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return Stack(
+      children: [
+        const Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Color(0xFFF6F6F4)),
+          ),
+        ),
+        Column(
+          children: [
+            FigmaChatHeader(onMenuPressed: onMenuPressed),
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(24, 8, 0, 200 + bottomPadding),
+                children: [
+                  for (final message in messages) ...[
+                    FigmaChatBubble(message: message),
+                    if (message.role == SoftMessageRole.user)
+                      const Align(
+                        alignment: Alignment.centerRight,
+                        child: Padding(
+                          padding: EdgeInsets.only(top: 8, right: 24),
+                          child: Text(
+                            '14:20',
+                            style: TextStyle(
+                              color: Color(0xFF6E6E6E),
+                              fontSize: 10,
+                              height: 1.4,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    SizedBox(
+                      height: message.role == SoftMessageRole.user ? 24 : 16,
+                    ),
+                  ],
+                  FigmaChatSummaryCard(
+                    candidateCount: isLoading ? null : candidates.length,
+                    onOpenResults: onOpenResults,
+                  ),
+                  const SizedBox(height: 16),
+                  FigmaChatCandidateRail(candidates: candidates),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8, left: 8),
+                    child: Text(
+                      '14:21',
+                      style: TextStyle(
+                        color: Color(0xFF6E6E6E),
+                        fontSize: 10,
+                        height: 1.4,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: Container(
+            padding: EdgeInsets.fromLTRB(24, 8, 24, 32 + bottomPadding),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.bottomCenter,
+                end: Alignment.topCenter,
+                colors: [
+                  Color(0xFFF6F6F4),
+                  Color(0xFFF6F6F4),
+                  Color(0x00F6F6F4),
+                ],
+                stops: [0, 0.88, 1],
+              ),
+            ),
+            child: FigmaChatBottomComposer(
+              controller: controller,
+              focusNode: focusNode,
+              isListening: isListening,
+              onSubmit: onSubmit,
+              onVoicePressed: onVoicePressed,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class FigmaChatHeader extends StatelessWidget {
+  const FigmaChatHeader({required this.onMenuPressed, super.key});
+
+  final VoidCallback onMenuPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final topPadding = MediaQuery.of(context).padding.top;
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          height: topPadding + 72,
+          padding: EdgeInsets.fromLTRB(24, topPadding + 16, 24, 16),
+          color: const Color(0xFFF6F6F4).withValues(alpha: 0.80),
+          child: Row(
+            children: [
+              Material(
+                color: _SoftCommerceTheme.surface,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onMenuPressed,
+                  child: const SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Icon(Icons.menu_rounded, size: 26),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Text(
+                'SoleAI',
+                style: TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 24,
+                  height: 32 / 24,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF6F6F4),
+                  shape: BoxShape.circle,
+                  border:
+                      Border.all(color: _SoftCommerceTheme.surface, width: 2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaChatBubble extends StatelessWidget {
+  const FigmaChatBubble({required this.message, super.key});
+
+  final SoftConversationMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final isUser = message.role == SoftMessageRole.user;
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: EdgeInsets.only(right: isUser ? 24 : 0),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * (isUser ? 0.78 : 0.88),
+        ),
+        padding: const EdgeInsets.fromLTRB(
+          20,
+          16,
+          20,
+          16,
+        ),
+        decoration: BoxDecoration(
+          color: _SoftCommerceTheme.surface,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(isUser ? 24 : 0),
+            topRight: Radius.circular(isUser ? 0 : 24),
+            bottomLeft: const Radius.circular(24),
+            bottomRight: const Radius.circular(24),
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isUser ? 0.04 : 0.06),
+              blurRadius: isUser ? 8 : 24,
+              offset: Offset(0, isUser ? 2 : 8),
+            ),
+          ],
+          border: Border.all(
+            color: isUser ? const Color(0xFFE6E6E6) : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          message.text,
+          style: const TextStyle(
+            color: _SoftCommerceTheme.ink,
+            fontSize: 15,
+            height: 1.6,
+            fontWeight: FontWeight.w400,
+            letterSpacing: 0,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaChatSummaryCard extends StatelessWidget {
+  const FigmaChatSummaryCard({
+    required this.candidateCount,
+    required this.onOpenResults,
+    super.key,
+  });
+
+  final int? candidateCount;
+  final VoidCallback onOpenResults;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(right: 24),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface.withValues(alpha: 0.60),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+        border: Border.all(
+          color: _SoftCommerceTheme.surface.withValues(alpha: 0.80),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '智能匹配结果',
+                  style: TextStyle(
+                    color: Color(0xFF7F7F7F),
+                    fontSize: 12,
+                    height: 16 / 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  candidateCount == null
+                      ? '正在为您查找候选商品'
+                      : '已为您找到 $candidateCount 个候选商品',
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 15,
+                    height: 22 / 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          Material(
+            color: _SoftCommerceTheme.ink,
+            borderRadius: BorderRadius.circular(999),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onOpenResults,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                child: Text(
+                  '进入筛选',
+                  style: TextStyle(
+                    color: _SoftCommerceTheme.surface,
+                    fontSize: 13,
+                    height: 18 / 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaChatCandidateRail extends StatelessWidget {
+  const FigmaChatCandidateRail({required this.candidates, super.key});
+
+  final List<DemoCandidate> candidates;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = candidates;
+    final screenSize = MediaQuery.sizeOf(context);
+    final scale = min(screenSize.width / 393, 1.0);
+    final cardWidth = 280 * scale;
+    final imageHeight = min(cardWidth, screenSize.height * 0.22);
+    return SizedBox(
+      height: imageHeight + 68,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: min(items.length, 3),
+        separatorBuilder: (_, __) => const SizedBox(width: 16),
+        itemBuilder: (context, index) {
+          return FigmaChatCandidateCard(
+            candidate: items[index],
+            width: cardWidth,
+            imageHeight: imageHeight,
+          );
+        },
+      ),
+    );
+  }
+}
+
+class FigmaChatCandidateCard extends StatelessWidget {
+  const FigmaChatCandidateCard({
+    required this.candidate,
+    required this.width,
+    required this.imageHeight,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final double width;
+  final double imageHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: _SoftCommerceTheme.surface,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 24,
+              offset: const Offset(0, 12),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(24),
+          child: Column(
+            children: [
+              SizedBox(
+                width: width,
+                height: imageHeight,
+                child: Stack(
+                  children: [
+                    const Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(color: Color(0xFFEEEEEE)),
+                      ),
+                    ),
+                    Positioned(
+                      left: 8,
+                      top: 8,
+                      child: FigmaSmallChip(
+                        label: platformDisplayName(candidate.platform),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                height: 68,
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                color: _SoftCommerceTheme.surface,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      candidate.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 14,
+                        height: 20 / 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '${(candidate.matchScore * 100).round()}% 匹配',
+                          style: const TextStyle(
+                            color: Color(0xFF6E6E6E),
+                            fontSize: 11,
+                            height: 16 / 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '¥${candidate.amount.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            color: _SoftCommerceTheme.ink,
+                            fontSize: 16,
+                            height: 20 / 16,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaSmallChip extends StatelessWidget {
+  const FigmaSmallChip({required this.label, super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface.withValues(alpha: 0.90),
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 2,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(
+          color: _SoftCommerceTheme.ink,
+          fontSize: 10,
+          height: 15 / 10,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaChatBottomComposer extends StatelessWidget {
+  const FigmaChatBottomComposer({
+    required this.controller,
+    required this.focusNode,
+    required this.isListening,
+    required this.onSubmit,
+    required this.onVoicePressed,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool isListening;
+  final VoidCallback onSubmit;
+  final VoidCallback onVoicePressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            FigmaActionPill(
+              icon: Icons.history_rounded,
+              label: '历史最低价',
+              onTap: () {
+                controller.text = '优先看历史最低价';
+                controller.selection =
+                    TextSelection.collapsed(offset: controller.text.length);
+                onSubmit();
+              },
+            ),
+            const SizedBox(width: 14),
+            FigmaActionPill(
+              icon: Icons.notifications_none_rounded,
+              label: '降价提醒',
+              onTap: () {
+                controller.text = '加入降价提醒';
+                controller.selection =
+                    TextSelection.collapsed(offset: controller.text.length);
+                onSubmit();
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Container(
+          height: 60,
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: _SoftCommerceTheme.surface,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: const Color(0xFFE8E8E8)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.06),
+                blurRadius: 24,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 48,
+                height: 48,
+                child: IconButton(
+                  icon: Icon(
+                    isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                  ),
+                  iconSize: 24,
+                  color: const Color(0xFF5F5F5F),
+                  onPressed: onVoicePressed,
+                ),
+              ),
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  focusNode: focusNode,
+                  maxLines: 1,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => onSubmit(),
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    hintText: '向助手提问或描述您的需求',
+                    hintStyle: TextStyle(
+                      color: Color(0xFFAAAAAA),
+                      fontSize: 15,
+                      height: 22 / 15,
+                      fontWeight: FontWeight.w400,
+                    ),
+                  ),
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 15,
+                    height: 22 / 15,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ),
+              Material(
+                color: _SoftCommerceTheme.ink,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onSubmit,
+                  child: const SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Icon(
+                      Icons.arrow_upward_rounded,
+                      color: _SoftCommerceTheme.surface,
+                      size: 30,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class FigmaActionPill extends StatelessWidget {
+  const FigmaActionPill({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _SoftCommerceTheme.surface,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: const Color(0xFFE7E7E7)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 18, color: const Color(0xFF6B6B6B)),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Color(0xFF6B6B6B),
+                  fontSize: 13,
+                  height: 18 / 13,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaResultsPage extends StatefulWidget {
+  const FigmaResultsPage({
+    this.imageFile,
+    this.initialPrompt = '',
+    this.remoteSessionId,
+    this.remoteCandidates,
+    this.pendingRemoteSession,
+    super.key,
+  });
+
+  final File? imageFile;
+  final String initialPrompt;
+  final String? remoteSessionId;
+  final List<DemoCandidate>? remoteCandidates;
+  final Future<RemoteSessionDraft?>? pendingRemoteSession;
+
+  @override
+  State<FigmaResultsPage> createState() => _FigmaResultsPageState();
+}
+
+enum FigmaResultSearchStage { searching, reshuffling, complete, loadingMore }
+
+class _FigmaResultsPageState extends State<FigmaResultsPage> {
+  late final TextEditingController _promptController;
+  late final ScrollController _scrollController;
+  late List<DemoCandidate> _candidates;
+  List<DemoCandidate> _displayedCandidates = const [];
+  String _activePlatform = '全部平台';
+  String _sessionId = 'LOCAL-FIGMA-RESULTS';
+  String? _nextCursor;
+  bool _hasMoreCandidates = true;
+  bool _waitingForRemote = false;
+  bool _loadingMoreCandidates = false;
+  bool _adjustingSubject = false;
+  bool _isListening = false;
+  FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
+  String _statusPlatform = '';
+  SoftBackendSuggestionDraft? _backendSuggestion;
+  int _searchRunId = 0;
+  int _gridVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _promptController = TextEditingController();
+    _scrollController = ScrollController()..addListener(_onScroll);
+    _sessionId = widget.remoteSessionId ?? _sessionId;
+    _hasMoreCandidates =
+        !_sessionId.startsWith('LOCAL-') || widget.pendingRemoteSession != null;
+    _candidates = widget.remoteCandidates?.isNotEmpty == true
+        ? widget.remoteCandidates!
+        : const [];
+    _waitingForRemote = widget.pendingRemoteSession != null;
+    _loadPendingRemoteSession();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_runCandidateReveal(_candidates, isMore: false));
+      if (!_sessionId.startsWith('LOCAL-')) {
+        unawaited(_loadBackendSuggestions());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    _promptController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadPendingRemoteSession() async {
+    final pending = widget.pendingRemoteSession;
+    if (pending == null) return;
+    final remote = await pending;
+    if (!mounted) return;
+    final remoteCandidates = remote?.candidates ?? const <DemoCandidate>[];
+    setState(() {
+      _waitingForRemote = false;
+      if (remote != null) {
+        _sessionId = remote.sessionId;
+        _nextCursor = remote.nextCursor;
+        _hasMoreCandidates = remote.hasMore;
+        if (remoteCandidates.isNotEmpty) _candidates = remoteCandidates;
+      } else {
+        _hasMoreCandidates = false;
+      }
+    });
+    if (remoteCandidates.isNotEmpty) {
+      unawaited(_runCandidateReveal(remoteCandidates, isMore: false));
+    }
+    if (remote != null) unawaited(_loadBackendSuggestions());
+  }
+
+  void _onScroll() {
+    final position = _scrollController.position;
+    if (position.extentAfter > 120) return;
+    unawaited(_loadMoreCandidates());
+  }
+
+  Future<void> _loadMoreCandidates() async {
+    if (_loadingMoreCandidates ||
+        _waitingForRemote ||
+        !_hasMoreCandidates ||
+        _sessionId.startsWith('LOCAL-')) {
+      return;
+    }
+    setState(() {
+      _loadingMoreCandidates = true;
+      _searchStage = FigmaResultSearchStage.loadingMore;
+      _statusPlatform = '';
+    });
+    final page = await requirementSubmitter.fetchMoreCandidates(
+      sessionId: _sessionId,
+      cursor: _nextCursor,
+      limit: 30,
+    );
+    if (!mounted) return;
+    if (page == null) {
+      setState(() {
+        _loadingMoreCandidates = false;
+        _searchStage = FigmaResultSearchStage.complete;
+      });
+      return;
+    }
+    final existingIds =
+        _candidates.map((candidate) => candidate.candidateItemId).toSet();
+    final nextItems = page.candidates
+        .where((candidate) => existingIds.add(candidate.candidateItemId))
+        .toList(growable: false);
+    setState(() {
+      _nextCursor = page.nextCursor;
+      _hasMoreCandidates = page.hasMore;
+      _candidates = [..._candidates, ...nextItems];
+    });
+    await _runCandidateReveal(nextItems, isMore: true);
+  }
+
+  Future<void> _adjustSubjectSelection() async {
+    if (_adjustingSubject ||
+        widget.imageFile == null ||
+        _sessionId.startsWith('LOCAL-')) {
+      return;
+    }
+
+    final selection =
+        await Navigator.of(context).push<RecognitionImageSelection>(
+      PageRouteBuilder<RecognitionImageSelection>(
+        transitionDuration: const Duration(milliseconds: 260),
+        pageBuilder: (_, animation, __) => FadeTransition(
+          opacity: animation,
+          child: ProductSubjectSelectionPage(imageFile: widget.imageFile!),
+        ),
+      ),
+    );
+    if (!mounted || selection == null) return;
+
+    setState(() {
+      _adjustingSubject = true;
+      _waitingForRemote = true;
+      _searchStage = FigmaResultSearchStage.searching;
+      _statusPlatform = '';
+    });
+    final page = await requirementSubmitter.updateSubjectSelection(
+      sessionId: _sessionId,
+      selection: selection,
+    );
+    if (!mounted) return;
+    setState(() {
+      _adjustingSubject = false;
+      _waitingForRemote = false;
+      if (page != null) {
+        _nextCursor = page.nextCursor;
+        _hasMoreCandidates = page.hasMore;
+        if (page.candidates.isNotEmpty) _candidates = page.candidates;
+      }
+    });
+    if (page != null && page.candidates.isNotEmpty) {
+      await _runCandidateReveal(page.candidates, isMore: false);
+      unawaited(_loadBackendSuggestions());
+    } else {
+      setState(() => _searchStage = FigmaResultSearchStage.complete);
+    }
+  }
+
+  Future<void> _runCandidateReveal(
+    List<DemoCandidate> candidates, {
+    required bool isMore,
+  }) async {
+    final runId = ++_searchRunId;
+    final incoming = _rankCandidates(candidates);
+    if (incoming.isEmpty) {
+      if (!mounted || runId != _searchRunId) return;
+      setState(() {
+        _loadingMoreCandidates = false;
+        _searchStage = FigmaResultSearchStage.complete;
+        _statusPlatform = '';
+      });
+      return;
+    }
+
+    setState(() {
+      _searchStage = isMore
+          ? FigmaResultSearchStage.loadingMore
+          : FigmaResultSearchStage.searching;
+      _statusPlatform = '';
+      if (!isMore) _displayedCandidates = const [];
+    });
+
+    final platformOrder = _platformOrder(incoming);
+    for (final platform in platformOrder) {
+      if (!mounted || runId != _searchRunId) return;
+      setState(() => _statusPlatform = platform);
+      final platformItems = incoming
+          .where((candidate) =>
+              platformDisplayName(candidate.platform) == platform)
+          .toList(growable: false);
+      for (final candidate in platformItems) {
+        await Future<void>.delayed(const Duration(milliseconds: 190));
+        if (!mounted || runId != _searchRunId) return;
+        setState(() {
+          if (!_displayedCandidates.any(
+            (item) => item.candidateItemId == candidate.candidateItemId,
+          )) {
+            _displayedCandidates = [..._displayedCandidates, candidate];
+          }
+        });
+      }
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    if (!mounted || runId != _searchRunId) return;
+    setState(() {
+      _searchStage = FigmaResultSearchStage.reshuffling;
+      _statusPlatform = '';
+      _gridVersion += 1;
+    });
+
+    await Future<void>.delayed(const Duration(milliseconds: 520));
+    if (!mounted || runId != _searchRunId) return;
+    setState(() {
+      _displayedCandidates = _rankCandidates(_displayedCandidates);
+      _searchStage = FigmaResultSearchStage.complete;
+      _statusPlatform = '';
+      _loadingMoreCandidates = false;
+      _gridVersion += 1;
+    });
+  }
+
+  List<String> _platformOrder(List<DemoCandidate> candidates) {
+    final seen = <String>{};
+    return [
+      for (final candidate in candidates)
+        if (seen.add(platformDisplayName(candidate.platform)))
+          platformDisplayName(candidate.platform),
+    ];
+  }
+
+  List<DemoCandidate> _rankCandidates(List<DemoCandidate> candidates) {
+    final ranked = candidates.toList(growable: false);
+    ranked.sort((a, b) {
+      final stockCompare = b.stockScore.compareTo(a.stockScore);
+      if (stockCompare != 0) return stockCompare;
+      final matchCompare = b.matchScore.compareTo(a.matchScore);
+      if (matchCompare != 0) return matchCompare;
+      return a.amount.compareTo(b.amount);
+    });
+    return ranked;
+  }
+
+  List<String> get _platforms {
+    final names = <String>{'全部平台'};
+    for (final candidate in _candidates) {
+      names.add(platformDisplayName(candidate.platform));
+    }
+    names.addAll(['淘宝', '天猫', '京东', '得物']);
+    return names.toList(growable: false);
+  }
+
+  List<DemoCandidate> get _visibleCandidates {
+    if (_activePlatform == '全部平台') return _displayedCandidates;
+    return _displayedCandidates
+        .where((candidate) =>
+            platformDisplayName(candidate.platform) == _activePlatform)
+        .toList(growable: false);
+  }
+
+  String get _resultStatusTitle {
+    return switch (_searchStage) {
+      FigmaResultSearchStage.searching =>
+        _statusPlatform.isEmpty ? '正在搜索商品' : '正在搜索$_statusPlatform',
+      FigmaResultSearchStage.loadingMore =>
+        _statusPlatform.isEmpty ? '正在搜索更多商品' : '正在搜索更多商品 · $_statusPlatform',
+      FigmaResultSearchStage.reshuffling => '正在按您的要求重新排序',
+      FigmaResultSearchStage.complete =>
+        '已为您搜索到 ${_displayedCandidates.length} 件商品',
+    };
+  }
+
+  bool get _resultStatusBusy => _searchStage != FigmaResultSearchStage.complete;
+
+  Future<void> _submitPrompt() async {
+    final prompt = _promptController.text.trim();
+    if (prompt.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _waitingForRemote = true);
+    final remote = await requirementSubmitter.submitSessionTurnPage(
+      sessionId: _sessionId,
+      text: prompt,
+    );
+    if (!mounted) return;
+    setState(() {
+      _waitingForRemote = false;
+      _promptController.clear();
+    });
+    if (remote != null) {
+      final assistantMessage = remote.assistantMessage?.trim();
+      if (assistantMessage != null && assistantMessage.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(assistantMessage),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+      if (!remote.stateChangingTurn) {
+        unawaited(_loadBackendSuggestions());
+        return;
+      }
+      setState(() {
+        _nextCursor = remote.nextCursor;
+        _hasMoreCandidates = remote.hasMore;
+        if (remote.candidates.isNotEmpty) _candidates = remote.candidates;
+      });
+      if (remote.candidates.isNotEmpty) {
+        unawaited(_runCandidateReveal(remote.candidates, isMore: false));
+      }
+      unawaited(_loadBackendSuggestions());
+    }
+  }
+
+  Future<void> _loadBackendSuggestions() async {
+    if (_sessionId.startsWith('LOCAL-')) return;
+    final suggestions =
+        await requirementSubmitter.fetchSessionSuggestions(_sessionId);
+    if (!mounted || suggestions == null) return;
+    setState(() => _backendSuggestion = suggestions);
+  }
+
+  Future<void> _submitSuggestion(SoftSuggestionAction action) async {
+    final prompt = action.prompt.trim();
+    if (prompt.isEmpty) return;
+    _promptController.text = prompt;
+    _promptController.selection =
+        TextSelection.collapsed(offset: _promptController.text.length);
+    await _submitPrompt();
+  }
+
+  Future<void> _startVoiceInput() async {
+    if (_isListening) return;
+    setState(() => _isListening = true);
+    try {
+      final text = await voiceChannel.invokeMethod<String>('startListening');
+      if (!mounted || text == null || text.trim().isEmpty) return;
+      _promptController.text = text.trim();
+      _promptController.selection =
+          TextSelection.collapsed(offset: _promptController.text.length);
+      await _submitPrompt();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('语音输入暂不可用')),
+      );
+    } finally {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
+  void _openCandidate(DemoCandidate candidate) {
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 260),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (_, animation, __) => SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(1, 0),
+            end: Offset.zero,
+          ).animate(
+            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+          ),
+          child: FigmaProductDetailPage(
+            candidate: candidate,
+            sessionId: _sessionId,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    final footerBottomClearance = 112 + bottomPadding;
+    final heroHeight = figmaResultHeroHeight(context);
+    final candidates = _visibleCandidates;
+    return Scaffold(
+      backgroundColor: _SoftCommerceTheme.canvas,
+      body: Stack(
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: FigmaResultHero(
+              imageFile: widget.imageFile,
+            ),
+          ),
+          CustomScrollView(
+            controller: _scrollController,
+            slivers: [
+              SliverToBoxAdapter(
+                child: SizedBox(height: heroHeight - 24),
+              ),
+              SliverToBoxAdapter(
+                child: Container(
+                  padding: const EdgeInsets.only(top: 32),
+                  decoration: const BoxDecoration(
+                    color: _SoftCommerceTheme.canvas,
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(32),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
+                        child: FigmaResultSummaryHeader(
+                          title: _resultStatusTitle,
+                          isBusy: _resultStatusBusy,
+                        ),
+                      ),
+                      FigmaResultPlatformChips(
+                        platforms: _platforms,
+                        activePlatform: _activePlatform,
+                        onChanged: (platform) {
+                          setState(() => _activePlatform = platform);
+                        },
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 0, 0, 24),
+                        child: FigmaResultRecommendationRail(
+                          suggestion: _backendSuggestion,
+                          onSelected: _submitSuggestion,
+                        ),
+                      ),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 420),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: GridView.builder(
+                          key: ValueKey(_gridVersion),
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+                          itemCount: candidates.length,
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            crossAxisSpacing: 16,
+                            mainAxisSpacing: 16,
+                            childAspectRatio: 163 / 266,
+                          ),
+                          itemBuilder: (context, index) {
+                            final candidate = candidates[index];
+                            return FigmaResultAnimatedCard(
+                              key: ValueKey(candidate.candidateItemId),
+                              child: FigmaResultProductCard(
+                                candidate: candidate,
+                                onTap: () => _openCandidate(candidate),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      Padding(
+                        padding:
+                            EdgeInsets.fromLTRB(0, 0, 0, footerBottomClearance),
+                        child: Center(
+                          child: Text(
+                            _resultStatusBusy
+                                ? _resultStatusTitle
+                                : !_hasMoreCandidates
+                                    ? '暂无更多匹配'
+                                    : '已经展示 ${_displayedCandidates.length} 件商品，下拉查看更多',
+                            style: const TextStyle(
+                              color: Color(0xFFA0A0A0),
+                              fontSize: 13,
+                              height: 18 / 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (widget.imageFile != null && !_sessionId.startsWith('LOCAL-'))
+            Positioned(
+              right: 20,
+              top: MediaQuery.of(context).padding.top + 12,
+              child: FigmaAdjustSelectionButton(
+                isAdjusting: _adjustingSubject,
+                onTap: _adjustSubjectSelection,
+              ),
+            ),
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: 32 + bottomPadding,
+            child: FigmaResultBottomComposer(
+              controller: _promptController,
+              isListening: _isListening,
+              onSubmit: _submitPrompt,
+              onVoicePressed: _startVoiceInput,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaResultHero extends StatelessWidget {
+  const FigmaResultHero({
+    required this.imageFile,
+    super.key,
+  });
+
+  final File? imageFile;
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final heroHeight = figmaResultHeroHeight(context);
+    return SizedBox(
+      height: heroHeight,
+      child: ClipRRect(
+        borderRadius: const BorderRadius.vertical(
+          bottom: Radius.circular(32),
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            imageFile == null
+                ? Image.asset(
+                    'assets/images/user_image_sample.jpg',
+                    fit: BoxFit.cover,
+                  )
+                : Image.file(imageFile!, fit: BoxFit.cover),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0x33000000),
+                    Color(0x00000000),
+                    Color(0x33000000),
+                  ],
+                ),
+              ),
+            ),
+            Positioned(
+              left: 24,
+              top: MediaQuery.of(context).padding.top + 14,
+              child: const Text(
+                'SoleAI',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 18,
+                  height: 28 / 18,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+            Positioned(
+              left: width * 0.25,
+              top: heroHeight * 0.25,
+              width: width * 0.50,
+              height: heroHeight * 0.50,
+              child: const FigmaSelectionBox(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaAdjustSelectionButton extends StatelessWidget {
+  const FigmaAdjustSelectionButton({
+    required this.isAdjusting,
+    required this.onTap,
+    super.key,
+  });
+
+  final bool isAdjusting;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white.withValues(alpha: 0.92),
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: isAdjusting ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 8,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isAdjusting
+                    ? Icons.hourglass_top_rounded
+                    : Icons.crop_free_rounded,
+                size: 18,
+                color: _SoftCommerceTheme.ink,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                isAdjusting ? '更新中' : '调整框选',
+                style: const TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 12,
+                  height: 16 / 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+double figmaResultHeroHeight(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return max(560.0, min(size.height * 0.904, size.width * 769.59 / 390));
+}
+
+class FigmaSelectionBox extends StatelessWidget {
+  const FigmaSelectionBox({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.90),
+              width: 2,
+            ),
+            borderRadius: BorderRadius.circular(12),
+            color: Colors.white.withValues(alpha: 0.10),
+          ),
+        ),
+        for (final alignment in const [
+          Alignment.topLeft,
+          Alignment.topRight,
+          Alignment.bottomLeft,
+          Alignment.bottomRight,
+        ])
+          Align(
+            alignment: alignment,
+            child: Container(
+              width: 16,
+              height: 16,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFE6E6E6)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.20),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class FigmaResultSummaryHeader extends StatelessWidget {
+  const FigmaResultSummaryHeader({
+    required this.title,
+    required this.isBusy,
+    super.key,
+  });
+
+  final String title;
+  final bool isBusy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: Text(
+              title,
+              key: ValueKey(title),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _SoftCommerceTheme.ink,
+                fontSize: 24,
+                height: 32 / 24,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        SizedBox(
+          width: 28,
+          height: 28,
+          child: isBusy
+              ? const CircularProgressIndicator(
+                  strokeWidth: 3,
+                  color: _SoftCommerceTheme.ink,
+                )
+              : Container(
+                  margin: const EdgeInsets.all(8),
+                  decoration: const BoxDecoration(
+                    color: _SoftCommerceTheme.ink,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class FigmaResultPlatformChips extends StatelessWidget {
+  const FigmaResultPlatformChips({
+    required this.platforms,
+    required this.activePlatform,
+    required this.onChanged,
+    super.key,
+  });
+
+  final List<String> platforms;
+  final String activePlatform;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 46,
+      child: ListView.separated(
+        padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
+        scrollDirection: Axis.horizontal,
+        itemCount: platforms.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 10),
+        itemBuilder: (context, index) {
+          final platform = platforms[index];
+          final selected = platform == activePlatform;
+          return Material(
+            color:
+                selected ? _SoftCommerceTheme.ink : _SoftCommerceTheme.surface,
+            borderRadius: BorderRadius.circular(999),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => onChanged(platform),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Text(
+                  platform,
+                  style: TextStyle(
+                    color: selected
+                        ? _SoftCommerceTheme.surface
+                        : _SoftCommerceTheme.ink,
+                    fontSize: 12,
+                    height: 16 / 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class FigmaResultRecommendationRail extends StatelessWidget {
+  const FigmaResultRecommendationRail({
+    this.suggestion,
+    this.onSelected,
+    super.key,
+  });
+
+  final SoftBackendSuggestionDraft? suggestion;
+  final ValueChanged<SoftSuggestionAction>? onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final actions = suggestion?.actions.take(4).toList(growable: false) ??
+        const <SoftSuggestionAction>[];
+    final items = actions;
+    if (items.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 92,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return GestureDetector(
+            onTap: onSelected == null ? null : () => onSelected!(item),
+            child: Container(
+              width: 140,
+              height: 84,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: _SoftCommerceTheme.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: const Color(0xFFE6E6E6).withValues(alpha: 0.50),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 36,
+                    offset: const Offset(0, 16),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    _suggestionIcon(item),
+                    size: 20,
+                    color: _SoftCommerceTheme.ink,
+                  ),
+                  const Spacer(),
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _SoftCommerceTheme.ink,
+                      fontSize: 13,
+                      height: 18 / 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  IconData _suggestionIcon(SoftSuggestionAction item) {
+    final text = '${item.title} ${item.prompt}'.toLowerCase();
+    if (text.contains('stock') || text.contains('有货')) {
+      return Icons.inventory_2_rounded;
+    }
+    if (text.contains('price') || text.contains('预算') || text.contains('低')) {
+      return Icons.currency_yen_rounded;
+    }
+    if (text.contains('store') || text.contains('店')) {
+      return Icons.storefront_rounded;
+    }
+    return Icons.auto_awesome_rounded;
+  }
+}
+
+class FigmaResultAnimatedCard extends StatelessWidget {
+  const FigmaResultAnimatedCard({
+    required this.child,
+    super.key,
+  });
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutBack,
+      builder: (context, value, child) {
+        final opacity = value.clamp(0.0, 1.0);
+        return Opacity(
+          opacity: opacity,
+          child: Transform.scale(
+            scale: 0.92 + 0.08 * value,
+            child: child,
+          ),
+        );
+      },
+      child: child,
+    );
+  }
+}
+
+class FigmaResultProductCard extends StatelessWidget {
+  const FigmaResultProductCard({
+    required this.candidate,
+    required this.onTap,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final stockColor = candidate.stockStatus == StockStatus.inStock
+        ? const Color(0xFF5AC287)
+        : const Color(0xFFC6A24B);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final cardWidth = constraints.maxWidth;
+          final imageHeight = cardWidth * 160 / 163;
+          return Container(
+            decoration: BoxDecoration(
+              color: _SoftCommerceTheme.surface,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.08),
+                  blurRadius: 36,
+                  offset: const Offset(0, 16),
+                ),
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  height: imageHeight,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      FigmaCandidateImage(candidate: candidate),
+                      Positioned(
+                        left: 12,
+                        top: 12,
+                        child: FigmaProductPlatformChip(
+                          label: platformDisplayName(candidate.platform),
+                        ),
+                      ),
+                      Positioned(
+                        right: 12,
+                        bottom: 12,
+                        child: FigmaMatchPill(
+                          score: candidate.matchScore,
+                          dark: candidate.matchScore >= 0.90,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          candidate.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: _SoftCommerceTheme.ink,
+                            fontSize: 13,
+                            height: 18 / 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '¥${candidate.amount.toStringAsFixed(0)}',
+                                style: const TextStyle(
+                                  color: _SoftCommerceTheme.ink,
+                                  fontSize: 20,
+                                  height: 30 / 20,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              candidate.stockLabel,
+                              style: TextStyle(
+                                color: stockColor,
+                                fontSize: 12,
+                                height: 16 / 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class FigmaProductPlatformChip extends StatelessWidget {
+  const FigmaProductPlatformChip({required this.label, super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 2, sigmaY: 2),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.90),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: const Color(0xFFE6E6E6).withValues(alpha: 0.50),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 2,
+                offset: const Offset(0, 1),
+              ),
+            ],
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: _SoftCommerceTheme.ink,
+              fontSize: 10,
+              height: 15 / 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaCandidateImage extends StatelessWidget {
+  const FigmaCandidateImage({required this.candidate, super.key});
+
+  final DemoCandidate candidate;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = candidate.imageUrl;
+    final fallback = _imagePlaceholder();
+    return Container(
+      color: const Color(0xFFF3F3F3),
+      padding: const EdgeInsets.all(16),
+      child: _shouldUseNetworkImage(url)
+          ? Image.network(
+              url!,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => fallback,
+            )
+          : fallback,
+    );
+  }
+
+  Widget _imagePlaceholder() {
+    return const Center(
+      child: Icon(
+        Icons.image_not_supported_outlined,
+        size: 42,
+        color: Color(0xFFB8B8B8),
+      ),
+    );
+  }
+
+  bool _shouldUseNetworkImage(String? url) {
+    if (url == null || url.isEmpty) return false;
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasScheme) return false;
+    if (uri.host == 'example.com') return false;
+    return uri.scheme == 'http' || uri.scheme == 'https';
+  }
+}
+
+class FigmaMatchPill extends StatelessWidget {
+  const FigmaMatchPill({required this.score, required this.dark, super.key});
+
+  final double score;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) {
+    final foreground =
+        dark ? _SoftCommerceTheme.surface : const Color(0xFFA0A0A0);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: dark ? _SoftCommerceTheme.ink : _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(999),
+        border: dark ? null : Border.all(color: const Color(0xFFE6E6E6)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.10),
+            blurRadius: 6,
+            offset: const Offset(0, 4),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.10),
+            blurRadius: 4,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.bolt_rounded, size: 11, color: foreground),
+          const SizedBox(width: 4),
+          Text(
+            '匹配 ${(score * 100).round()}%',
+            style: TextStyle(
+              color: foreground,
+              fontSize: 10,
+              height: 15 / 10,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaResultBottomComposer extends StatelessWidget {
+  const FigmaResultBottomComposer({
+    required this.controller,
+    required this.isListening,
+    required this.onSubmit,
+    required this.onVoicePressed,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final bool isListening;
+  final VoidCallback onSubmit;
+  final VoidCallback onVoicePressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          height: 58,
+          padding: const EdgeInsets.fromLTRB(24, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: _SoftCommerceTheme.surface.withValues(alpha: 0.80),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: _SoftCommerceTheme.surface.withValues(alpha: 0.50),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.18),
+                blurRadius: 24,
+                offset: const Offset(0, 12),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  maxLines: 1,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => onSubmit(),
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    isDense: true,
+                    hintText: '继续收敛：500以内，只看有货',
+                    hintStyle: TextStyle(
+                      color: Color(0xFFA0A0A0),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: onVoicePressed,
+                  icon: Icon(
+                    isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                    color: const Color(0xFF5F5F5F),
+                    size: 21,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Material(
+                color: _SoftCommerceTheme.ink,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onSubmit,
+                  child: const SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Icon(
+                      Icons.arrow_forward_rounded,
+                      color: _SoftCommerceTheme.surface,
+                      size: 24,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaProductDetailPage extends StatefulWidget {
+  const FigmaProductDetailPage({
+    required this.candidate,
+    required this.sessionId,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final String sessionId;
+
+  @override
+  State<FigmaProductDetailPage> createState() => _FigmaProductDetailPageState();
+}
+
+class _FigmaProductDetailPageState extends State<FigmaProductDetailPage> {
+  Map<String, dynamic>? _detail;
+  bool _detailLoading = false;
+
+  DemoCandidate get candidate => widget.candidate;
+  String get sessionId => widget.sessionId;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadDetail());
+  }
+
+  Future<void> _loadDetail() async {
+    final pending = requirementSubmitter.fetchCandidateDetail(
+      candidate.candidateItemId,
+    );
+    setState(() => _detailLoading = true);
+    final detail = await pending;
+    if (!mounted) return;
+    setState(() {
+      _detail = detail;
+      _detailLoading = false;
+    });
+  }
+
+  void _returnBack(BuildContext context) {
+    if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+  }
+
+  String get _stockValue {
+    if (candidate.stockStatus == StockStatus.inStock) return '有货 (42.5码)';
+    return candidate.stockLabel;
+  }
+
+  String get _stockCaption {
+    if (candidate.stockStatus == StockStatus.inStock) {
+      return '预计 24 小时内发货';
+    }
+    return candidate.deliveryLabel;
+  }
+
+  String get _bestPriceCaption {
+    final compare = candidate.amount + 821;
+    return '对比 Farfetch ¥${compare.toStringAsFixed(0)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    final topPadding = MediaQuery.of(context).padding.top;
+    final size = MediaQuery.sizeOf(context);
+    final platform = platformDisplayName(candidate.platform);
+    final shopName = _detailShopName(_detail) ??
+        (candidate.shopName?.isNotEmpty == true
+            ? candidate.shopName!
+            : _detailFallbackShopName(candidate, platform));
+    final decisionText = _detail == null ? null : _detailDecisionText(_detail!);
+    final deliveryText = _detail == null ? null : _detailDeliveryText(_detail!);
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragEnd: (details) {
+        if ((details.primaryVelocity ?? 0) > 240) _returnBack(context);
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF3F3F3),
+        body: Stack(
+          children: [
+            CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Container(
+                    constraints: BoxConstraints(minHeight: size.height - 86),
+                    margin: EdgeInsets.only(top: topPadding + 76),
+                    padding:
+                        EdgeInsets.fromLTRB(24, 24, 24, 126 + bottomPadding),
+                    decoration: const BoxDecoration(
+                      color: _SoftCommerceTheme.surface,
+                      borderRadius:
+                          BorderRadius.vertical(top: Radius.circular(36)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFD6D6D6),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        FigmaDetailImagePanel(candidate: candidate),
+                        const SizedBox(height: 34),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _detailProductTitle(candidate.title),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _SoftCommerceTheme.ink,
+                                      fontSize: 24,
+                                      height: 32 / 24,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  const Text(
+                                    '男子运动休闲鞋',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Color(0xFF777777),
+                                      fontSize: 16,
+                                      height: 22 / 16,
+                                      fontWeight: FontWeight.w400,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 18),
+                            Text(
+                              '¥${candidate.amount.toStringAsFixed(0)}',
+                              style: const TextStyle(
+                                color: _SoftCommerceTheme.ink,
+                                fontSize: 40,
+                                height: 44 / 40,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 28),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FigmaDetailInfoTile(
+                                icon: Icons.check_circle_outline_rounded,
+                                label: '库存状态',
+                                value: _stockValue,
+                                caption: _stockCaption,
+                                accentColor: const Color(0xFF2E8B57),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: FigmaDetailInfoTile(
+                                icon: Icons.shopping_bag_outlined,
+                                label: '全网低价',
+                                value: shopName,
+                                caption: _bestPriceCaption,
+                                accentColor: _SoftCommerceTheme.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 34),
+                        const Text(
+                          '店铺信息',
+                          style: TextStyle(
+                            color: _SoftCommerceTheme.ink,
+                            fontSize: 20,
+                            height: 30 / 20,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        FigmaDetailShopCard(
+                          candidate: candidate,
+                          sessionId: sessionId,
+                          shopName: shopName,
+                        ),
+                        const SizedBox(height: 26),
+                        const Text(
+                          '匹配依据',
+                          style: TextStyle(
+                            color: _SoftCommerceTheme.ink,
+                            fontSize: 20,
+                            height: 30 / 20,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (_detailLoading) ...[
+                          const FigmaDetailBullet(text: '正在同步后端商品详情。'),
+                          const SizedBox(height: 10),
+                        ],
+                        if (!_detailLoading && decisionText != null) ...[
+                          FigmaDetailBullet(text: decisionText),
+                          const SizedBox(height: 10),
+                        ],
+                        if (!_detailLoading && deliveryText != null) ...[
+                          FigmaDetailBullet(text: deliveryText),
+                          const SizedBox(height: 10),
+                        ],
+                        for (final bullet
+                            in candidate.detailBullets.take(3)) ...[
+                          FigmaDetailBullet(text: bullet),
+                          const SizedBox(height: 10),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Positioned(
+              left: 18,
+              top: topPadding + 12,
+              child: Material(
+                color: _SoftCommerceTheme.surface,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                elevation: 2,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => _returnBack(context),
+                  child: const SizedBox(
+                    width: 46,
+                    height: 46,
+                    child: Icon(
+                      Icons.arrow_back_ios_new_rounded,
+                      size: 21,
+                      color: _SoftCommerceTheme.ink,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: 16 + bottomPadding,
+              child: FigmaDetailBottomBar(
+                platform: platform,
+                onPrimary: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('打开 $platform 商品详情链路')),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _detailProductTitle(String title) {
+  final normalized = title.trim();
+  if (normalized.isEmpty) return 'Air Max 270 React';
+  final compact = normalized
+      .replaceAll(RegExp(r'\bNike\b', caseSensitive: false), '')
+      .replaceAll(RegExp(r'\bBlack\b', caseSensitive: false), '')
+      .replaceAll(RegExp(r'\bWhite\b', caseSensitive: false), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return compact.isEmpty ? normalized : compact;
+}
+
+String _detailFallbackShopName(DemoCandidate candidate, String platform) {
+  final brand = candidate.brand?.trim();
+  if (brand != null && brand.isNotEmpty) return '$brand官方旗舰店';
+  final title = candidate.title.toLowerCase();
+  if (title.contains('nike')) return '耐克官方旗舰店';
+  if (title.contains('adidas')) return '阿迪达斯官方店';
+  if (title.contains('asics') || title.contains('kayano')) {
+    return '亚瑟士官方店';
+  }
+  if (title.contains('new balance')) return 'NB 官方店';
+  return '$platform 推荐店铺';
+}
+
+class FigmaDetailImagePanel extends StatelessWidget {
+  const FigmaDetailImagePanel({required this.candidate, super.key});
+
+  final DemoCandidate candidate;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Container(
+          height: constraints.maxWidth,
+          decoration: BoxDecoration(
+            color: const Color(0xFFF0F0F0),
+            borderRadius: BorderRadius.circular(32),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 36,
+                offset: const Offset(0, 16),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              FigmaCandidateImage(candidate: candidate),
+              Positioned(
+                right: 20,
+                top: 18,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: _SoftCommerceTheme.ink,
+                    borderRadius: BorderRadius.circular(999),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.18),
+                        blurRadius: 24,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.bolt_rounded,
+                        color: _SoftCommerceTheme.surface,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '匹配 ${(candidate.matchScore * 100).round()}%',
+                        style: const TextStyle(
+                          color: _SoftCommerceTheme.surface,
+                          fontSize: 16,
+                          height: 22 / 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class FigmaDetailInfoTile extends StatelessWidget {
+  const FigmaDetailInfoTile({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.caption,
+    required this.accentColor,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final String caption;
+  final Color accentColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 112),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 16, 14, 16),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFBFBFB),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: const Color(0xFFEAEAEA)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 22, color: accentColor),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFF777777),
+                      fontSize: 16,
+                      height: 22 / 16,
+                      fontWeight: FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _SoftCommerceTheme.ink,
+                fontSize: 18,
+                height: 24 / 18,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              caption,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFA6A6A6),
+                fontSize: 14,
+                height: 20 / 14,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaDetailShopCard extends StatelessWidget {
+  const FigmaDetailShopCard({
+    required this.candidate,
+    required this.sessionId,
+    required this.shopName,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final String sessionId;
+  final String shopName;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 18),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: const Color(0xFFECECEC)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 54,
+            height: 54,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F3F3),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: const Icon(Icons.storefront_rounded, size: 28),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  shopName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  '店铺评分 ${candidate.rating.toStringAsFixed(1)} · 会话 $sessionId',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFF8A8A8A),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaDetailBullet extends StatelessWidget {
+  const FigmaDetailBullet({required this.text, super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(
+          Icons.check_circle_rounded,
+          color: Color(0xFF65D9AA),
+          size: 21,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+              color: Color(0xFF363636),
+              fontSize: 16,
+              height: 1.45,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class FigmaDetailBottomBar extends StatelessWidget {
+  const FigmaDetailBottomBar({
+    required this.platform,
+    required this.onPrimary,
+    super.key,
+  });
+
+  final String platform;
+  final VoidCallback onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 74,
+      child: Row(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: _SoftCommerceTheme.surface,
+              shape: BoxShape.circle,
+              border: Border.all(color: const Color(0xFFE8E8E8)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.08),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Material(
+              color: Colors.transparent,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () {},
+                child: const SizedBox(
+                  width: 74,
+                  height: 74,
+                  child: Icon(Icons.favorite_border_rounded, size: 32),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Material(
+              color: _SoftCommerceTheme.ink,
+              borderRadius: BorderRadius.circular(999),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: onPrimary,
+                child: Center(
+                  child: Text(
+                    '去$platform查看详情',
+                    style: const TextStyle(
+                      color: _SoftCommerceTheme.surface,
+                      fontSize: 20,
+                      height: 30 / 20,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftConversationPage extends StatefulWidget {
+  const SoftConversationPage({
+    this.imageFile,
+    this.initialPrompt = '',
+    this.remoteSessionId,
+    this.remoteCandidates,
+    this.pendingRemoteSession,
+    this.pendingRemoteCandidates,
+    super.key,
+  });
+
+  final File? imageFile;
+  final String initialPrompt;
+  final String? remoteSessionId;
+  final List<DemoCandidate>? remoteCandidates;
+  final Future<RemoteSessionDraft?>? pendingRemoteSession;
+  final Future<List<DemoCandidate>?>? pendingRemoteCandidates;
+
+  @override
+  State<SoftConversationPage> createState() => _SoftConversationPageState();
+}
+
+class _SoftConversationPageState extends State<SoftConversationPage> {
+  final _promptController = TextEditingController();
+  final _messages = <SoftConversationMessage>[];
+  late String _sessionId;
+  late List<DemoCandidate> _candidates;
+  bool _isListening = false;
+  bool _waitingForRemote = false;
+  SoftBackendSuggestionDraft? _backendSuggestion;
+  MvpFilterSpec _filterSpec = const MvpFilterSpec();
+  CandidateSortMode _sortMode = CandidateSortMode.match;
+
+  List<DemoCandidate> get _filteredCandidates {
+    final candidates =
+        _candidates.where(_filterSpec.matches).toList(growable: false);
+    final sorted = candidates.toList();
+    switch (_sortMode) {
+      case CandidateSortMode.match:
+        sorted.sort((a, b) => b.matchScore.compareTo(a.matchScore));
+      case CandidateSortMode.price:
+        sorted.sort((a, b) => a.amount.compareTo(b.amount));
+      case CandidateSortMode.priceHigh:
+        sorted.sort((a, b) => b.amount.compareTo(a.amount));
+      case CandidateSortMode.rating:
+        sorted.sort((a, b) => b.rating.compareTo(a.rating));
+      case CandidateSortMode.delivery:
+        sorted.sort((a, b) => a.deliveryDays.compareTo(b.deliveryDays));
+    }
+    return sorted;
+  }
+
+  List<String> get _platforms {
+    final seen = <String>{};
+    return [
+      for (final candidate in _candidates)
+        if (seen.add(platformDisplayName(candidate.platform)))
+          platformDisplayName(candidate.platform),
+    ];
+  }
+
+  List<DemoCandidate> get _visibleCandidates {
+    if (_waitingForRemote && _candidates.isEmpty) return const [];
+    return _filteredCandidates;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sessionId = widget.remoteSessionId ??
+        'LOCAL-${DateTime.now().millisecondsSinceEpoch.toRadixString(36).toUpperCase()}';
+    _waitingForRemote = widget.pendingRemoteSession != null ||
+        widget.pendingRemoteCandidates != null;
+    _candidates = widget.remoteCandidates?.isNotEmpty == true
+        ? widget.remoteCandidates!
+        : const [];
+
+    final prompt = widget.initialPrompt.trim();
+    if (prompt.isNotEmpty) {
+      _appendMessage(SoftMessageRole.user, prompt);
+      _applyPromptLocally(prompt);
+    } else if (widget.imageFile != null) {
+      _appendMessage(SoftMessageRole.user, '我上传了一张图片，帮我找相似商品。');
+    }
+    _appendMessage(
+      SoftMessageRole.assistant,
+      _waitingForRemote
+          ? '正在识别图片和筛选候选商品，先为你准备结果区。'
+          : '已为你整理出首批可比价商品，可以继续补充预算、平台或库存要求。',
+    );
+
+    if (widget.pendingRemoteSession != null) {
+      unawaited(_applyRemoteSession(widget.pendingRemoteSession!));
+    }
+    if (widget.pendingRemoteCandidates != null) {
+      unawaited(_applyRemoteCandidates(widget.pendingRemoteCandidates!));
+    }
+    if (widget.remoteSessionId != null &&
+        !widget.remoteSessionId!.startsWith('LOCAL-')) {
+      unawaited(_loadBackendSuggestions());
+    }
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    super.dispose();
+  }
+
+  void _appendMessage(SoftMessageRole role, String text) {
+    _messages.add(
+      SoftConversationMessage(
+        role: role,
+        text: text,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  void _applyPromptLocally(String prompt) {
+    _filterSpec = _filterSpec.mergePrompt(prompt);
+    _sortMode = _sortModeFromPrompt(prompt) ??
+        (_filterSpec.cheapestFirst ? CandidateSortMode.price : _sortMode);
+  }
+
+  CandidateSortMode? _sortModeFromPrompt(String prompt) {
+    if (prompt.contains('好评') ||
+        prompt.contains('评分') ||
+        prompt.contains('评价')) {
+      return CandidateSortMode.rating;
+    }
+    if (prompt.contains('送达') ||
+        prompt.contains('到货') ||
+        prompt.contains('最快')) {
+      return CandidateSortMode.delivery;
+    }
+    if (prompt.contains('最低') ||
+        prompt.contains('低价') ||
+        prompt.contains('便宜') ||
+        prompt.contains('价格优先') ||
+        prompt.contains('历史低价')) {
+      return CandidateSortMode.price;
+    }
+    if (prompt.contains('高价优先') || prompt.contains('贵的优先')) {
+      return CandidateSortMode.priceHigh;
+    }
+    return null;
+  }
+
+  Future<void> _submitMessage([String? quickPrompt]) async {
+    final prompt = (quickPrompt ?? _promptController.text).trim();
+    if (prompt.isEmpty) return;
+    FocusScope.of(context).unfocus();
+
+    Future<RemoteCandidatePage?> remoteTurn;
+    if (_sessionId.startsWith('LOCAL-')) {
+      remoteTurn = requirementSubmitter
+          .submitInitialRequirement(prompt)
+          .then(
+            (candidates) => candidates == null
+                ? null
+                : RemoteCandidatePage(
+                    candidates: candidates,
+                    nextCursor: null,
+                    hasMore: false,
+                  ),
+          );
+    } else {
+      remoteTurn = requirementSubmitter.submitSessionTurnPage(
+        sessionId: _sessionId,
+        text: prompt,
+      );
+    }
+
+    setState(() {
+      _appendMessage(SoftMessageRole.user, prompt);
+      _appendMessage(SoftMessageRole.assistant, '我先理解你的问题，正在准备回复。');
+      if (_sessionId.startsWith('LOCAL-')) _applyPromptLocally(prompt);
+      _promptController.clear();
+      _waitingForRemote = backendEnabled;
+    });
+    unawaited(_applyRemoteTurn(remoteTurn));
+  }
+
+  Future<void> _applyRemoteTurn(
+    Future<RemoteCandidatePage?> pendingRemote,
+  ) async {
+    final remote = await pendingRemote;
+    if (!mounted) return;
+    setState(() {
+      _waitingForRemote = false;
+      final assistantMessage = remote?.assistantMessage?.trim();
+      if (assistantMessage != null && assistantMessage.isNotEmpty) {
+        _replaceOrAppendLastConversationAssistantMessage(assistantMessage);
+      } else {
+        _replaceOrAppendLastConversationAssistantMessage('我已处理这条消息。');
+      }
+      if (remote != null && remote.stateChangingTurn && remote.candidates.isNotEmpty) {
+        _candidates = remote.candidates;
+        _appendMessage(
+          SoftMessageRole.assistant,
+          '已更新结果：当前有 ${_filteredCandidates.length} 个候选，最低价 ${_lowestPriceText(_filteredCandidates)}。',
+        );
+      }
+    });
+    unawaited(_loadBackendSuggestions());
+  }
+
+  void _replaceOrAppendLastConversationAssistantMessage(String text) {
+    if (_messages.isNotEmpty && _messages.last.role == SoftMessageRole.assistant) {
+      _messages[_messages.length - 1] = SoftConversationMessage(
+        role: SoftMessageRole.assistant,
+        text: text,
+        createdAt: DateTime.now(),
+      );
+      return;
+    }
+    _appendMessage(SoftMessageRole.assistant, text);
+  }
+
+  Future<void> _applyRemoteCandidates(
+    Future<List<DemoCandidate>?> remoteCandidates,
+  ) async {
+    final candidates = await remoteCandidates;
+    if (!mounted) return;
+    setState(() {
+      _waitingForRemote = false;
+      if (candidates != null && candidates.isNotEmpty) {
+        _candidates = candidates;
+      }
+      _appendMessage(
+        SoftMessageRole.assistant,
+        '已更新结果：当前有 ${_filteredCandidates.length} 个候选，最低价 ${_lowestPriceText(_filteredCandidates)}。',
+      );
+    });
+    unawaited(_loadBackendSuggestions());
+  }
+
+  Future<void> _applyRemoteSession(
+    Future<RemoteSessionDraft?> remoteSession,
+  ) async {
+    final session = await remoteSession;
+    if (!mounted) return;
+    setState(() {
+      _waitingForRemote = false;
+      if (session != null && session.candidates.isNotEmpty) {
+        _sessionId = session.sessionId;
+        _candidates = session.candidates;
+      }
+      final sessionLabel =
+          _sessionId.startsWith('LOCAL-') ? '未连接后端 session' : '已连接后端 session';
+      _appendMessage(
+        SoftMessageRole.assistant,
+        '图片链路已完成：当前会话 $sessionLabel，共 ${_filteredCandidates.length} 个候选。',
+      );
+    });
+    unawaited(_loadBackendSuggestions());
+  }
+
+  Future<void> _loadBackendSuggestions() async {
+    if (_sessionId.startsWith('LOCAL-')) return;
+    final suggestions = await requirementSubmitter.fetchSessionSuggestions(
+      _sessionId,
+    );
+    if (!mounted || suggestions == null) return;
+    setState(() => _backendSuggestion = suggestions);
+  }
+
+  Future<void> _startVoiceInput() async {
+    if (_isListening) return;
+    setState(() => _isListening = true);
+    try {
+      await voiceChannel.invokeMethod<bool>('ensurePermission');
+      final spokenText = await voiceChannel.invokeMethod<String>('listen');
+      if (!mounted) return;
+      final text = spokenText?.trim();
+      if (text == null || text.isEmpty) {
+        _showMessage('没有听到内容，可以直接输入。');
+        return;
+      }
+      await _submitMessage(text);
+    } on PlatformException catch (error) {
+      if (mounted) _showMessage(error.message ?? '暂时无法使用语音输入。');
+    } on MissingPluginException {
+      if (mounted) _showMessage('当前平台暂不支持语音输入，可以先手动输入。');
+    } finally {
+      if (mounted) setState(() => _isListening = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  void _openCandidate(DemoCandidate candidate) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => SoftCandidateDetailSheet(
+        candidate: candidate,
+        sessionId: _sessionId,
+        pendingDetail: requirementSubmitter
+            .fetchCandidateDetail(candidate.candidateItemId),
+        onPay: () => _openPaymentSheet(candidate),
+        onSubmitMessage: _submitMessage,
+      ),
+    );
+  }
+
+  void _openPaymentSheet(DemoCandidate candidate) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => PaymentActionSheet(candidate: candidate),
+    );
+  }
+
+  void _clearPlatform() {
+    setState(() {
+      _filterSpec = _filterSpec.withPlatform(null);
+    });
+  }
+
+  void _selectPlatform(String platform) {
+    setState(() {
+      _filterSpec = _filterSpec.withPlatform(platform);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final candidates = _visibleCandidates;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Scaffold(
+      backgroundColor: _SoftCommerceTheme.canvas,
+      body: SafeArea(
+        child: Column(
+          children: [
+            SoftConversationHeader(
+              sessionId: _sessionId,
+              onBack: () => Navigator.of(context).pop(),
+            ),
+            Expanded(
+              child: ListView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(24, 10, 24, 28),
+                children: [
+                  for (final message in _messages) ...[
+                    SoftMessageBubble(message: message),
+                    const SizedBox(height: 10),
+                  ],
+                  if (widget.imageFile != null) ...[
+                    const SizedBox(height: 8),
+                    SoftImageContextCard(imageFile: widget.imageFile!),
+                    const SizedBox(height: 18),
+                  ],
+                  SoftResultSummaryCard(
+                    isLoading: _waitingForRemote,
+                    candidates: candidates,
+                    sessionId: _sessionId,
+                    onQuickPrompt: _submitMessage,
+                  ),
+                  const SizedBox(height: 18),
+                  SoftPlatformChips(
+                    platforms: _platforms,
+                    activePlatform: _filterSpec.platform == null
+                        ? null
+                        : platformDisplayName(_filterSpec.platform!),
+                    onClear: _clearPlatform,
+                    onSelected: _selectPlatform,
+                  ),
+                  const SizedBox(height: 18),
+                  SoftRecommendationRail(onSelected: _submitMessage),
+                  if (_backendSuggestion != null) ...[
+                    const SizedBox(height: 14),
+                    SoftBackendSuggestionPanel(
+                      draft: _backendSuggestion!,
+                      onSelected: _submitMessage,
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  if (_waitingForRemote && candidates.isEmpty)
+                    const SoftSkeletonResultList()
+                  else if (candidates.isEmpty)
+                    SoftEmptyResults(onLoosen: () => _submitMessage('放宽到600以内'))
+                  else
+                    SoftProductGrid(
+                      candidates: candidates,
+                      onOpen: _openCandidate,
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                6,
+                16,
+                max(12, bottomInset > 0 ? 12 : 18),
+              ),
+              child: SoftPromptDock(
+                controller: _promptController,
+                hintText: '继续补充预算、平台或偏好',
+                onSubmit: _submitMessage,
+                onVoicePressed: _startVoiceInput,
+                isListening: _isListening,
+                compact: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SoftTopBar extends StatelessWidget {
+  const SoftTopBar({
+    required this.title,
+    required this.cityLabel,
+    required this.isLocating,
+    required this.onMenuPressed,
+    required this.onLocationPressed,
+    super.key,
+  });
+
+  final String title;
+  final String cityLabel;
+  final bool isLocating;
+  final VoidCallback onMenuPressed;
+  final VoidCallback onLocationPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
+      child: Row(
+        children: [
+          SoftIconButton(icon: Icons.menu_rounded, onPressed: onMenuPressed),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _SoftCommerceTheme.ink,
+                fontSize: 20,
+                height: 1.1,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          SoftLocationButton(
+            cityLabel: cityLabel,
+            isLocating: isLocating,
+            onPressed: onLocationPressed,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftHeroPanel extends StatelessWidget {
+  const SoftHeroPanel({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 74,
+          height: 74,
+          decoration: BoxDecoration(
+            color: _SoftCommerceTheme.surface,
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: [_SoftCommerceTheme.shadow],
+          ),
+          child: const Icon(
+            Icons.saved_search_rounded,
+            color: _SoftCommerceTheme.ink,
+            size: 34,
+          ),
+        ),
+        const SizedBox(height: 24),
+        const Text(
+          '拍图、描述需求，\n生成可比较的商品候选。',
+          style: TextStyle(
+            color: _SoftCommerceTheme.ink,
+            fontSize: 32,
+            height: 1.15,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 0,
+          ),
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          '输入预算、平台、库存和偏好，助手会把候选商品收拢到同一轮对话里。',
+          style: TextStyle(
+            color: _SoftCommerceTheme.muted,
+            fontSize: 15,
+            height: 1.55,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class SoftPromptDock extends StatelessWidget {
+  const SoftPromptDock({
+    required this.controller,
+    required this.hintText,
+    required this.onSubmit,
+    this.focusNode,
+    this.onImagePressed,
+    this.onVoicePressed,
+    this.isListening = false,
+    this.isWorking = false,
+    this.compact = false,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String hintText;
+  final VoidCallback onSubmit;
+  final VoidCallback? onImagePressed;
+  final VoidCallback? onVoicePressed;
+  final bool isListening;
+  final bool isWorking;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.all(compact ? 8 : 10),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(compact ? 28 : 32),
+        boxShadow: [_SoftCommerceTheme.shadow],
+      ),
+      child: Row(
+        children: [
+          if (onImagePressed != null) ...[
+            SoftIconButton(
+              icon: isWorking
+                  ? Icons.hourglass_top_rounded
+                  : Icons.add_photo_alternate_rounded,
+              onPressed: onImagePressed!,
+              flat: true,
+            ),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: TextField(
+              controller: controller,
+              focusNode: focusNode,
+              minLines: 1,
+              maxLines: compact ? 2 : 3,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => onSubmit(),
+              decoration: InputDecoration(
+                hintText: hintText,
+                hintStyle: const TextStyle(
+                  color: _SoftCommerceTheme.faint,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 12,
+                ),
+              ),
+              style: const TextStyle(
+                color: _SoftCommerceTheme.ink,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                height: 1.3,
+              ),
+            ),
+          ),
+          if (onVoicePressed != null) ...[
+            const SizedBox(width: 6),
+            SoftIconButton(
+              icon: isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+              onPressed: onVoicePressed!,
+              flat: true,
+            ),
+          ],
+          const SizedBox(width: 6),
+          SoftIconButton(
+            icon: Icons.arrow_upward_rounded,
+            onPressed: onSubmit,
+            strong: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftIconButton extends StatelessWidget {
+  const SoftIconButton({
+    required this.icon,
+    required this.onPressed,
+    this.strong = false,
+    this.flat = false,
+    this.size = 44,
+    super.key,
+  });
+
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool strong;
+  final bool flat;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: strong
+          ? _SoftCommerceTheme.ink
+          : flat
+              ? _SoftCommerceTheme.recessed
+              : _SoftCommerceTheme.surface,
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: strong
+                ? [_SoftCommerceTheme.buttonShadow]
+                : flat
+                    ? null
+                    : [_SoftCommerceTheme.tightShadow],
+          ),
+          child: Icon(
+            icon,
+            color: strong ? _SoftCommerceTheme.surface : _SoftCommerceTheme.ink,
+            size: size * 0.48,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftLocationButton extends StatelessWidget {
+  const SoftLocationButton({
+    required this.cityLabel,
+    required this.isLocating,
+    required this.onPressed,
+    super.key,
+  });
+
+  final String cityLabel;
+  final bool isLocating;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _SoftCommerceTheme.surface,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onPressed,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isLocating)
+                const SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: _SoftCommerceTheme.ink,
+                  ),
+                )
+              else
+                const Icon(
+                  Icons.location_on_rounded,
+                  color: _SoftCommerceTheme.ink,
+                  size: 16,
+                ),
+              const SizedBox(width: 5),
+              Text(
+                cityLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftQuickStartRow extends StatelessWidget {
+  const SoftQuickStartRow({
+    required this.prompts,
+    required this.onSelected,
+    super.key,
+  });
+
+  final List<String> prompts;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: [
+        for (final prompt in prompts)
+          SoftRaisedChip(
+            label: prompt,
+            onTap: () => onSelected(prompt),
+          ),
+      ],
+    );
+  }
+}
+
+class SoftRaisedChip extends StatelessWidget {
+  const SoftRaisedChip({
+    required this.label,
+    this.onTap,
+    this.active = false,
+    this.icon,
+    super.key,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool active;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: active ? _SoftCommerceTheme.ink : _SoftCommerceTheme.surface,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border:
+                active ? null : Border.all(color: _SoftCommerceTheme.border),
+            boxShadow: active ? null : [_SoftCommerceTheme.tightShadow],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 15,
+                  color: active
+                      ? _SoftCommerceTheme.surface
+                      : _SoftCommerceTheme.ink,
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  color: active
+                      ? _SoftCommerceTheme.surface
+                      : _SoftCommerceTheme.ink,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftHistoryDrawer extends StatelessWidget {
+  const SoftHistoryDrawer({
+    required this.threads,
+    required this.activeThreadId,
+    required this.onNewChat,
+    required this.onSelectThread,
+    super.key,
+  });
+
+  final List<SoftConversationThread> threads;
+  final String? activeThreadId;
+  final VoidCallback onNewChat;
+  final ValueChanged<SoftConversationThread> onSelectThread;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return Drawer(
+      width: min(MediaQuery.sizeOf(context).width * 0.82, 320),
+      backgroundColor: _SoftCommerceTheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(36)),
+      ),
+      child: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(24, 24, 24, 18 + bottomPadding),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const SoftBrandMark(size: 48),
+                  const SizedBox(width: 16),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'SoleAI',
+                          style: TextStyle(
+                            color: _SoftCommerceTheme.ink,
+                            fontSize: 28,
+                            height: 36 / 28,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0,
+                          ),
+                        ),
+                        Text(
+                          '比价助手',
+                          style: TextStyle(
+                            color: Color(0xFF7A7A7A),
+                            fontSize: 16,
+                            height: 22 / 16,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Material(
+                    color: const Color(0xFFF2F2F2),
+                    shape: const CircleBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: const SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 28,
+                          color: Color(0xFF555555),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 28),
+              SoftPrimaryButton(
+                label: '新对话',
+                icon: Icons.add_rounded,
+                onPressed: onNewChat,
+              ),
+              const SizedBox(height: 28),
+              const Text(
+                '搜索历史',
+                style: TextStyle(
+                  color: Color(0xFFA0A0A0),
+                  fontSize: 16,
+                  height: 22 / 16,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView(
+                  children: _buildHistoryRows(),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.fromLTRB(0, 18, 0, 0),
+                decoration: const BoxDecoration(
+                  color: _SoftCommerceTheme.surface,
+                  border: Border(
+                    top: BorderSide(color: Color(0xFFEFEFEF)),
+                  ),
+                ),
+                child: const Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 24,
+                      backgroundColor: _SoftCommerceTheme.ink,
+                      foregroundColor: _SoftCommerceTheme.surface,
+                      child: Icon(Icons.person_rounded, size: 24),
+                    ),
+                    SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'User_8921',
+                            style: TextStyle(
+                              color: _SoftCommerceTheme.ink,
+                              fontSize: 16,
+                              height: 22 / 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            '免费账户',
+                            style: TextStyle(
+                              color: Color(0xFFA0A0A0),
+                              fontSize: 13,
+                              height: 18 / 13,
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.settings_rounded,
+                      color: Color(0xFFBDBDBD),
+                      size: 30,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildHistoryRows() {
+    if (threads.isEmpty) {
+      return const [
+        SoftHistoryEmptyState(),
+      ];
+    }
+
+    final rows = <Widget>[];
+    final recent = threads.take(4).toList(growable: false);
+    final older = threads.skip(4).toList(growable: false);
+    for (final thread in recent) {
+      rows.add(_threadRow(thread));
+    }
+    if (older.isNotEmpty) {
+      rows.add(
+        const Padding(
+          padding: EdgeInsets.fromLTRB(8, 18, 8, 22),
+          child: Divider(
+            height: 1,
+            thickness: 1,
+            color: Color(0xFFE0E0E0),
+          ),
+        ),
+      );
+      rows.add(
+        const Padding(
+          padding: EdgeInsets.only(left: 8, bottom: 12),
+          child: Text(
+            '较早之前',
+            style: TextStyle(
+              color: Color(0xFFA0A0A0),
+              fontSize: 16,
+              height: 22 / 16,
+              fontWeight: FontWeight.w400,
+            ),
+          ),
+        ),
+      );
+      for (final thread in older) {
+        rows.add(_threadRow(thread));
+      }
+    }
+    return rows;
+  }
+
+  Widget _threadRow(SoftConversationThread thread) {
+    final selected = thread.id == activeThreadId;
+    return SoftHistoryRow(
+      title: thread.title,
+      meta: _threadMeta(thread),
+      icon:
+          selected ? Icons.chat_bubble_outline_rounded : Icons.history_rounded,
+      selected: selected,
+      onTap: () => onSelectThread(thread),
+    );
+  }
+
+  String _threadMeta(SoftConversationThread thread) {
+    final time = _relativeTime(thread.updatedAt);
+    if (thread.candidateCount > 0) {
+      return '${thread.candidateCount} 件候选 · $time';
+    }
+    if (thread.remoteSessionId != null &&
+        !thread.remoteSessionId!.startsWith('LOCAL-')) {
+      return '云端会话 · $time';
+    }
+    return time;
+  }
+
+  String _relativeTime(DateTime time) {
+    final diff = DateTime.now().difference(time);
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inHours < 1) return '${diff.inMinutes} 分钟前';
+    if (diff.inDays < 1) return '${diff.inHours} 小时前';
+    return '${diff.inDays} 天前';
+  }
+}
+
+class SoftHistoryEmptyState extends StatelessWidget {
+  const SoftHistoryEmptyState({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F7F7),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: const Text(
+        '暂无历史对话。发送第一条需求后，这里会自动保存。',
+        style: TextStyle(
+          color: Color(0xFF8A8A8A),
+          fontSize: 14,
+          height: 20 / 14,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+    );
+  }
+}
+
+class SoftBrandMark extends StatelessWidget {
+  const SoftBrandMark({required this.size, super.key});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF9F8CFF),
+            Color(0xFF5F8CFF),
+            Color(0xFF52D7E8),
+          ],
+          stops: [0, 0.52, 1],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF5F8CFF).withValues(alpha: 0.22),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: ClipOval(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned(
+              left: size * -0.08,
+              top: size * 0.10,
+              width: size * 0.72,
+              height: size * 0.72,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.24),
+                  borderRadius: BorderRadius.circular(size * 0.20),
+                ),
+              ),
+            ),
+            Center(
+              child: Container(
+                width: size * 0.44,
+                height: size * 0.44,
+                decoration: BoxDecoration(
+                  color: _SoftCommerceTheme.surface.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(size * 0.10),
+                ),
+                child: Icon(
+                  Icons.local_mall_rounded,
+                  color: const Color(0xFF4F79E8),
+                  size: size * 0.28,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SoftHistoryRow extends StatelessWidget {
+  const SoftHistoryRow({
+    required this.title,
+    this.meta,
+    this.icon = Icons.history_rounded,
+    this.selected = false,
+    this.onTap,
+    super.key,
+  });
+
+  final String title;
+  final String? meta;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xFFF0F0F0) : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 22,
+                  color: selected
+                      ? _SoftCommerceTheme.ink
+                      : const Color(0xFFC0C0C0),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: selected
+                              ? _SoftCommerceTheme.ink
+                              : const Color(0xFF555555),
+                          fontSize: 16,
+                          height: 22 / 16,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                        ),
+                      ),
+                      if (meta != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          meta!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFFA0A0A0),
+                            fontSize: 12,
+                            height: 16 / 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftConversationHeader extends StatelessWidget {
+  const SoftConversationHeader({
+    required this.sessionId,
+    required this.onBack,
+    super.key,
+  });
+
+  final String sessionId;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
+      child: Row(
+        children: [
+          SoftIconButton(icon: Icons.arrow_back_rounded, onPressed: onBack),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '智能匹配结果',
+                  style: TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  sessionId.startsWith('LOCAL-')
+                      ? '本地兜底链路'
+                      : '后端 session: $sessionId',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.muted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SoftIconButton(
+            icon: Icons.more_horiz_rounded,
+            onPressed: () {},
+            flat: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftMessageBubble extends StatelessWidget {
+  const SoftMessageBubble({required this.message, super.key});
+
+  final SoftConversationMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final isUser = message.role == SoftMessageRole.user;
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.74,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        decoration: BoxDecoration(
+          color: isUser ? _SoftCommerceTheme.surface : _SoftCommerceTheme.ink,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(24),
+            topRight: const Radius.circular(24),
+            bottomLeft: Radius.circular(isUser ? 24 : 8),
+            bottomRight: Radius.circular(isUser ? 8 : 24),
+          ),
+          boxShadow: [_SoftCommerceTheme.tightShadow],
+        ),
+        child: Text(
+          message.text,
+          style: TextStyle(
+            color: isUser ? _SoftCommerceTheme.ink : _SoftCommerceTheme.surface,
+            fontSize: 14,
+            height: 1.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftImageContextCard extends StatelessWidget {
+  const SoftImageContextCard({required this.imageFile, super.key});
+
+  final File imageFile;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(34),
+        boxShadow: [_SoftCommerceTheme.shadow],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(34)),
+            child: AspectRatio(
+              aspectRatio: 1.35,
+              child: Image.file(imageFile, fit: BoxFit.cover),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(18, 14, 18, 18),
+            child: Row(
+              children: [
+                Icon(Icons.center_focus_strong_rounded, size: 18),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '已复用现有裁剪与压缩链路，当前图片会作为识别主图上传。',
+                    style: TextStyle(
+                      color: _SoftCommerceTheme.muted,
+                      fontSize: 12,
+                      height: 1.4,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftResultSummaryCard extends StatelessWidget {
+  const SoftResultSummaryCard({
+    required this.isLoading,
+    required this.candidates,
+    required this.sessionId,
+    required this.onQuickPrompt,
+    super.key,
+  });
+
+  final bool isLoading;
+  final List<DemoCandidate> candidates;
+  final String sessionId;
+  final ValueChanged<String> onQuickPrompt;
+
+  @override
+  Widget build(BuildContext context) {
+    final best = candidates.isEmpty ? null : candidates.first;
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(34),
+        boxShadow: [_SoftCommerceTheme.shadow],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  isLoading ? '正在为您筛选' : '已为您找到 ${candidates.length} 个候选商品',
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 24,
+                    height: 1.18,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              Container(
+                width: 54,
+                height: 54,
+                decoration: const BoxDecoration(
+                  color: _SoftCommerceTheme.ink,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  isLoading ? Icons.sync_rounded : Icons.auto_awesome_rounded,
+                  color: _SoftCommerceTheme.surface,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            best == null
+                ? '后端返回前会显示骨架屏；如果接口不可用，会自动使用本地演示商品。'
+                : '当前优先推荐 ${best.title}，最低价 ${_lowestPriceText(candidates)}，可继续用一句话收窄条件。',
+            style: const TextStyle(
+              color: _SoftCommerceTheme.muted,
+              fontSize: 14,
+              height: 1.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              SoftRaisedChip(
+                icon: Icons.inventory_2_rounded,
+                label: '只看有货',
+                onTap: () => onQuickPrompt('只看有货'),
+              ),
+              SoftRaisedChip(
+                icon: Icons.currency_yen_rounded,
+                label: '500以内',
+                onTap: () => onQuickPrompt('500以内'),
+              ),
+              SoftRaisedChip(
+                icon: Icons.south_rounded,
+                label: '最低价优先',
+                onTap: () => onQuickPrompt('先看最低价'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftPlatformChips extends StatelessWidget {
+  const SoftPlatformChips({
+    required this.platforms,
+    required this.activePlatform,
+    required this.onClear,
+    required this.onSelected,
+    super.key,
+  });
+
+  final List<String> platforms;
+  final String? activePlatform;
+  final VoidCallback onClear;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    if (platforms.isEmpty) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          SoftRaisedChip(
+            label: '全部平台',
+            active: activePlatform == null,
+            onTap: onClear,
+          ),
+          const SizedBox(width: 10),
+          for (final platform in platforms) ...[
+            SoftRaisedChip(
+              label: platform,
+              active: activePlatform == platform,
+              onTap: () => onSelected(platform),
+            ),
+            const SizedBox(width: 10),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class SoftRecommendationRail extends StatelessWidget {
+  const SoftRecommendationRail({required this.onSelected, super.key});
+
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    const items = [
+      ('历史最低价', '优先找价格更稳的链接', Icons.show_chart_rounded, '先看历史低价'),
+      ('降价提醒', '暂时偏贵的商品先加入提醒', Icons.notifications_rounded, '帮我标记可降价提醒的'),
+      ('同款排除', '去掉标题相似但不是同款的候选', Icons.filter_alt_rounded, '排除非同款，只保留高度相似'),
+    ];
+    return SizedBox(
+      height: 132,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          return Material(
+            color: _SoftCommerceTheme.surface,
+            borderRadius: BorderRadius.circular(30),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(30),
+              onTap: () => onSelected(item.$4),
+              child: Container(
+                width: 188,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(30),
+                  boxShadow: [_SoftCommerceTheme.shadow],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(item.$3, color: _SoftCommerceTheme.ink, size: 24),
+                    const Spacer(),
+                    Text(
+                      item.$1,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      item.$2,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.muted,
+                        fontSize: 12,
+                        height: 1.35,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class SoftBackendSuggestionPanel extends StatelessWidget {
+  const SoftBackendSuggestionPanel({
+    required this.draft,
+    required this.onSelected,
+    super.key,
+  });
+
+  final SoftBackendSuggestionDraft draft;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    if (draft.conclusion.isEmpty && draft.actions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(30),
+        boxShadow: [_SoftCommerceTheme.shadow],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.tips_and_updates_rounded, size: 20),
+              SizedBox(width: 8),
+              Text(
+                '后端建议',
+                style: TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+          if (draft.conclusion.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              draft.conclusion,
+              style: const TextStyle(
+                color: _SoftCommerceTheme.muted,
+                fontSize: 13,
+                height: 1.45,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+          if (draft.actions.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final action in draft.actions)
+                  SoftRaisedChip(
+                    label: action.title,
+                    icon: Icons.arrow_forward_rounded,
+                    onTap: () => onSelected(action.prompt),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class SoftProductGrid extends StatelessWidget {
+  const SoftProductGrid({
+    required this.candidates,
+    required this.onOpen,
+    super.key,
+  });
+
+  final List<DemoCandidate> candidates;
+  final ValueChanged<DemoCandidate> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gutter = 14.0;
+        final columnWidth = (constraints.maxWidth - gutter) / 2;
+        return Wrap(
+          spacing: gutter,
+          runSpacing: 16,
+          children: [
+            for (final candidate in candidates)
+              SizedBox(
+                width: columnWidth,
+                child: SoftProductCard(
+                  candidate: candidate,
+                  onOpen: () => onOpen(candidate),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class SoftProductCard extends StatelessWidget {
+  const SoftProductCard({
+    required this.candidate,
+    required this.onOpen,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _SoftCommerceTheme.surface,
+      borderRadius: BorderRadius.circular(32),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(32),
+        onTap: onOpen,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(32),
+            boxShadow: [_SoftCommerceTheme.shadow],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Stack(
+                children: [
+                  AspectRatio(
+                    aspectRatio: 1,
+                    child: Container(
+                      color: _SoftCommerceTheme.recessed,
+                      child: ProductThumbnail(
+                        imageUrl: candidate.imageUrl,
+                        accentColor: candidate.accentColor,
+                        iconSize: 54,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 10,
+                    top: 10,
+                    child: SoftMiniStatusChip(
+                      text: '${(candidate.matchScore * 100).round()}% Match',
+                      color: _SoftCommerceTheme.ink,
+                    ),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 13, 14, 15),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      candidate.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 14,
+                        height: 1.25,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      platformDisplayName(candidate.platform),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.muted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 11),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '¥${candidate.amount.toStringAsFixed(0)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: _SoftCommerceTheme.ink,
+                              fontSize: 20,
+                              height: 1,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        SoftStockDot(status: candidate.stockStatus),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftMiniStatusChip extends StatelessWidget {
+  const SoftMiniStatusChip(
+      {required this.text, required this.color, super.key});
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: _SoftCommerceTheme.surface,
+          fontSize: 10,
+          fontWeight: FontWeight.w900,
+        ),
+      ),
+    );
+  }
+}
+
+class SoftStockDot extends StatelessWidget {
+  const SoftStockDot({required this.status, super.key});
+
+  final StockStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (status) {
+      StockStatus.inStock => _SoftCommerceTheme.stock,
+      StockStatus.unknown => _SoftCommerceTheme.warning,
+      StockStatus.outOfStock => _SoftCommerceTheme.danger,
+    };
+    final label = switch (status) {
+      StockStatus.inStock => '有货',
+      StockStatus.unknown => '未知',
+      StockStatus.outOfStock => '无货',
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            color: _SoftCommerceTheme.muted,
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class SoftCandidateDetailSheet extends StatefulWidget {
+  const SoftCandidateDetailSheet({
+    required this.candidate,
+    required this.sessionId,
+    required this.pendingDetail,
+    required this.onPay,
+    required this.onSubmitMessage,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final String sessionId;
+  final Future<Map<String, dynamic>?>? pendingDetail;
+  final VoidCallback onPay;
+  final ValueChanged<String> onSubmitMessage;
+
+  @override
+  State<SoftCandidateDetailSheet> createState() =>
+      _SoftCandidateDetailSheetState();
+}
+
+class _SoftCandidateDetailSheetState extends State<SoftCandidateDetailSheet> {
+  final _controller = TextEditingController();
+  Map<String, dynamic>? _detail;
+  bool _detailLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadDetail());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDetail() async {
+    final pending = widget.pendingDetail;
+    if (pending == null) return;
+    setState(() => _detailLoading = true);
+    final detail = await pending;
+    if (!mounted) return;
+    setState(() {
+      _detail = detail;
+      _detailLoading = false;
+    });
+  }
+
+  void _submit() {
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    widget.onSubmitMessage(text);
+    Navigator.of(context).maybePop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final candidate = widget.candidate;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.only(top: 28, bottom: bottomInset),
+      child: ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(38)),
+        child: Material(
+          color: _SoftCommerceTheme.canvas,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(24, 14, 24, 18),
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD4D4D4),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Row(
+                        children: [
+                          SoftIconButton(
+                            icon: Icons.arrow_back_rounded,
+                            onPressed: () => Navigator.of(context).maybePop(),
+                            flat: true,
+                          ),
+                          const Spacer(),
+                          SoftIconButton(
+                            icon: Icons.grid_view_rounded,
+                            onPressed: () {},
+                            flat: true,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: _SoftCommerceTheme.surface,
+                          borderRadius: BorderRadius.circular(36),
+                          boxShadow: [_SoftCommerceTheme.shadow],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(36),
+                          child: AspectRatio(
+                            aspectRatio: 1.12,
+                            child: Container(
+                              color: _SoftCommerceTheme.recessed,
+                              child: ProductThumbnail(
+                                imageUrl: candidate.imageUrl,
+                                accentColor: candidate.accentColor,
+                                iconSize: 110,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Row(
+                        children: [
+                          SoftMetricPill(
+                            icon: Icons.verified_rounded,
+                            label:
+                                '${(candidate.matchScore * 100).round()}% 匹配',
+                          ),
+                          const SizedBox(width: 10),
+                          SoftMetricPill(
+                            icon: Icons.star_rounded,
+                            label:
+                                '${candidate.rating.toStringAsFixed(1)} 店铺评分',
+                          ),
+                          const SizedBox(width: 10),
+                          SoftMetricPill(
+                            icon: Icons.local_shipping_rounded,
+                            label: candidate.deliveryLabel,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      Container(
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(
+                          color: _SoftCommerceTheme.surface,
+                          borderRadius: BorderRadius.circular(34),
+                          boxShadow: [_SoftCommerceTheme.shadow],
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    candidate.title,
+                                    style: const TextStyle(
+                                      color: _SoftCommerceTheme.ink,
+                                      fontSize: 24,
+                                      height: 1.18,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Text(
+                                  '¥${candidate.amount.toStringAsFixed(0)}',
+                                  style: const TextStyle(
+                                    color: _SoftCommerceTheme.ink,
+                                    fontSize: 30,
+                                    height: 1,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              '${platformDisplayName(candidate.platform)} · ${_detailShopName(_detail) ?? candidate.shopName ?? '候选店铺'} · ${candidate.material}',
+                              style: const TextStyle(
+                                color: _SoftCommerceTheme.muted,
+                                fontSize: 13,
+                                height: 1.45,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            if (_detailLoading) ...[
+                              const SoftBullet(text: '正在同步后端详情、店铺和配送信息。'),
+                              const SizedBox(height: 9),
+                            ],
+                            if (!_detailLoading && _detail != null) ...[
+                              SoftBullet(
+                                text: _detailDecisionText(_detail!) ??
+                                    '后端详情已同步，当前商品可以继续追问或进入比价。',
+                              ),
+                              const SizedBox(height: 9),
+                              if (_detailDeliveryText(_detail!) != null) ...[
+                                SoftBullet(
+                                    text: _detailDeliveryText(_detail!)!),
+                                const SizedBox(height: 9),
+                              ],
+                            ],
+                            for (final bullet
+                                in candidate.detailBullets.take(3)) ...[
+                              SoftBullet(text: bullet),
+                              const SizedBox(height: 9),
+                            ],
+                            const SizedBox(height: 6),
+                            SoftPrimaryButton(
+                              label: '去比价 / 查看购买入口',
+                              icon: Icons.shopping_bag_rounded,
+                              onPressed: widget.onPay,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+                  child: SoftPromptDock(
+                    controller: _controller,
+                    hintText: '继续追问这件商品',
+                    onSubmit: _submit,
+                    compact: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftMetricPill extends StatelessWidget {
+  const SoftMetricPill({
+    required this.icon,
+    required this.label,
+    super.key,
+  });
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 72),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        decoration: BoxDecoration(
+          color: _SoftCommerceTheme.surface,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [_SoftCommerceTheme.tightShadow],
+        ),
+        child: Column(
+          children: [
+            Icon(icon, color: _SoftCommerceTheme.ink, size: 22),
+            const SizedBox(height: 7),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _SoftCommerceTheme.muted,
+                fontSize: 11,
+                height: 1.2,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SoftBullet extends StatelessWidget {
+  const SoftBullet({required this.text, super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(top: 7),
+          width: 6,
+          height: 6,
+          decoration: const BoxDecoration(
+            color: _SoftCommerceTheme.ink,
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(
+              color: _SoftCommerceTheme.muted,
+              fontSize: 13,
+              height: 1.45,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class SoftPrimaryButton extends StatelessWidget {
+  const SoftPrimaryButton({
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    super.key,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _SoftCommerceTheme.ink,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onPressed,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: [_SoftCommerceTheme.buttonShadow],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: _SoftCommerceTheme.surface, size: 18),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: _SoftCommerceTheme.surface,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftImageSourceSheet extends StatelessWidget {
+  const SoftImageSourceSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(36)),
+      child: Material(
+        color: _SoftCommerceTheme.canvas,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(24, 14, 24, 20 + bottomPadding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFD4D4D4),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                '选择图片来源',
+                style: TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '拍一张参考图，或从相册选择已有商品图。',
+                style: TextStyle(
+                  color: _SoftCommerceTheme.muted,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 18),
+              SoftImageSourceRow(
+                icon: Icons.photo_camera_rounded,
+                title: '拍摄照片',
+                subtitle: '调用手机摄像头，拍完后进入框选和压缩',
+                onTap: () => Navigator.of(context).pop(ImageSource.camera),
+              ),
+              const SizedBox(height: 12),
+              SoftImageSourceRow(
+                icon: Icons.photo_library_rounded,
+                title: '上传本地图片',
+                subtitle: '从相册选择，再复用现有识别图片处理链路',
+                onTap: () => Navigator.of(context).pop(ImageSource.gallery),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftImageSourceRow extends StatelessWidget {
+  const SoftImageSourceRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    super.key,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _SoftCommerceTheme.surface,
+      borderRadius: BorderRadius.circular(28),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(28),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(28),
+            boxShadow: [_SoftCommerceTheme.tightShadow],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: const BoxDecoration(
+                  color: _SoftCommerceTheme.ink,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, color: _SoftCommerceTheme.surface),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.muted,
+                        fontSize: 12,
+                        height: 1.35,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftSkeletonResultList extends StatelessWidget {
+  const SoftSkeletonResultList({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gutter = 14.0;
+        final columnWidth = (constraints.maxWidth - gutter) / 2;
+        return Wrap(
+          spacing: gutter,
+          runSpacing: 16,
+          children: [
+            for (var index = 0; index < 6; index += 1)
+              SizedBox(width: columnWidth, child: const SoftSkeletonCard()),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class SoftSkeletonCard extends StatelessWidget {
+  const SoftSkeletonCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(32),
+        boxShadow: [_SoftCommerceTheme.shadow],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 1,
+            child: Container(
+              decoration: BoxDecoration(
+                color: _SoftCommerceTheme.recessed,
+                borderRadius: BorderRadius.circular(24),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const SoftSkeletonLine(widthFactor: 0.86),
+          const SizedBox(height: 8),
+          const SoftSkeletonLine(widthFactor: 0.58),
+          const SizedBox(height: 14),
+          const SoftSkeletonLine(widthFactor: 0.42, height: 18),
+        ],
+      ),
+    );
+  }
+}
+
+class SoftSkeletonLine extends StatelessWidget {
+  const SoftSkeletonLine({
+    required this.widthFactor,
+    this.height = 12,
+    super.key,
+  });
+
+  final double widthFactor;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return FractionallySizedBox(
+      widthFactor: widthFactor,
+      child: Container(
+        height: height,
+        decoration: BoxDecoration(
+          color: _SoftCommerceTheme.recessed,
+          borderRadius: BorderRadius.circular(999),
+        ),
+      ),
+    );
+  }
+}
+
+class SoftEmptyResults extends StatelessWidget {
+  const SoftEmptyResults({required this.onLoosen, super.key});
+
+  final VoidCallback onLoosen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(34),
+        boxShadow: [_SoftCommerceTheme.shadow],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '当前条件太严格',
+            style: TextStyle(
+              color: _SoftCommerceTheme.ink,
+              fontSize: 22,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            '可以放宽预算或库存条件，继续沿用当前对话链路查找。',
+            style: TextStyle(
+              color: _SoftCommerceTheme.muted,
+              fontSize: 14,
+              height: 1.45,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 16),
+          SoftPrimaryButton(
+            label: '放宽到 600 以内',
+            icon: Icons.tune_rounded,
+            onPressed: onLoosen,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String? _detailShopName(Map<String, dynamic>? detail) {
+  if (detail == null) return null;
+  final shop = _softMap(detail['shop']);
+  final shopName = shop['shopName']?.toString().trim();
+  return shopName == null || shopName.isEmpty ? null : shopName;
+}
+
+String? _detailDecisionText(Map<String, dynamic> detail) {
+  final support = _softMap(detail['decisionSupport']);
+  for (final key in [
+    'priorityReason',
+    'priceConclusion',
+    'stockConclusion',
+    'shopConclusion',
+  ]) {
+    final text = support[key]?.toString().trim();
+    if (text != null && text.isNotEmpty) return text;
+  }
+  final reasons = detail['recommendationReason'];
+  if (reasons is List && reasons.isNotEmpty) {
+    return reasons.first?.toString();
+  }
+  return null;
+}
+
+String? _detailDeliveryText(Map<String, dynamic> detail) {
+  final delivery = _softMap(detail['deliveryEtaReference']);
+  final shipTime = delivery['shipTimeText']?.toString().trim();
+  final deliveryTime = delivery['deliveryTimeText']?.toString().trim();
+  if (shipTime == null &&
+      deliveryTime == null &&
+      delivery['shipFrom'] == null) {
+    return null;
+  }
+  final parts = [
+    if (delivery['shipFrom'] != null) '发货地 ${delivery['shipFrom']}',
+    if (shipTime != null && shipTime.isNotEmpty) shipTime,
+    if (deliveryTime != null && deliveryTime.isNotEmpty) deliveryTime,
+  ];
+  return parts.join(' · ');
+}
+
+Map<String, dynamic> _softMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) {
+    return value.map((key, item) => MapEntry(key.toString(), item));
+  }
+  return const {};
+}
+
+String _lowestPriceText(List<DemoCandidate> candidates) {
+  if (candidates.isEmpty) return '暂无价格';
+  final lowest =
+      candidates.map((candidate) => candidate.amount).reduce(min).round();
+  return '¥$lowest';
 }
 
 class AuroraHomePage extends StatefulWidget {
@@ -556,12 +6747,8 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       );
       if (!mounted || selection == null) return;
 
-      final croppedSubject = await RecognitionImageCropper.cropToSelection(
-        source: File(picked.path),
-        selection: selection,
-      );
       final compressedImage = await RecognitionImageCompressor.compress(
-        croppedSubject,
+        File(picked.path),
       );
       debugPrint(
         'recognition image ${compressedImage.originalBytes} -> '
@@ -574,6 +6761,7 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       final remoteSession = requirementSubmitter.createSessionFromImage(
         imageFile: imageFile,
         source: source,
+        selection: selection,
       );
       if (!mounted) return;
 
@@ -948,17 +7136,6 @@ class _ResultsPageState extends State<ResultsPage>
         ),
       );
     }
-    if (_filterSpec.platform == null) {
-      suggestions.add(
-        const DemoSuggestion(
-          title: '平台 A',
-          reason: '锁定来源',
-          prompt: '平台 A',
-          icon: Icons.storefront_rounded,
-          color: Color(0xFFFFE08A),
-        ),
-      );
-    }
     return suggestions.take(3).toList(growable: false);
   }
 
@@ -971,9 +7148,7 @@ class _ResultsPageState extends State<ResultsPage>
         widget.pendingRemoteCandidates != null;
     _candidates = widget.remoteCandidates?.isNotEmpty == true
         ? widget.remoteCandidates!
-        : _waitingForInitialRemote
-            ? const []
-            : demoCandidates;
+        : const [];
     _selectedShoeSize = UserPreferenceMemory.shoeSize;
     if (widget.initialPrompt.isNotEmpty) {
       _filterSpec = _filterSpec.mergePrompt(widget.initialPrompt);
@@ -1044,18 +7219,62 @@ class _ResultsPageState extends State<ResultsPage>
     final prompt = quickPrompt ?? _promptController.text.trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
-    final remoteCandidates = requirementSubmitter.submitSessionTurn(
-      sessionId: _sessionId,
-      text: prompt,
-    );
+    final remoteTurn = _sessionId.startsWith('LOCAL-')
+        ? requirementSubmitter
+            .submitInitialRequirement(prompt)
+            .then(
+              (candidates) => candidates == null
+                  ? null
+                  : RemoteCandidatePage(
+                      candidates: candidates,
+                      nextCursor: null,
+                      hasMore: false,
+                    ),
+            )
+        : requirementSubmitter.submitSessionTurnPage(
+            sessionId: _sessionId,
+            text: prompt,
+          );
     setState(() {
-      _filterSpec = _filterSpec.mergePrompt(prompt);
-      _sortMode = _sortModeFromPrompt(prompt) ??
-          (_filterSpec.cheapestFirst ? CandidateSortMode.price : _sortMode);
+      if (_sessionId.startsWith('LOCAL-')) {
+        _filterSpec = _filterSpec.mergePrompt(prompt);
+        _sortMode = _sortModeFromPrompt(prompt) ??
+            (_filterSpec.cheapestFirst ? CandidateSortMode.price : _sortMode);
+      }
       _promptController.clear();
     });
+    if (_sessionId.startsWith('LOCAL-')) unawaited(_streamCards());
+    unawaited(_applyRemoteTurn(remoteTurn));
+  }
+
+  Future<void> _applyRemoteTurn(
+    Future<RemoteCandidatePage?> pendingRemote,
+  ) async {
+    final remote = await pendingRemote;
+    if (!mounted) return;
+    final assistantMessage = remote?.assistantMessage?.trim();
+    if (assistantMessage != null && assistantMessage.isNotEmpty) {
+      _showResultMessage(assistantMessage);
+    }
+    if (remote == null || !remote.stateChangingTurn || remote.candidates.isEmpty) {
+      if (_candidates.isEmpty) {
+        setState(() {
+          _waitingForInitialRemote = false;
+        });
+        unawaited(_streamCards());
+      }
+      return;
+    }
+    setState(() {
+      _waitingForInitialRemote = false;
+      _candidates = remote.candidates;
+      _comparePool.removeWhere(
+        (item) => !_candidates.any(
+          (candidate) => candidate.candidateItemId == item.candidateItemId,
+        ),
+      );
+    });
     unawaited(_streamCards());
-    unawaited(_applyRemoteCandidates(remoteCandidates));
   }
 
   Future<void> _applyRemoteCandidates(
@@ -1066,7 +7285,6 @@ class _ResultsPageState extends State<ResultsPage>
     if (candidates == null || candidates.isEmpty) {
       setState(() {
         _waitingForInitialRemote = false;
-        if (_candidates.isEmpty) _candidates = demoCandidates;
       });
       unawaited(_streamCards());
       return;
@@ -1091,7 +7309,6 @@ class _ResultsPageState extends State<ResultsPage>
     if (session == null || session.candidates.isEmpty) {
       setState(() {
         _waitingForInitialRemote = false;
-        if (_candidates.isEmpty) _candidates = demoCandidates;
       });
       unawaited(_streamCards());
       return;
@@ -2962,7 +9179,7 @@ class HomeHistoryDrawer extends StatelessWidget {
   static const _historyItems = [
     '白色跑鞋 500 以内',
     '通勤小白鞋对比',
-    '赛里木湖拍照穿搭',
+    '只看有货低价',
     '黑色板鞋有货优先',
     '轻便徒步鞋推荐',
     '同款运动鞋找低价',
@@ -7922,111 +14139,3 @@ class DemoCandidate {
     return '预计 $days 天';
   }
 }
-
-const demoCandidates = [
-  DemoCandidate(
-    candidateItemId: 'cand-local-001',
-    title: 'Nike Air Zoom Pegasus 40 Black White',
-    platform: '平台 A',
-    amount: 469,
-    stockStatus: StockStatus.inStock,
-    reason: '当前低价',
-    matchScore: 0.96,
-    rating: 4.8,
-    material: '工程网布',
-    materialScore: 82,
-    breathabilityScore: 86,
-    dailyScore: 78,
-    decisionTags: ['价格最低', '有货', '颜色接近'],
-    detailBullets: [
-      '识别为黑白配色跑鞋，鞋身结构与候选图高度接近。',
-      '当前候选价格低于同池均值，适合优先查看。',
-      '库存状态为有货，可作为首轮推荐项。',
-    ],
-    accentColor: Color(0xFF8BFFD9),
-  ),
-  DemoCandidate(
-    candidateItemId: 'cand-local-002',
-    title: 'Nike Air Zoom Pegasus 40 Black',
-    platform: '平台 B',
-    amount: 499,
-    stockStatus: StockStatus.unknown,
-    reason: '价格接近',
-    matchScore: 0.91,
-    rating: 4.5,
-    material: '针织网面',
-    materialScore: 76,
-    breathabilityScore: 80,
-    dailyScore: 74,
-    decisionTags: ['预算内', '货源待确认', '同款相似'],
-    detailBullets: [
-      '鞋型轮廓和黑色鞋面匹配，白色细节相对较少。',
-      '价格仍在 500 元附近，适合在预算内保留。',
-      '货源状态暂未确认，后端接入后需要二次校验。',
-    ],
-    accentColor: Color(0xFF9DBBFF),
-  ),
-  DemoCandidate(
-    candidateItemId: 'cand-local-003',
-    title: 'Nike Air Zoom Pegasus 40 Black White',
-    platform: '平台 C',
-    amount: 529,
-    stockStatus: StockStatus.outOfStock,
-    reason: '同款匹配',
-    matchScore: 0.94,
-    rating: 4.2,
-    material: '轻质网布',
-    materialScore: 79,
-    breathabilityScore: 84,
-    dailyScore: 70,
-    decisionTags: ['同款高匹配', '超出预算', '暂时无货'],
-    detailBullets: [
-      '标题、配色和鞋型信息都较完整，匹配可信度较高。',
-      '价格高于 500 元预算，适合放宽预算后再比较。',
-      '当前为无货状态，不作为优先购买候选。',
-    ],
-    accentColor: Color(0xFFFFC2CA),
-  ),
-  DemoCandidate(
-    candidateItemId: 'cand-local-004',
-    title: 'Nike Pegasus 40 Shield Dark Navy',
-    platform: '平台 A',
-    amount: 589,
-    stockStatus: StockStatus.inStock,
-    reason: '可替代款',
-    matchScore: 0.84,
-    rating: 4.1,
-    material: '防泼水织物',
-    materialScore: 88,
-    breathabilityScore: 62,
-    dailyScore: 72,
-    decisionTags: ['同系列', '有货', '价格偏高'],
-    detailBullets: [
-      '同系列鞋款，深色外观接近，但细节和版本不完全一致。',
-      '适合用户接受替代款时保留，不进入严格同款第一梯队。',
-      '价格高于首轮预算，低价优先时会排在后面。',
-    ],
-    accentColor: Color(0xFFFFD37B),
-  ),
-  DemoCandidate(
-    candidateItemId: 'cand-local-005',
-    title: 'Nike Air Zoom Pegasus 40 Women Black White',
-    platform: '平台 B',
-    amount: 459,
-    stockStatus: StockStatus.inStock,
-    reason: '尺码需确认',
-    matchScore: 0.88,
-    rating: 4.6,
-    material: '透气网布',
-    materialScore: 80,
-    breathabilityScore: 88,
-    dailyScore: 76,
-    decisionTags: ['低价', '有货', '尺码风险'],
-    detailBullets: [
-      '同款关键词和配色一致，但版本可能偏女款。',
-      '价格在候选池中有优势，适合保留进行尺码确认。',
-      '后续商品详情页需要展示尺码、店铺和跳转来源。',
-    ],
-    accentColor: Color(0xFFFFA4D3),
-  ),
-];
