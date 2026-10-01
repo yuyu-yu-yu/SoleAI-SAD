@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import { CandidateSeed } from '../../../adapters/search-provider/search-provider.interface';
-import { MOCK_SHOE_ITEMS } from '../../../adapters/search-provider/mock-search-provider.service';
 import {
   FallbackCandidateAdapter,
   FallbackReasonPayload,
@@ -12,19 +11,11 @@ export class StandardFallbackCandidateAdapterService implements FallbackCandidat
     return {
       degraded: true,
       reason,
-      userMessage: '当前使用稳定演示候选结果，主链路仍可继续体验。',
+      userMessage: '当前没有拿到真实候选商品，请检查后端检索链路或稍后重试。',
     };
   }
 
-  getStableCandidateSeeds(reason: string): CandidateSeed[] {
-    return MOCK_SHOE_ITEMS.slice(0, 2).map((item) => ({
-      ...item,
-      rawPayload: {
-        ...item.rawPayload,
-        fallback: true,
-        fallbackReason: reason,
-      },
-      recommendationReason: [...item.recommendationReason, '稳定演示兜底结果'],
-    }));
+  getStableCandidateSeeds(_reason: string): CandidateSeed[] {
+    return [];
   }
 }

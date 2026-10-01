@@ -1126,18 +1126,13 @@ export class ProductPoolService implements OnApplicationBootstrap {
       colorFamily: product.colorFamily,
       colorway: product.colorway,
     };
-    const mainImageUrl = await this.resolveProductImageUrl(product);
-    if (!mainImageUrl) {
-      throw new InternalServerErrorException('PRODUCT_IMAGE_NOT_AVAILABLE_FOR_EMBEDDING');
-    }
-
     const created: EmbeddingResult[] = [];
-    const mainEmbedding = await this.productImageEmbeddingAdapter.embedImageForVector({
+    const mainImageUrl = await this.resolveProductImageUrl(product);
+    const mainEmbedding = await this.createMainEmbeddingForExistingProduct({
+      product,
       imageUrl: mainImageUrl,
       textHint: baseText,
       tags,
-      role: 'product_main',
-      productId: product.id,
     });
     await this.prisma.productImageEmbedding.create({
       data: this.productImageEmbeddingAdapter.buildCreateData({
@@ -1146,58 +1141,116 @@ export class ProductPoolService implements OnApplicationBootstrap {
         sourceImageUrl: product.sourceImageUrl,
         imageBucketGroup: product.imageBucketGroup,
         imageObjectKey: product.imageObjectKey,
-        embedding: mainEmbedding,
-        qualityScore: 1,
+        embedding: mainEmbedding.embedding,
+        qualityScore: mainEmbedding.qualityScore,
       }),
     });
-    created.push(mainEmbedding);
+    created.push(mainEmbedding.embedding);
 
     for (const styleImage of this.productRawPayloadAdapter
       .extractStyleImagesFromJson(product.rawPayloadJson)
       .slice(0, 12)) {
-      const storedStyleImage = await this.storeStyleImage({
-        productId: product.id,
-        styleId: styleImage.styleId,
-        imageUrl: styleImage.imageUrl,
-      });
-      const signedStyleImageUrl = storedStyleImage
-        ? (await this.storage.getSignedReadUrl?.({
-            bucketGroup: storedStyleImage.bucketGroup,
-            objectKey: storedStyleImage.objectKey,
-            expiresSeconds: 900,
-          })) ?? null
-        : null;
-      const imageUrl = signedStyleImageUrl && !signedStyleImageUrl.startsWith('mock://')
-        ? signedStyleImageUrl
-        : styleImage.imageUrl;
-      const embedding = await this.productImageEmbeddingAdapter.embedImageForVector({
-        imageUrl,
-        textHint: [baseText, styleImage.styleName].filter(Boolean).join(' '),
-        tags: {
-          ...tags,
-          styleId: styleImage.styleId,
-          styleName: styleImage.styleName,
-        },
-        role: 'product_style',
-        productId: product.id,
-        styleId: styleImage.styleId,
-      });
-      await this.prisma.productImageEmbedding.create({
-        data: this.productImageEmbeddingAdapter.buildCreateData({
+      try {
+        const storedStyleImage = await this.storeStyleImage({
           productId: product.id,
           styleId: styleImage.styleId,
-          imageRole: 'style',
-          sourceImageUrl: styleImage.imageUrl,
-          imageBucketGroup: storedStyleImage?.bucketGroup ?? null,
-          imageObjectKey: storedStyleImage?.objectKey ?? null,
-          embedding,
-          qualityScore: 0.85,
-        }),
-      });
-      created.push(embedding);
+          imageUrl: styleImage.imageUrl,
+        });
+        const signedStyleImageUrl = storedStyleImage
+          ? (await this.storage.getSignedReadUrl?.({
+              bucketGroup: storedStyleImage.bucketGroup,
+              objectKey: storedStyleImage.objectKey,
+              expiresSeconds: 900,
+            })) ?? null
+          : null;
+        const imageUrl = signedStyleImageUrl && !signedStyleImageUrl.startsWith('mock://')
+          ? signedStyleImageUrl
+          : styleImage.imageUrl;
+        const embedding = await this.productImageEmbeddingAdapter.embedImageForVector({
+          imageUrl,
+          textHint: [baseText, styleImage.styleName].filter(Boolean).join(' '),
+          tags: {
+            ...tags,
+            styleId: styleImage.styleId,
+            styleName: styleImage.styleName,
+          },
+          role: 'product_style',
+          productId: product.id,
+          styleId: styleImage.styleId,
+        });
+        await this.prisma.productImageEmbedding.create({
+          data: this.productImageEmbeddingAdapter.buildCreateData({
+            productId: product.id,
+            styleId: styleImage.styleId,
+            imageRole: 'style',
+            sourceImageUrl: styleImage.imageUrl,
+            imageBucketGroup: storedStyleImage?.bucketGroup ?? null,
+            imageObjectKey: storedStyleImage?.objectKey ?? null,
+            embedding,
+            qualityScore: 0.85,
+          }),
+        });
+        created.push(embedding);
+      } catch (error) {
+        await this.prisma.productTagAudit.create({
+          data: {
+            id: createId('product_audit'),
+            productId: product.id,
+            status: 'style_embedding_rebuild_failed',
+            conflictJson: toJsonString({
+              styleId: styleImage.styleId,
+              message: error instanceof Error ? error.message : 'STYLE_EMBEDDING_REBUILD_FAILED',
+            }),
+          },
+        });
+      }
     }
 
     return created;
+  }
+
+  private async createMainEmbeddingForExistingProduct(input: {
+    product: Product;
+    imageUrl: string | null;
+    textHint: string;
+    tags: Record<string, unknown>;
+  }): Promise<{ embedding: EmbeddingResult; qualityScore: number }> {
+    if (input.imageUrl) {
+      try {
+        return {
+          embedding: await this.productImageEmbeddingAdapter.embedImageForVector({
+            imageUrl: input.imageUrl,
+            textHint: input.textHint,
+            tags: input.tags,
+            role: 'product_main',
+            productId: input.product.id,
+          }),
+          qualityScore: 1,
+        };
+      } catch (error) {
+        await this.prisma.productTagAudit.create({
+          data: {
+            id: createId('product_audit'),
+            productId: input.product.id,
+            status: 'embedding_image_rebuild_failed',
+            conflictJson: toJsonString({
+              message: error instanceof Error ? error.message : 'PRODUCT_IMAGE_EMBEDDING_REBUILD_FAILED',
+            }),
+          },
+        });
+      }
+    }
+
+    return {
+      embedding: await this.embeddingProvider.embedText({
+        text: input.textHint,
+        tags: {
+          ...input.tags,
+          embeddingFallback: input.imageUrl ? 'image_embedding_failed' : 'image_url_missing',
+        },
+      }),
+      qualityScore: input.imageUrl ? 0.45 : 0.4,
+    };
   }
 
   private async resolveProductImageUrl(product: Product) {

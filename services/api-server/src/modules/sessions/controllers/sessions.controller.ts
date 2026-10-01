@@ -5,6 +5,7 @@ import { AuthService } from '../../auth/application/auth.service';
 import { SearchEventsService, SessionSearchEvent } from '../application/search-events.service';
 import { SessionsService } from '../application/sessions.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
+import { CreateTextSessionDto } from '../dto/create-text-session.dto';
 import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
 
 @Controller('api/v1/sessions')
@@ -19,6 +20,12 @@ export class SessionsController {
   async createSession(@Body() dto: CreateSessionDto, @Headers('authorization') authorization?: string) {
     const user = await this.auth.getUserFromAuthorization(authorization);
     return ok(await this.sessionsService.createSession(dto, { userId: user?.userId ?? null }));
+  }
+
+  @Post('text')
+  async createTextSession(@Body() dto: CreateTextSessionDto, @Headers('authorization') authorization?: string) {
+    const user = await this.auth.getUserFromAuthorization(authorization);
+    return ok(await this.sessionsService.createTextSession(dto, { userId: user?.userId ?? null }));
   }
 
   @Get(':sessionId')

@@ -59,7 +59,7 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
       fromJson<JsonRecord | null>(payloadJson, null) ?? {
         degraded: true,
         reason: 'UNKNOWN_FALLBACK',
-        userMessage: '当前使用稳定演示候选结果，主链路仍可继续体验。',
+        userMessage: '当前没有拿到真实候选商品，请检查后端检索链路或稍后重试。',
       }
     );
   }

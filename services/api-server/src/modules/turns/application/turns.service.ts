@@ -95,6 +95,104 @@ export class TurnsService {
     });
     const parsedTurn = await this.conversationIntentAdapter.parseTurn(context);
     const currentFilter = this.filterState.normalizeState(context.effectiveFilter);
+    const stateChangingTurn = this.isStateChangingTurn(parsedTurn);
+
+    if (!stateChangingTurn) {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.sessionTurn.create({
+          data: {
+            id: turnId,
+            sessionId,
+            turnIndex: nextTurnIndex,
+            message: dto.message,
+            parsedFilterJson: toJsonString({
+              ...parsedTurn,
+              effectiveFilter: currentFilter,
+              stateChangingTurn: false,
+            }),
+          },
+        });
+
+        await tx.conversationMessage.create({
+          data: {
+            id: createId('conv_msg'),
+            sessionId,
+            turnIndex: nextTurnIndex,
+            role: 'assistant',
+            content: parsedTurn.assistantMessage,
+            metadataJson: toJsonString({
+              intent: parsedTurn.intent,
+              confidence: parsedTurn.confidence,
+              promptVersion: context.prompt.version,
+              schemaVersion: context.profileSchema.version,
+              outputSchemaVersion: context.outputSchema.version,
+              stateChangingTurn: false,
+            }),
+          },
+        });
+
+        await tx.querySession.update({
+          where: { id: sessionId },
+          data: {
+            currentTurnIndex: nextTurnIndex,
+          },
+        });
+      });
+
+      const summary = await this.conversationContext.maybeUpdateSummary({
+        sessionId,
+        turnIndex: nextTurnIndex,
+        effectiveFilter: currentFilter,
+        promptVersion: context.prompt.version,
+        schemaVersion: context.profileSchema.version,
+        outputSchemaVersion: context.outputSchema.version,
+      });
+      const memoryProposals = session.userId
+        ? await this.userMemoryExtraction.createProposalsFromTurn({
+            userId: session.userId,
+            sessionId,
+            turnIndex: nextTurnIndex,
+            message: dto.message,
+          })
+        : [];
+
+      const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
+      const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
+
+      return {
+        turn: {
+          turnId,
+          turnIndex: nextTurnIndex,
+          message: dto.message,
+          parsedFilter: parsedTurn,
+        },
+        assistantMessage: parsedTurn.assistantMessage,
+        effectiveFilter: currentFilter,
+        conversationState: {
+          promptVersion: context.prompt.version,
+          schemaVersion: context.profileSchema.version,
+          outputSchemaVersion: context.outputSchema.version,
+          summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+          recentMessageCount: context.recentMessages.length,
+          userMemoryContextIncluded: context.userMemoryContext !== null && context.userMemoryContext !== undefined,
+          stateChangingTurn: false,
+        },
+        memoryProposals: {
+          createdCount: memoryProposals.length,
+          items: memoryProposals,
+        },
+        session: {
+          sessionId,
+          status: session.status,
+          stage: session.stage,
+          degraded: session.degraded,
+        },
+        candidates: updatedCandidates,
+        suggestions: updatedSuggestions,
+        fallback: null,
+      };
+    }
+
     const filterMerge = this.filterState.merge(currentFilter, parsedTurn, {
       promptVersion: context.prompt.version,
       schemaVersion: context.profileSchema.version,
@@ -244,11 +342,12 @@ export class TurnsService {
       effectiveFilter: filterMerge.effectiveFilter,
       conversationState: {
         promptVersion: context.prompt.version,
-        schemaVersion: context.profileSchema.version,
-        outputSchemaVersion: context.outputSchema.version,
-        summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
-        recentMessageCount: context.recentMessages.length,
-        userMemoryContextIncluded: context.userMemoryContext !== null && context.userMemoryContext !== undefined,
+          schemaVersion: context.profileSchema.version,
+          outputSchemaVersion: context.outputSchema.version,
+          summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+          recentMessageCount: context.recentMessages.length,
+          userMemoryContextIncluded: context.userMemoryContext !== null && context.userMemoryContext !== undefined,
+          stateChangingTurn: true,
       },
       memoryProposals: {
         createdCount: memoryProposals.length,
@@ -264,6 +363,20 @@ export class TurnsService {
       suggestions: updatedSuggestions,
       fallback,
     };
+  }
+
+  private isStateChangingTurn(parsedTurn: {
+    intent: string;
+    filterPatch?: Record<string, unknown>;
+    filterRemove?: string[];
+    shouldResetPreviousFilters?: boolean;
+  }) {
+    if (parsedTurn.intent === 'refine_filter' || parsedTurn.intent === 'reset_filter') {
+      return true;
+    }
+    if (parsedTurn.shouldResetPreviousFilters === true) return true;
+    if (Object.keys(parsedTurn.filterPatch ?? {}).length > 0) return true;
+    return (parsedTurn.filterRemove ?? []).length > 0;
   }
 
   private validateCreateTurnDto(dto: CreateTurnDto) {

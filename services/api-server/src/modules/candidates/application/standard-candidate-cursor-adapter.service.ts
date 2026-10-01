@@ -1,6 +1,6 @@
 import { BadRequestException, GoneException, Injectable } from '@nestjs/common';
 import { CandidatePaginationCursor } from '@prisma/client';
-import crypto from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createId } from '../../../common/utils/id';
 import { fromJson, toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
@@ -176,7 +176,7 @@ export class StandardCandidateCursorAdapterService implements CandidateCursorAda
   }
 
   private hashFilter(filter: Record<string, unknown>) {
-    return crypto.createHash('sha256').update(this.stableJson(filter)).digest('hex');
+    return createHash('sha256').update(this.stableJson(filter)).digest('hex');
   }
 
   private stableJson(value: unknown): string {

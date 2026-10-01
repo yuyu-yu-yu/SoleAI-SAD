@@ -4,8 +4,7 @@ export default () => ({
   databaseUrl: process.env.DATABASE_URL,
   runtime: {
     nodeEnv: process.env.NODE_ENV ?? 'development',
-    allowMockProviders:
-      process.env.NODE_ENV === 'development' && process.env.ALLOW_MOCK_PROVIDERS === 'true',
+    allowMockProviders: false,
   },
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-before-deploy',
@@ -17,7 +16,7 @@ export default () => ({
     process.env.SEARCH_PROVIDER ??
     'local_product_pool',
   marketplace: {
-    searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture',
+    searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'official',
     enabledPlatforms: process.env.MARKETPLACE_ENABLED_PLATFORMS ?? 'taobao,douyin,pdd,dewu,jd',
     taobao: {
       apiBaseUrl: process.env.MARKETPLACE_TAOBAO_API_BASE_URL,
@@ -78,7 +77,7 @@ export default () => ({
     vision: {
       provider:
         process.env.VISION_PROVIDER ??
-        (process.env.MODEL_3 ? 'volcengine_ark' : process.env.MODEL_PROVIDER ?? 'mock'),
+        (process.env.MODEL_3 ? 'volcengine_ark' : process.env.MODEL_PROVIDER),
       baseUrl: process.env.VISION_MODEL_BASE_URL ?? process.env.BASE_URL_3,
       modelName: process.env.VISION_MODEL_NAME ?? process.env.MODEL_3,
       apiKey: process.env.VISION_MODEL_API_KEY ?? process.env.OPENAI_API_KEY_3,
@@ -86,7 +85,7 @@ export default () => ({
     chat: {
       provider:
         process.env.CHAT_PROVIDER ??
-        (process.env.MODEL_2 ? 'deepseek' : process.env.MODEL_PROVIDER ?? 'mock'),
+        (process.env.MODEL_2 ? 'deepseek' : process.env.MODEL_PROVIDER),
       baseUrl: process.env.CHAT_MODEL_BASE_URL ?? process.env.BASE_URL_2,
       modelName: process.env.CHAT_MODEL_NAME ?? process.env.MODEL_2,
       apiKey: process.env.CHAT_MODEL_API_KEY ?? process.env.OPENAI_API_KEY_2,

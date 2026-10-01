@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../persistence/prisma/prisma.service';
 import { CandidateSeed, SearchProvider } from '../search-provider/search-provider.interface';
-import { FixtureMarketplaceAdapterService } from './fixture-marketplace-adapter.service';
 import { OfficialApiMarketplaceAdapterService } from './official-api-marketplace-adapter.service';
 import {
   isMarketplacePlatform,
@@ -13,14 +12,13 @@ import {
   MarketplacePlatformSearchResult,
 } from './marketplace-platform.types';
 
-type MarketplaceSearchMode = 'fixture' | 'official' | 'official_with_fixture';
+type MarketplaceSearchMode = 'official';
 
 @Injectable()
 export class MarketplaceAggregateSearchProviderService implements SearchProvider {
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
-    private readonly fixtureAdapter: FixtureMarketplaceAdapterService,
     private readonly officialApiAdapter: OfficialApiMarketplaceAdapterService,
   ) {}
 
@@ -55,26 +53,9 @@ export class MarketplaceAggregateSearchProviderService implements SearchProvider
     mode: MarketplaceSearchMode,
   ): Promise<MarketplacePlatformSearchResult> {
     try {
-      if (mode === 'official' || mode === 'official_with_fixture') {
-        const officialItems = await this.officialApiAdapter.searchShoes(platform, query);
-        if (officialItems.length > 0 || mode === 'official') {
-          return { platform, status: 'success', items: officialItems };
-        }
-      }
-
-      const fixtureItems = await this.fixtureAdapter.searchShoes(platform, query);
-      return { platform, status: 'success', items: fixtureItems };
+      const officialItems = await this.officialApiAdapter.searchShoes(platform, query);
+      return { platform, status: 'success', items: officialItems };
     } catch (error) {
-      if (mode === 'official_with_fixture') {
-        const fixtureItems = await this.fixtureAdapter.searchShoes(platform, query);
-        return {
-          platform,
-          status: 'success',
-          items: fixtureItems,
-          errorMessage: error instanceof Error ? error.message : 'OFFICIAL_API_FAILED',
-        };
-      }
-
       return {
         platform,
         status: 'failed',
@@ -135,9 +116,9 @@ export class MarketplaceAggregateSearchProviderService implements SearchProvider
 
   private getMode(): MarketplaceSearchMode {
     const raw =
-      this.config.get<string>('marketplace.searchMode') ?? process.env.MARKETPLACE_SEARCH_MODE ?? 'fixture';
-    if (raw === 'official' || raw === 'official_with_fixture' || raw === 'fixture') return raw;
-    return 'fixture';
+      this.config.get<string>('marketplace.searchMode') ?? process.env.MARKETPLACE_SEARCH_MODE ?? 'official';
+    if (raw === 'official') return raw;
+    throw new Error(`MARKETPLACE_FIXTURE_SEARCH_ARCHIVED:${raw}`);
   }
 
   private async persistExternalSnapshot(
