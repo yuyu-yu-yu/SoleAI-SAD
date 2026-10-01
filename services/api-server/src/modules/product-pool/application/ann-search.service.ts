@@ -16,10 +16,10 @@ export class AnnSearchService implements AnnSearchPort {
     const embeddings = await this.prisma.productImageEmbedding.findMany({
       where: productIds.length > 0 ? { productId: { in: productIds } } : undefined,
     });
-    this.assertCompatibleEmbeddings(input.queryVector, embeddings);
+    const compatibleEmbeddings = this.compatibleEmbeddings(input.queryVector, embeddings);
 
     const scored = new Map<string, AnnSearchResult>();
-    for (const embedding of embeddings) {
+    for (const embedding of compatibleEmbeddings) {
       const vector = fromJson<number[]>(embedding.vectorJson, []);
       if (vector.length === 0) continue;
       const rawScore = this.cosine(input.queryVector, vector);
@@ -78,21 +78,18 @@ export class AnnSearchService implements AnnSearchPort {
     return value;
   }
 
-  private assertCompatibleEmbeddings(
+  private compatibleEmbeddings<T extends { provider: string; dimension: number }>(
     queryVector: number[],
-    embeddings: Array<{ provider: string; dimension: number; productId: string; id: string }>,
+    embeddings: T[],
   ) {
     const expectedProvider = this.config.get<string>('embedding.provider');
     const expectedDimension = this.config.get<number>('embedding.dimension') ?? queryVector.length;
     if (queryVector.length !== expectedDimension) {
       throw new InternalServerErrorException('ANN_QUERY_VECTOR_DIMENSION_MISMATCH');
     }
-    const incompatible = embeddings.find((embedding) => (
-      (expectedProvider && embedding.provider !== expectedProvider) ||
-      embedding.dimension !== expectedDimension
+    return embeddings.filter((embedding) => (
+      (!expectedProvider || embedding.provider === expectedProvider) &&
+      embedding.dimension === expectedDimension
     ));
-    if (incompatible) {
-      throw new InternalServerErrorException('ANN_EMBEDDING_REBUILD_REQUIRED');
-    }
   }
 }

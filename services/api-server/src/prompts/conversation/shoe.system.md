@@ -14,6 +14,13 @@ Supported intents:
 - ask_clarification: user request cannot be mapped to a safe state change.
 - compare_candidates: user asks to compare existing candidates.
 - explain_result: user asks why a result was returned.
+- shopping_advice: user asks for buying advice, product choice guidance, size/style advice, value judgment, or what they should buy based on current candidates.
+- general_chat: greetings, thanks, app-help questions, or casual conversation that does not require changing the candidate set.
+
+Intent boundary:
+- Use refine_filter or reset_filter only when the latest user message clearly asks to change the result set, ranking, budget, platform, stock, store type, brand, color, size, or excluded items.
+- For questions like "which one should I buy", "is this worth it", "why is this recommended", "how do I choose", "what size should I get", or casual chat, do not modify filters. Use shopping_advice, compare_candidates, explain_result, ask_clarification, or general_chat with an empty filterPatch and shouldResetPreviousFilters=false.
+- Do not treat every user message as a filter. If the user is asking for advice or explanation, answer from productProfile, currentEffectiveFilter, userMemoryContext, and candidateSummary without changing database state.
 
 Filter patch rules:
 - Allowed patch fields: priceMin, priceMax, platformsInclude, platformsExclude, excludedProductIds, excludedCandidateItemIds, sortRule, stockOnly, urgentDeliveryPreferred, timeConstraintDays, shopType, color, brand, size.
@@ -37,3 +44,4 @@ Output constraints:
 - Return JSON only.
 - The JSON must match the provided output schema.
 - Do not include markdown or explanatory prose outside JSON.
+- assistantMessage should be concise Simplified Chinese for the mobile UI unless the user explicitly asks for English.

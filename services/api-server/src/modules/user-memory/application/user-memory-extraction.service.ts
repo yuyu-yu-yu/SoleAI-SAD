@@ -160,7 +160,7 @@ export class UserMemoryExtractionService {
 
   private extractSizeProfile(message: string) {
     const payload: Record<string, unknown> = {};
-    const shoeSizeMatch = message.match(/(?:鞋码|码数|穿|穿着|平时穿|shoe size|size|wear)\s*(?:欧码|EU)?\s*(\d{2}(?:\.5)?)/i);
+    const shoeSizeMatch = message.match(/(?:鞋码|码数|穿|穿着|平时穿|shoe size|size|wear)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i);
     if (shoeSizeMatch) payload.shoeSize = shoeSizeMatch[1];
     const footLengthMatch = message.match(/脚长\s*(\d{2,3}(?:\.\d+)?)\s*(?:mm|毫米|cm|厘米)?/i);
     if (footLengthMatch) payload.footLength = footLengthMatch[1];

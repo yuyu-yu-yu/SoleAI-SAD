@@ -13,7 +13,6 @@ import {
   ProductTagInput,
   ProductTagResult,
 } from './model-adapter.interface';
-import { MockModelAdapterService } from './mock-model-adapter.service';
 import { ProfileSchemaRegistryService } from '../../modules/prompt-assets/application/profile-schema-registry.service';
 import { PromptRegistryService } from '../../modules/prompt-assets/application/prompt-registry.service';
 
@@ -44,7 +43,6 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     private readonly prisma: PrismaService,
     @Inject(OBJECT_STORAGE_ADAPTER)
     private readonly storage: StorageAdapter,
-    private readonly fallback: MockModelAdapterService,
     private readonly promptRegistry: PromptRegistryService,
     private readonly profileSchemaRegistry: ProfileSchemaRegistryService,
   ) {}
@@ -52,13 +50,11 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async identifyShoe(input: { assetId: string }): Promise<ProductProfileResult> {
     const vision = this.resolveVisionConfig();
     if (!vision) {
-      if (this.allowMockProviders()) return this.fallback.identifyShoe(input);
       throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
     }
 
     const imageUrl = await this.getImageUrlForAsset(input.assetId);
     if (!imageUrl || imageUrl.startsWith('mock://')) {
-      if (this.allowMockProviders()) return this.fallback.identifyShoe(input);
       throw new InternalServerErrorException('IMAGE_ASSET_SIGNED_URL_UNAVAILABLE');
     }
     const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
@@ -120,7 +116,6 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async parseConversationTurn(input: ConversationTurnParseInput): Promise<ConversationTurnParseResult> {
     const chat = this.resolveChatConfig();
     if (!chat) {
-      if (this.allowMockProviders()) return this.fallback.parseConversationTurn(input);
       throw new InternalServerErrorException('CHAT_MODEL_PROVIDER_NOT_CONFIGURED');
     }
 
@@ -162,7 +157,6 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async tagProduct(input: ProductTagInput): Promise<ProductTagResult> {
     const vision = this.resolveVisionConfig();
     if (!vision) {
-      if (this.allowMockProviders()) return this.fallback.tagProduct(input);
       throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
     }
 
@@ -204,7 +198,6 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async verifyCandidateVisualMatch(input: CandidateVisualVerificationInput) {
     const vision = this.resolveVisionConfig();
     if (!vision || !input.candidate.imageUrl || input.candidate.imageUrl.startsWith('mock://')) {
-      if (this.allowMockProviders()) return this.fallback.verifyCandidateVisualMatch(input);
       throw new InternalServerErrorException('VISION_VERIFY_INPUT_NOT_READY');
     }
 
@@ -351,10 +344,6 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     return parsed as Record<string, unknown>;
   }
 
-  private allowMockProviders() {
-    return this.config.get<boolean>('runtime.allowMockProviders') === true;
-  }
-
   private normalizeConversationParseResult(
     raw: Record<string, unknown>,
     input: ConversationTurnParseInput,
@@ -473,6 +462,8 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       'ask_clarification',
       'compare_candidates',
       'explain_result',
+      'shopping_advice',
+      'general_chat',
     ];
     return typeof value === 'string' && allowed.includes(value as ConversationIntent)
       ? (value as ConversationIntent)

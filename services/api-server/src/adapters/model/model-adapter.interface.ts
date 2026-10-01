@@ -61,7 +61,9 @@ export type ConversationIntent =
   | 'reset_filter'
   | 'ask_clarification'
   | 'compare_candidates'
-  | 'explain_result';
+  | 'explain_result'
+  | 'shopping_advice'
+  | 'general_chat';
 
 export interface ConversationContextMessage {
   turnIndex: number;
