@@ -277,7 +277,7 @@ function normalizeRows(rows, options) {
         title: extracted.title,
         price: extracted.price,
         currency: 'CNY',
-        stockStatus: 'unknown',
+        stockStatus: 'in_stock',
         shopName: extracted.shopName,
         productUrl,
         imageUrl: extracted.imageUrl,

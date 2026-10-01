@@ -34,9 +34,10 @@ function Resolve-SmokeImagePath {
     return (Resolve-Path -LiteralPath $local).Path
   }
 
-  $default = "D:\智能比价助手\user_image_sample.jpg"
-  if (Test-Path -LiteralPath $default) {
-    return (Resolve-Path -LiteralPath $default).Path
+  $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+  $repoSample = Join-Path $repoRoot "user_image_sample.jpg"
+  if (Test-Path -LiteralPath $repoSample) {
+    return (Resolve-Path -LiteralPath $repoSample).Path
   }
 
   throw "ImagePath is required. Pass -ImagePath or put user_image_sample.jpg in the workspace root."
