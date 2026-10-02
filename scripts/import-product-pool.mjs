@@ -162,10 +162,32 @@ async function getJson(url) {
 async function waitForImportBatch(batchId) {
   const maxAttempts = numberArg(args.waitAttempts, 180);
   const intervalMs = numberArg(args.waitIntervalMs, 5000);
+  const maxTransientPollErrors = numberArg(args.waitTransientErrors, 30);
   const terminalStatuses = new Set(['completed', 'completed_with_errors', 'failed']);
+  let transientPollErrors = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const response = await getJson(`${baseUrl}/api/v1/product-pool/batches/${encodeURIComponent(batchId)}`);
+    let response;
+    try {
+      response = await getJson(`${baseUrl}/api/v1/product-pool/batches/${encodeURIComponent(batchId)}`);
+    } catch (error) {
+      if (isTransientPollError(error) && transientPollErrors < maxTransientPollErrors) {
+        transientPollErrors += 1;
+        console.warn(
+          JSON.stringify({
+            attempt,
+            batchId,
+            status: 'poll_retry',
+            transientPollErrors,
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        continue;
+      }
+      throw error;
+    }
+
     const batch = response.data ?? response;
     console.log(
       JSON.stringify({
@@ -187,14 +209,40 @@ async function waitForImportBatch(batchId) {
 
 async function readJsonResponse(response) {
   const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (parseError) {
+      const error = new Error(`HTTP ${response.status}: non-JSON response: ${truncateText(text, 200)}`);
+      error.status = response.status;
+      error.responseText = text;
+      error.cause = parseError;
+      throw error;
+    }
+  }
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: ${text}`);
+    const error = new Error(`HTTP ${response.status}: ${text}`);
+    error.status = response.status;
+    error.responseText = text;
+    throw error;
   }
   if (data?.success === false) {
     throw new Error(JSON.stringify(data.error ?? data));
   }
   return data;
+}
+
+function isTransientPollError(error) {
+  const status = error?.status;
+  if (status === 502 || status === 503 || status === 504 || status === 429) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /Bad Gateway|Service Unavailable|Gateway Timeout|ECONNRESET|ETIMEDOUT|fetch failed/i.test(message);
+}
+
+function truncateText(value, maxLength) {
+  const text = String(value ?? '');
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
 }
 
 function parseArgs(argv) {
@@ -209,6 +257,7 @@ function parseArgs(argv) {
     else if (token === '--wait') parsed.wait = true;
     else if (token === '--wait-attempts') parsed.waitAttempts = argv[++index];
     else if (token === '--wait-interval-ms') parsed.waitIntervalMs = argv[++index];
+    else if (token === '--wait-transient-errors') parsed.waitTransientErrors = argv[++index];
     else if (token === '--dry-run') parsed.dryRun = true;
     else if (!parsed.file) parsed.file = token;
   }
