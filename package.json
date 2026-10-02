@@ -23,7 +23,9 @@
     "web:dev": "npm --workspace apps/judge-entry-web run dev",
     "web:build": "npm --workspace apps/judge-entry-web run build",
     "product-pool:normalize:taobao": "node scripts/normalize-octoparse-taobao.mjs",
+    "product-pool:normalize:collected": "node scripts/normalize-collected-products.mjs",
     "product-pool:verify-links": "node scripts/verify-product-links.mjs",
+    "product-pool:split": "node scripts/split-product-pool-payload.mjs",
     "octoparse:normalize:taobao": "node scripts/normalize-octoparse-taobao.mjs",
     "octoparse:verify-links": "node scripts/verify-product-links.mjs"
   }

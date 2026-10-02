@@ -1,4 +1,14 @@
-export type ProductPlatform = 'taobao' | 'tmall' | 'jd' | 'dewu' | 'pdd' | 'douyin' | 'manual';
+export type ProductPlatform =
+  | 'taobao'
+  | 'tmall'
+  | 'jd'
+  | 'dewu'
+  | 'pdd'
+  | 'douyin'
+  | 'xianyu'
+  | 'suning'
+  | 'vipshop'
+  | 'manual';
 
 export type ProductStockStatus = 'in_stock' | 'out_of_stock' | 'unknown';
 
@@ -32,6 +42,9 @@ export const PRODUCT_PLATFORMS: ProductPlatform[] = [
   'dewu',
   'pdd',
   'douyin',
+  'xianyu',
+  'suning',
+  'vipshop',
   'manual',
 ];
 
