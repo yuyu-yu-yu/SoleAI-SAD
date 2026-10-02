@@ -17,7 +17,7 @@
     },
     "brand": {
       "type": ["string", "null"],
-      "description": "Normalized brand name, for example Nike, Adidas, Anta, Li-Ning."
+      "description": "Normalized brand name, for example Nike, Adidas, Puma, Anta, Li-Ning."
     },
     "modelLine": {
       "type": ["string", "null"],

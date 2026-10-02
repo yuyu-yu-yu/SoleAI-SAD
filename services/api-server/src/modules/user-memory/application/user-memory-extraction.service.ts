@@ -29,10 +29,11 @@ const PLATFORM_ALIASES: Array<[string, RegExp]> = [
 const BRAND_ALIASES: Array<[string, RegExp]> = [
   ['Nike', /nike|耐克/i],
   ['Adidas', /adidas|阿迪/i],
+  ['Puma', /puma|彪马/i],
   ['Anta', /anta|安踏/i],
   ['Li-Ning', /li[- ]?ning|李宁/i],
   ['New Balance', /new balance|nb|新百伦/i],
-  ['Asics', /asics|亚瑟士/i],
+  ['ASICS', /asics|亚瑟士/i],
 ];
 
 const COLOR_ALIASES: Array<[string, RegExp]> = [

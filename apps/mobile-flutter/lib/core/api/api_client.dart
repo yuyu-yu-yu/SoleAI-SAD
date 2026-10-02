@@ -385,8 +385,7 @@ class CreateSessionResponse {
       sessionId: session['sessionId']?.toString() ?? '',
       assistantMessage: json['assistantMessage']?.toString(),
       intent: json['intent']?.toString() ?? textQuery['intent']?.toString(),
-      stateChangingTurn:
-          stateChangingTurn is bool ? stateChangingTurn : true,
+      stateChangingTurn: stateChangingTurn is bool ? stateChangingTurn : true,
     );
   }
 }
@@ -440,7 +439,7 @@ class CandidateListResponse {
     return CandidateListResponse(
       candidateSnapshotId: json['candidateSnapshotId']?.toString() ?? '',
       nextCursor: cursor['nextCursor']?.toString(),
-      hasMore: cursor['hasMore'] is bool ? cursor['hasMore'] as bool : true,
+      hasMore: cursor['hasMore'] is bool ? cursor['hasMore'] as bool : false,
       items: [
         for (var index = 0; index < items.length; index += 1)
           BackendCandidateItem.fromJson(_asMap(items[index]), index),
@@ -466,6 +465,7 @@ class BackendCandidateItem {
     required this.normalizedAttributes,
     required this.commerceMeta,
     required this.sortSignals,
+    required this.rawPayload,
     required this.decisionTags,
     required this.decisionSupport,
   });
@@ -485,6 +485,7 @@ class BackendCandidateItem {
   final Map<String, dynamic> normalizedAttributes;
   final Map<String, dynamic> commerceMeta;
   final Map<String, dynamic> sortSignals;
+  final Map<String, dynamic> rawPayload;
   final List<String> decisionTags;
   final Map<String, dynamic> decisionSupport;
 
@@ -514,6 +515,7 @@ class BackendCandidateItem {
       normalizedAttributes: _asMap(json['normalizedAttributes']),
       commerceMeta: _asMap(json['commerceMeta']),
       sortSignals: _asMap(json['sortSignals']),
+      rawPayload: _asMap(json['rawPayload']),
       decisionTags: [
         for (final item in rawDecisionTags)
           if (item is Map && item['label'] != null)

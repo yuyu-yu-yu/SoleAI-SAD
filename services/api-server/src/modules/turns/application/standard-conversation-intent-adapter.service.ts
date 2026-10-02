@@ -47,6 +47,21 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       return await this.model.parseConversationTurn(input);
     } catch (error) {
       const filterPatch = this.extractFilterPatch(input.latestUserMessage);
+      if (this.isProductSearchRequest(input.latestUserMessage)) {
+        return {
+          intent: 'refine_filter',
+          filterPatch,
+          filterRemove: [],
+          shouldResetPreviousFilters: false,
+          assistantMessage: this.buildFallbackAssistantMessage(filterPatch),
+          confidence: Object.keys(filterPatch).length > 0 ? 0.66 : 0.56,
+          raw: {
+            provider: 'local_conversation_fallback',
+            reason: error instanceof Error ? error.message : 'MODEL_PARSE_FAILED',
+            localClassifier: 'product_search_request',
+          },
+        };
+      }
       const localIntent = this.classifyLocalIntent(input.latestUserMessage);
       if (localIntent && Object.keys(filterPatch).length === 0) {
         return {
@@ -89,8 +104,10 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     const hasPatch = Object.keys(filterPatch).length > 0;
     const hasLocalPatch = Object.keys(localPatch).length > 0;
     const localIntent = this.classifyLocalIntent(message);
+    const productSearchRequest = this.isProductSearchRequest(message);
     const explicitFilterRequest = this.isResetRequest(message)
       || this.isExplicitFilterRequest(message)
+      || productSearchRequest
       || (!this.isQuestionLike(message) && hasLocalPatch);
 
     if (this.isResetRequest(message)) {
@@ -105,6 +122,23 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       };
     }
 
+    if (
+      productSearchRequest &&
+      (!this.isQuestionLike(message) ||
+        hasLocalPatch ||
+        input.candidateSummary.length === 0)
+    ) {
+      const patch = hasPatch ? filterPatch : localPatch;
+      return {
+        ...parsed,
+        intent: 'refine_filter',
+        filterPatch: patch,
+        assistantMessage:
+          this.toOptionalAssistantMessage(parsed.assistantMessage)
+          ?? this.buildFallbackAssistantMessage(patch),
+      };
+    }
+
     if (FILTER_INTENTS.has(intent)) {
       if (explicitFilterRequest) {
         return {
@@ -116,6 +150,18 @@ export class StandardConversationIntentAdapterService implements ConversationInt
 
       const nonFilterIntent = localIntent ?? 'shopping_advice';
       return this.toNonFilterTurn(parsed, nonFilterIntent, input);
+    }
+
+    if (!FILTER_INTENTS.has(intent) && explicitFilterRequest) {
+      const patch = hasPatch ? filterPatch : localPatch;
+      return {
+        ...parsed,
+        intent: 'refine_filter',
+        filterPatch: patch,
+        assistantMessage:
+          this.toOptionalAssistantMessage(parsed.assistantMessage)
+          ?? this.buildFallbackAssistantMessage(patch),
+      };
     }
 
     if (!FILTER_INTENTS.has(intent)) {
@@ -190,7 +236,14 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   }
 
   private isExplicitFilterRequest(message: string) {
-    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|排除|不要|不看|去掉|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|filter|only|under|below|exclude|sort/i.test(
+    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|排除|不要|不看|去掉|改成|换成|想看|看.*鞋|找.*鞋|搜索.*鞋|搜.*鞋|买.*鞋|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|filter|only|under|below|exclude|sort/i.test(
+      message,
+    );
+  }
+
+  private isProductSearchRequest(message: string) {
+    if (this.isGeneralChat(message)) return false;
+    return /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐一双|推荐.*鞋|买一双|只看|仅看|筛选).*(?:鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士|淘宝|天猫|京东|得物|拼多多)|(?:男鞋|女鞋|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoes)|(?:Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士).*(?:预算|以内|以下|有货|现货|只看|鞋)/i.test(
       message,
     );
   }
@@ -210,6 +263,12 @@ export class StandardConversationIntentAdapterService implements ConversationInt
 
     const brand = this.extractBrand(message);
     if (brand) patch.brand = brand;
+
+    const color = this.extractColor(message);
+    if (color) patch.color = color;
+
+    const size = this.extractShoeSize(message);
+    if (size) patch.size = size;
 
     return patch;
   }
@@ -246,16 +305,40 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     const aliases: Array<[string, RegExp]> = [
       ['Nike', /nike|耐克/i],
       ['Adidas', /adidas|阿迪/i],
+      ['Puma', /puma|彪马/i],
       ['Anta', /anta|安踏/i],
       ['Li-Ning', /li[- ]?ning|李宁/i],
       ['New Balance', /new balance|nb|新百伦/i],
-      ['Asics', /asics|亚瑟士/i],
+      ['ASICS', /asics|亚瑟士/i],
     ];
     return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
   }
 
+  private extractColor(message: string) {
+    const aliases: Array<[string, RegExp]> = [
+      ['black_white', /黑白|black\s*white|white\s*black/i],
+      ['white', /白色|白鞋|white/i],
+      ['black', /黑色|黑鞋|black/i],
+      ['gray', /灰色|grey|gray/i],
+      ['blue', /蓝色|blue/i],
+      ['red', /红色|red/i],
+      ['green', /绿色|green/i],
+      ['brown', /棕色|brown/i],
+    ];
+    return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
+  }
+
+  private extractShoeSize(message: string) {
+    return /(?:鞋码|码数|穿|穿着|平时穿|尺码|size|wear)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
+      message,
+    )?.[1] ?? null;
+  }
+
   private buildFallbackAssistantMessage(filterPatch: Record<string, unknown>) {
     const parts: string[] = [];
+    if (filterPatch.brand) parts.push(`品牌为 ${filterPatch.brand}`);
+    if (filterPatch.color) parts.push(`颜色为 ${filterPatch.color}`);
+    if (filterPatch.size) parts.push(`尺码为 ${filterPatch.size}`);
     if (filterPatch.stockOnly === true) parts.push('只看有货');
     if (filterPatch.priceMax) parts.push(`${filterPatch.priceMax}元以内`);
     if (filterPatch.shopType === 'flagship') parts.push('优先旗舰店');
