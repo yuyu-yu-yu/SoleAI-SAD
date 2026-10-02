@@ -22,7 +22,7 @@ export class StandardProductSourceTagAdapterService
       this.readString(attributes.category) ??
       this.readString(attributes.normalizedCategory) ??
       'shoe';
-    if (!brand || !category) return null;
+    if (!category) return null;
 
     const modelLine = this.readString(attributes.modelLine);
     const colorOptions = Array.isArray(attributes.colorOptions)
@@ -38,6 +38,7 @@ export class StandardProductSourceTagAdapterService
 
     const keywords = [
       item.title,
+      category,
       brand,
       modelLine,
       colorFamily,
