@@ -1254,6 +1254,12 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   private async resolveProductImageUrl(product: Product) {
+    if (product.imagePublicUrl && !product.imagePublicUrl.startsWith('mock://')) {
+      return product.imagePublicUrl;
+    }
+    if (product.sourceImageUrl && !product.sourceImageUrl.startsWith('mock://')) {
+      return product.sourceImageUrl;
+    }
     if (product.imageBucketGroup && product.imageObjectKey) {
       const signedUrl = await this.storage.getSignedReadUrl?.({
         bucketGroup: product.imageBucketGroup,

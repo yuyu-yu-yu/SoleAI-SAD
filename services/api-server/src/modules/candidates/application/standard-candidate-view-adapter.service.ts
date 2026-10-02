@@ -39,13 +39,17 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
 
   buildCandidateDetailView(item: CandidateItem, sortedItems: CandidateItem[], priceRank: number) {
     const view = this.buildCandidateView(item, sortedItems, priceRank);
+    const rawPayload = this.asRecord(view.rawPayload);
+    const productRawPayload = this.asRecord(rawPayload.productRawPayload);
+    const priceHistory = this.asRecord(productRawPayload.priceHistory);
     return {
       ...view,
       shop: {
         shopName: item.shopName,
         shopType: item.shopType,
       },
-      priceHistoryReference: null,
+      priceHistoryReference:
+        Object.keys(priceHistory).length > 0 ? priceHistory : null,
       deliveryEtaReference: this.asRecord(view.commerceMeta).delivery,
     };
   }
