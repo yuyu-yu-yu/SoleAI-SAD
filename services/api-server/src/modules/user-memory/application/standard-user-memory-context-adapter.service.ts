@@ -47,7 +47,7 @@ export class StandardUserMemoryContextAdapterService implements UserMemoryContex
       this.toStringArray(payload.preferredColors).forEach((item) => preferredColors.add(item));
       this.toStringArray(payload.favoriteBrands).forEach((item) => favoriteBrands.add(item));
       this.toStringArray(payload.trustedStores).forEach((item) => trustedStores.add(item));
-      if (!shoeSize && typeof payload.shoeSize === 'string') shoeSize = payload.shoeSize;
+      if (!shoeSize) shoeSize = this.toNonEmptyString(payload.shoeSize);
       if (typeof payload.maxDeliveryDays === 'number') maxDeliveryDays = payload.maxDeliveryDays;
       if (!responseStyle && typeof payload.responseStyle === 'string') responseStyle = payload.responseStyle;
     }
@@ -67,5 +67,16 @@ export class StandardUserMemoryContextAdapterService implements UserMemoryContex
   private toStringArray(value: unknown) {
     if (!Array.isArray(value)) return [];
     return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  }
+
+  private toNonEmptyString(value: unknown) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return String(value);
+    }
+    return null;
   }
 }

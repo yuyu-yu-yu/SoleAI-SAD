@@ -9,7 +9,11 @@ import { createHash } from 'crypto';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonArrayString, toJsonString } from '../../../common/utils/json';
-import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import {
+  MODEL_ADAPTER,
+  ModelAdapter,
+  ProductProfileResult,
+} from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
   SEARCH_PROVIDER,
@@ -25,7 +29,12 @@ import {
   CANDIDATE_SEARCH_CONTEXT_ADAPTER,
   CandidateSearchContextAdapter,
 } from '../../candidates/application/candidate-search-context-adapter.interface';
-import { UserMemoryContextService } from '../../user-memory/application/user-memory-context.service';
+import {
+  UserMemoryContext,
+  UserMemoryContextService,
+} from '../../user-memory/application/user-memory-context.service';
+import { PromptRegistryService } from '../../prompt-assets/application/prompt-registry.service';
+import { ProfileSchemaRegistryService } from '../../prompt-assets/application/profile-schema-registry.service';
 import {
   SEARCH_QUERY_EMBEDDING_ADAPTER,
   SearchQueryEmbeddingAdapter,
@@ -72,6 +81,10 @@ export class SessionsService {
     private readonly candidatesService: CandidatesService,
     private readonly userMemoryContext: UserMemoryContextService,
     private readonly queryImagePreprocess: QueryImagePreprocessService,
+    private readonly promptRegistry: PromptRegistryService,
+    private readonly profileSchemaRegistry: ProfileSchemaRegistryService,
+    @Inject(MODEL_ADAPTER)
+    private readonly modelAdapter: ModelAdapter,
   ) {}
 
   async createSession(dto: CreateSessionDto, options: CreateSessionOptions = {}) {
@@ -198,7 +211,14 @@ export class SessionsService {
     const category = dto.categoryHint ?? 'shoe';
     const message = dto.message.trim();
     const keywords = this.normalizeKeywords(dto.keywords, message);
-    const profile = this.buildTextProfile(message, keywords);
+    const userMemoryContext = options.userId
+      ? await this.userMemoryContext.getContext(options.userId, category)
+      : null;
+    const profile = this.buildTextProfile(
+      message,
+      keywords,
+      userMemoryContext?.derived ?? null,
+    );
     if (!this.shouldStartProductSearch(message)) {
       return this.createConversationOnlyTextSession({
         dto,
@@ -212,8 +232,8 @@ export class SessionsService {
         profile,
       });
     }
-    const userMemoryFilter = options.userId
-      ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
+    const userMemoryFilter = userMemoryContext
+      ? this.buildDefaultFilterFromMemory(userMemoryContext.derived)
       : {};
     const initialFilter = this.buildInitialTextFilter(
       message,
@@ -369,6 +389,8 @@ export class SessionsService {
         message,
         keywords,
         candidateSnapshotId,
+        intent: 'initial_product_search',
+        stateChangingTurn: true,
       },
     };
   }
@@ -482,7 +504,12 @@ export class SessionsService {
       sortRule: 'price_asc',
       stockOnly: false,
     };
-    const assistantMessage = this.buildInitialConversationAssistantMessage(input.message);
+    const assistantMessage = await this.buildInitialConversationAssistantMessage({
+      message: input.message,
+      profile: input.profile,
+      userId: input.options.userId ?? null,
+      category: input.category,
+    });
 
     await this.prisma.imageAsset.create({
       data: {
@@ -623,7 +650,59 @@ export class SessionsService {
     );
   }
 
-  private buildInitialConversationAssistantMessage(message: string) {
+  private async buildInitialConversationAssistantMessage(input: {
+    message: string;
+    profile: ProductProfileResult;
+    userId: string | null;
+    category: string;
+  }) {
+    if (this.isSimpleGeneralChat(input.message)) {
+      return this.buildLocalGeneralChatAssistantMessage(input.message);
+    }
+    try {
+      const prompt = this.promptRegistry.getConversationPrompt(input.category);
+      const outputSchema = this.promptRegistry.getFilterOutputSchema();
+      const profileSchema = this.profileSchemaRegistry.getProfileSchema(input.category);
+      const userMemoryContext = input.userId
+        ? await this.userMemoryContext.getContext(input.userId, input.category)
+        : null;
+      const parsed = await this.modelAdapter.parseConversationTurn({
+        sessionId: 'initial_text_session',
+        turnIndex: 0,
+        latestUserMessage: input.message,
+        productProfile: input.profile,
+        effectiveFilter: {},
+        userMemoryContext: userMemoryContext as unknown as Record<string, unknown> | null,
+        conversationSummary: null,
+        recentMessages: [
+          {
+            turnIndex: 0,
+            role: 'user',
+            content: input.message,
+            metadata: { source: 'text_session_api' },
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        candidateSummary: [],
+        prompt,
+        outputSchema,
+        profileSchema,
+      });
+      const assistantMessage = parsed.assistantMessage.trim();
+      if (assistantMessage.length > 0) return assistantMessage;
+    } catch {
+      // Keep the first-chat endpoint usable when the chat model is unavailable.
+    }
+    return this.buildLocalGeneralChatAssistantMessage(input.message);
+  }
+
+  private isSimpleGeneralChat(message: string) {
+    return /^(你好|您好|嗨|哈喽|hello|hi|hey|在吗|谢谢|感谢|thanks|thank you)([，,\s]*(你是谁|你能做什么|介绍一下|有什么用))?[\s。！？!?]*$/i.test(
+      message.trim(),
+    ) || /你是谁|你能做什么|你可以做什么|介绍一下自己/i.test(message);
+  }
+
+  private buildLocalGeneralChatAssistantMessage(message: string) {
     if (/你是谁|你能做什么/i.test(message)) {
       return '我是购物比价助手，可以帮你拍照找同款、比较候选商品、解释推荐原因，也可以按预算、平台和库存继续筛选。';
     }
@@ -645,7 +724,11 @@ export class SessionsService {
     return unique.slice(0, 12);
   }
 
-  private buildTextProfile(message: string, keywords: string[]): ProductProfileResult {
+  private buildTextProfile(
+    message: string,
+    keywords: string[],
+    memory: UserMemoryContext['derived'] | null,
+  ): ProductProfileResult {
     const lower = message.toLowerCase();
     const colorFamily =
       /白|white/.test(lower)
@@ -657,15 +740,18 @@ export class SessionsService {
             : /棕|brown/.test(lower)
               ? 'brown'
               : null;
+    const memoryBrand = memory?.favoriteBrands.length === 1 ? memory.favoriteBrands[0] : null;
+    const memoryColor =
+      memory?.preferredColors.length === 1 ? memory.preferredColors[0] : null;
     return {
       category: 'unknown_shoes',
-      brand: this.extractBrand(message),
+      brand: this.extractBrand(message) ?? memoryBrand,
       modelLine: null,
-      colorFamily,
+      colorFamily: colorFamily ?? memoryColor,
       colorway: null,
       shoeType: /跑鞋|running/.test(lower) ? 'running' : null,
-      size: null,
-      color: colorFamily,
+      size: this.extractShoeSize(message) ?? memory?.shoeSize ?? null,
+      color: colorFamily ?? memoryColor,
       styleTags: [],
       sceneTags: [],
       keywords: keywords.length > 0 ? keywords : ['shoe'],
@@ -675,6 +761,26 @@ export class SessionsService {
         userMessage: message,
       },
     };
+  }
+
+  private buildDefaultFilterFromMemory(
+    memory: UserMemoryContext['derived'],
+  ): Record<string, unknown> {
+    const filter: Record<string, unknown> = {
+      platformsExclude: memory.excludedPlatforms.map((platform) =>
+        this.normalizePlatform(platform),
+      ),
+    };
+    const preferredPlatforms = memory.preferredPlatforms
+      .map((platform) => this.normalizePlatform(platform))
+      .filter((platform) => platform.length > 0);
+    if (preferredPlatforms.length > 0) {
+      filter.platformsInclude = [...new Set(preferredPlatforms)];
+    }
+    if (memory.favoriteBrands.length === 1) filter.brand = memory.favoriteBrands[0];
+    if (memory.preferredColors.length === 1) filter.color = memory.preferredColors[0];
+    if (memory.shoeSize) filter.size = memory.shoeSize;
+    return filter;
   }
 
   private buildInitialTextFilter(
@@ -695,7 +801,7 @@ export class SessionsService {
     const filter: Record<string, unknown> = {};
     const priceMax = this.extractPriceMax(message);
     if (priceMax) filter.priceMax = priceMax;
-    if (/有货|现货|库存/.test(message)) filter.stockOnly = true;
+    if (/有货|现货|库存|in\s*stock|available/i.test(message)) filter.stockOnly = true;
     if (/最低|低价|便宜|最便宜|price\s*asc/i.test(message)) filter.sortRule = 'price_asc';
     const platforms = this.extractPlatforms(message);
     if (platforms.length > 0) filter.platformsInclude = platforms;
@@ -711,6 +817,9 @@ export class SessionsService {
 
     const rangeLimit = /(\d{3,5})\s*(?:以内|以下|内)/u.exec(message);
     if (rangeLimit?.[1]) return rangeLimit[1];
+
+    const englishBudget = /(?:under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,12}(\d{2,5})/i.exec(message);
+    if (englishBudget?.[1]) return englishBudget[1];
 
     return null;
   }
@@ -738,6 +847,23 @@ export class SessionsService {
       [/新百伦|new balance/i, 'New Balance'],
     ];
     return brandMap.find(([pattern]) => pattern.test(message))?.[1] ?? null;
+  }
+
+  private extractShoeSize(message: string) {
+    return /(?:鞋码|码数|穿|尺码|size)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
+      message,
+    )?.[1] ?? null;
+  }
+
+  private normalizePlatform(platform: string) {
+    const normalized = platform.trim().toLowerCase();
+    if (normalized === '淘宝' || normalized === 'taobao') return 'taobao';
+    if (normalized === '天猫' || normalized === 'tmall') return 'tmall';
+    if (normalized === '京东' || normalized === 'jd') return 'jd';
+    if (normalized === '得物' || normalized === 'dewu') return 'dewu';
+    if (normalized === '拼多多' || normalized === 'pdd') return 'pdd';
+    if (normalized === '抖音' || normalized === 'douyin') return 'douyin';
+    return normalized;
   }
 
   private hashVector(vector: number[]) {

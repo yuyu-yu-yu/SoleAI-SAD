@@ -50,9 +50,38 @@ export class UserMemoryContextService {
 
   async getDefaultFilter(userId: string, category = 'shoe') {
     const context = await this.getContext(userId, category);
-    return {
-      platformsExclude: context.derived.excludedPlatforms,
+    const filter: Record<string, unknown> = {
+      platformsExclude: context.derived.excludedPlatforms.map((platform) =>
+        this.normalizePlatform(platform),
+      ),
     };
+    const preferredPlatforms = context.derived.preferredPlatforms
+      .map((platform) => this.normalizePlatform(platform))
+      .filter((platform) => platform.length > 0);
+    if (preferredPlatforms.length > 0) {
+      filter.platformsInclude = [...new Set(preferredPlatforms)];
+    }
+    if (context.derived.favoriteBrands.length === 1) {
+      filter.brand = context.derived.favoriteBrands[0];
+    }
+    if (context.derived.preferredColors.length === 1) {
+      filter.color = context.derived.preferredColors[0];
+    }
+    if (context.derived.shoeSize) {
+      filter.size = context.derived.shoeSize;
+    }
+    return filter;
+  }
+
+  private normalizePlatform(platform: string) {
+    const normalized = platform.trim().toLowerCase();
+    if (normalized === '淘宝' || normalized === 'taobao') return 'taobao';
+    if (normalized === '天猫' || normalized === 'tmall') return 'tmall';
+    if (normalized === '京东' || normalized === 'jd') return 'jd';
+    if (normalized === '得物' || normalized === 'dewu') return 'dewu';
+    if (normalized === '拼多多' || normalized === 'pdd') return 'pdd';
+    if (normalized === '抖音' || normalized === 'douyin') return 'douyin';
+    return normalized;
   }
 
 }
