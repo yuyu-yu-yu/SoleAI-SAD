@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 
 import 'core/api/api_client.dart';
 import 'core/images/recognition_image_compressor.dart';
+import 'core/local/local_json_store.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -586,6 +587,24 @@ class SoftConversationMessage {
   final SoftMessageRole role;
   final String text;
   final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => {
+        'role': role.name,
+        'text': text,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory SoftConversationMessage.fromJson(Map<String, dynamic> json) {
+    return SoftConversationMessage(
+      role: SoftMessageRole.values.firstWhere(
+        (item) => item.name == json['role']?.toString(),
+        orElse: () => SoftMessageRole.assistant,
+      ),
+      text: json['text']?.toString() ?? '',
+      createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
 }
 
 class SoftConversationThread {
@@ -606,6 +625,34 @@ class SoftConversationThread {
   final String? remoteSessionId;
 
   int get candidateCount => candidates.length;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'messages': messages.map((message) => message.toJson()).toList(),
+        'candidates': candidates.map((candidate) => candidate.toJson()).toList(),
+        'updatedAt': updatedAt.toIso8601String(),
+        if (remoteSessionId != null) 'remoteSessionId': remoteSessionId,
+      };
+
+  factory SoftConversationThread.fromJson(Map<String, dynamic> json) {
+    final messages = _jsonList(json['messages'])
+        .map((item) => SoftConversationMessage.fromJson(_softMap(item)))
+        .where((message) => message.text.trim().isNotEmpty)
+        .toList(growable: false);
+    return SoftConversationThread(
+      id: json['id']?.toString() ??
+          'thread_${DateTime.now().microsecondsSinceEpoch}',
+      title: json['title']?.toString() ?? '新对话',
+      messages: messages,
+      candidates: _jsonList(json['candidates'])
+          .map((item) => DemoCandidate.fromJson(_softMap(item)))
+          .toList(growable: false),
+      updatedAt: DateTime.tryParse(json['updatedAt']?.toString() ?? '') ??
+          DateTime.now(),
+      remoteSessionId: json['remoteSessionId']?.toString(),
+    );
+  }
 }
 
 class SoftSuggestionAction {
@@ -696,6 +743,10 @@ class _SoftHomePageState extends State<SoftHomePage> {
   final _picker = ImagePicker();
   final _promptController = TextEditingController();
   final _promptFocusNode = FocusNode();
+  final _conversationStore = const LocalJsonStore(
+    'soft_home_conversations_v1.json',
+  );
+  Future<void> _lastConversationPersist = Future<void>.value();
   bool _isPicking = false;
   bool _isListening = false;
   bool _isLocating = false;
@@ -713,6 +764,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
   @override
   void initState() {
     super.initState();
+    unawaited(_restoreConversationState());
     unawaited(_loadCurrentCity(silent: true));
   }
 
@@ -741,6 +793,68 @@ class _SoftHomePageState extends State<SoftHomePage> {
     if (_conversationThreads.length > 12) {
       _conversationThreads.removeRange(12, _conversationThreads.length);
     }
+    _queuePersistConversationState();
+  }
+
+  Future<void> _restoreConversationState() async {
+    final stored = await _conversationStore.read();
+    final threads = _jsonList(stored['threads'])
+        .map((item) => SoftConversationThread.fromJson(_softMap(item)))
+        .where((thread) => thread.messages.isNotEmpty)
+        .toList(growable: false);
+    if (!mounted || threads.isEmpty) return;
+
+    final activeThreadId = stored['activeThreadId']?.toString();
+    SoftConversationThread? activeThread;
+    if (activeThreadId != null && activeThreadId.isNotEmpty) {
+      for (final thread in threads) {
+        if (thread.id == activeThreadId) {
+          activeThread = thread;
+          break;
+        }
+      }
+    }
+
+    setState(() {
+      _conversationThreads
+        ..clear()
+        ..addAll(threads.take(12));
+      if (activeThread != null) {
+        _activeThreadId = activeThread.id;
+        _homeRemoteSessionId = activeThread.remoteSessionId;
+        _homeMessages
+          ..clear()
+          ..addAll(activeThread.messages);
+        _homeCandidates = activeThread.candidates;
+        _lastHomePrompt = _threadTitleFromMessages(activeThread.messages);
+        _homeHasConversation = activeThread.messages.isNotEmpty;
+        _homeWaitingForRemote = false;
+      }
+    });
+  }
+
+  void _queuePersistConversationState() {
+    _lastConversationPersist = _lastConversationPersist
+        .catchError((Object error) {
+          debugPrint('conversation persist queue recovered: $error');
+        })
+        .then((_) => _persistConversationState());
+  }
+
+  Future<void> _persistConversationState() async {
+    try {
+      await _conversationStore.write({
+        'version': 1,
+        'activeThreadId': _activeThreadId,
+        'threads': _conversationThreads
+            .take(12)
+            .map((thread) => thread.toJson())
+            .toList(),
+        'updatedAt': DateTime.now().toIso8601String(),
+      });
+    } on FileSystemException catch (error) {
+      debugPrint('conversation persistence failed: $error');
+    }
   }
 
   void _openThread(SoftConversationThread thread) {
@@ -758,6 +872,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
       _showSourceMenu = false;
       _promptController.clear();
     });
+    _queuePersistConversationState();
   }
 
   String _threadTitleFromMessages(List<SoftConversationMessage> messages) {
@@ -1185,6 +1300,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
             _homeHasConversation = false;
             _homeWaitingForRemote = false;
           });
+          _queuePersistConversationState();
         },
         onSelectThread: _openThread,
       ),
@@ -1214,9 +1330,11 @@ class _SoftHomePageState extends State<SoftHomePage> {
                   controller: _promptController,
                   focusNode: _promptFocusNode,
                   isListening: _isListening,
+                  isPicking: _isPicking,
                   onMenuPressed: () => Scaffold.of(context).openDrawer(),
                   onSubmit: _startConversationFromPrompt,
                   onVoicePressed: _startVoiceConversation,
+                  onCameraPressed: _chooseImageSource,
                   onOpenResults: _openHomeResults,
                 ),
               ),
@@ -1250,7 +1368,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
                 onCameraPressed: _chooseImageSource,
               ),
             ),
-          if (_showSourceMenu && !_homeHasConversation)
+          if (_showSourceMenu)
             Positioned(
               right: 24,
               bottom: 108 + MediaQuery.of(context).padding.bottom,
@@ -1520,9 +1638,11 @@ class FigmaHomeChatState extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.isListening,
+    required this.isPicking,
     required this.onMenuPressed,
     required this.onSubmit,
     required this.onVoicePressed,
+    required this.onCameraPressed,
     required this.onOpenResults,
     super.key,
   });
@@ -1533,9 +1653,11 @@ class FigmaHomeChatState extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool isListening;
+  final bool isPicking;
   final VoidCallback onMenuPressed;
   final VoidCallback onSubmit;
   final VoidCallback onVoicePressed;
+  final VoidCallback onCameraPressed;
   final VoidCallback onOpenResults;
 
   @override
@@ -1577,9 +1699,9 @@ class FigmaHomeChatState extends StatelessWidget {
                       height: message.role == SoftMessageRole.user ? 24 : 16,
                     ),
                   ],
-                  if (isLoading || candidates.isNotEmpty) ...[
+                  if (candidates.isNotEmpty) ...[
                     FigmaChatSummaryCard(
-                      candidateCount: isLoading ? null : candidates.length,
+                      candidateCount: candidates.length,
                       onOpenResults: onOpenResults,
                     ),
                     const Padding(
@@ -1622,8 +1744,10 @@ class FigmaHomeChatState extends StatelessWidget {
               controller: controller,
               focusNode: focusNode,
               isListening: isListening,
+              isPicking: isPicking,
               onSubmit: onSubmit,
               onVoicePressed: onVoicePressed,
+              onCameraPressed: onCameraPressed,
             ),
           ),
         ),
@@ -2024,48 +2148,25 @@ class FigmaChatBottomComposer extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.isListening,
+    required this.isPicking,
     required this.onSubmit,
     required this.onVoicePressed,
+    required this.onCameraPressed,
     super.key,
   });
 
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool isListening;
+  final bool isPicking;
   final VoidCallback onSubmit;
   final VoidCallback onVoicePressed;
+  final VoidCallback onCameraPressed;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            FigmaActionPill(
-              icon: Icons.history_rounded,
-              label: '历史最低价',
-              onTap: () {
-                controller.text = '优先看历史最低价';
-                controller.selection =
-                    TextSelection.collapsed(offset: controller.text.length);
-                onSubmit();
-              },
-            ),
-            const SizedBox(width: 14),
-            FigmaActionPill(
-              icon: Icons.notifications_none_rounded,
-              label: '降价提醒',
-              onTap: () {
-                controller.text = '加入降价提醒';
-                controller.selection =
-                    TextSelection.collapsed(offset: controller.text.length);
-                onSubmit();
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
         Container(
           height: 60,
           padding: const EdgeInsets.all(6),
@@ -2093,6 +2194,20 @@ class FigmaChatBottomComposer extends StatelessWidget {
                   iconSize: 24,
                   color: const Color(0xFF5F5F5F),
                   onPressed: onVoicePressed,
+                ),
+              ),
+              SizedBox(
+                width: 48,
+                height: 48,
+                child: IconButton(
+                  icon: Icon(
+                    isPicking
+                        ? Icons.hourglass_top_rounded
+                        : Icons.camera_alt_outlined,
+                  ),
+                  iconSize: 24,
+                  color: const Color(0xFF5F5F5F),
+                  onPressed: onCameraPressed,
                 ),
               ),
               Expanded(
@@ -2242,6 +2357,7 @@ class FigmaResultConversationUpdate {
 enum FigmaResultSearchStage { searching, reshuffling, complete, loadingMore }
 
 class _FigmaResultsPageState extends State<FigmaResultsPage> {
+  final _picker = ImagePicker();
   late final TextEditingController _promptController;
   late final ScrollController _scrollController;
   late List<DemoCandidate> _candidates;
@@ -2254,6 +2370,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   bool _loadingMoreCandidates = false;
   bool _adjustingSubject = false;
   bool _isListening = false;
+  bool _isPicking = false;
   FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
   String _statusPlatform = '';
   SoftBackendSuggestionDraft? _backendSuggestion;
@@ -2666,6 +2783,76 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
   }
 
+  Future<void> _chooseImageSource() async {
+    if (_isPicking) return;
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => const ImageSourceChooserSheet(),
+    );
+    if (!mounted || source == null) return;
+    await _pickImage(source);
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    if (_isPicking) return;
+    setState(() => _isPicking = true);
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 1600,
+        imageQuality: 78,
+      );
+      if (!mounted || picked == null) return;
+
+      final selection =
+          await Navigator.of(context).push<RecognitionImageSelection>(
+        PageRouteBuilder<RecognitionImageSelection>(
+          transitionDuration: const Duration(milliseconds: 260),
+          pageBuilder: (_, animation, __) => FadeTransition(
+            opacity: animation,
+            child: ProductSubjectSelectionPage(imageFile: File(picked.path)),
+          ),
+        ),
+      );
+      if (!mounted || selection == null) return;
+
+      final compressedImage = await RecognitionImageCompressor.compress(
+        File(picked.path),
+      );
+      final imageFile = compressedImage.file;
+      final pendingRemoteSession = requirementSubmitter.createSessionFromImage(
+        imageFile: imageFile,
+        source: source,
+        selection: selection,
+      );
+      widget.onConversationUpdate?.call(
+        FigmaResultConversationUpdate(
+          userMessage: '我又上传了一张图片，帮我重新找同款或相似商品。',
+          sessionId: _sessionId,
+          candidates: _candidates,
+        ),
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        PageRouteBuilder<void>(
+          transitionDuration: const Duration(milliseconds: 260),
+          reverseTransitionDuration: const Duration(milliseconds: 200),
+          pageBuilder: (_, animation, __) => FadeTransition(
+            opacity: animation,
+            child: FigmaResultsPage(
+              imageFile: imageFile,
+              pendingRemoteSession: pendingRemoteSession,
+              onConversationUpdate: widget.onConversationUpdate,
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isPicking = false);
+    }
+  }
+
   void _openCandidate(DemoCandidate candidate) {
     Navigator.of(context).push(
       PageRouteBuilder<void>(
@@ -2691,34 +2878,41 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   Widget build(BuildContext context) {
     final bottomPadding = MediaQuery.of(context).padding.bottom;
     final footerBottomClearance = 104 + bottomPadding;
-    final heroHeight = figmaResultHeroHeight(context);
+    final hasImageContext = widget.imageFile != null;
+    final heroHeight = hasImageContext ? figmaResultHeroHeight(context) : 0.0;
+    final topSpacer = hasImageContext
+        ? heroHeight - 24
+        : MediaQuery.of(context).padding.top + 16;
     final candidates = _visibleCandidates;
     return Scaffold(
       backgroundColor: _SoftCommerceTheme.canvas,
       body: Stack(
         children: [
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            child: FigmaResultHero(
-              imageFile: widget.imageFile,
+          if (hasImageContext)
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: FigmaResultHero(
+                imageFile: widget.imageFile!,
+              ),
             ),
-          ),
           CustomScrollView(
             controller: _scrollController,
             slivers: [
               SliverToBoxAdapter(
-                child: SizedBox(height: heroHeight - 24),
+                child: SizedBox(height: topSpacer),
               ),
               SliverToBoxAdapter(
                 child: Container(
-                  padding: const EdgeInsets.only(top: 16),
-                  decoration: const BoxDecoration(
+                  padding: EdgeInsets.only(top: hasImageContext ? 16 : 0),
+                  decoration: BoxDecoration(
                     color: _SoftCommerceTheme.canvas,
-                    borderRadius: BorderRadius.vertical(
-                      top: Radius.circular(36),
-                    ),
+                    borderRadius: hasImageContext
+                        ? const BorderRadius.vertical(
+                            top: Radius.circular(36),
+                          )
+                        : BorderRadius.zero,
                   ),
                   child: Column(
                     children: [
@@ -2822,8 +3016,10 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
             child: FigmaResultBottomComposer(
               controller: _promptController,
               isListening: _isListening,
+              isPicking: _isPicking,
               onSubmit: _submitPrompt,
               onVoicePressed: _startVoiceInput,
+              onCameraPressed: _chooseImageSource,
             ),
           ),
         ],
@@ -2838,7 +3034,7 @@ class FigmaResultHero extends StatelessWidget {
     super.key,
   });
 
-  final File? imageFile;
+  final File imageFile;
 
   @override
   Widget build(BuildContext context) {
@@ -2853,12 +3049,7 @@ class FigmaResultHero extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            imageFile == null
-                ? Image.asset(
-                    'assets/images/user_image_sample.jpg',
-                    fit: BoxFit.cover,
-                  )
-                : Image.file(imageFile!, fit: BoxFit.cover),
+            Image.file(imageFile, fit: BoxFit.cover),
             const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -3409,14 +3600,14 @@ class FigmaCandidateImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = candidate.imageUrl;
+    final url = _stableNetworkImageUrl(candidate.imageUrl);
     final fallback = _imagePlaceholder();
     return Container(
       color: const Color(0xFFF3F3F3),
       padding: const EdgeInsets.all(16),
-      child: _shouldUseNetworkImage(url)
+      child: url != null
           ? Image.network(
-              url!,
+              url,
               fit: BoxFit.contain,
               errorBuilder: (_, __, ___) => fallback,
             )
@@ -3434,13 +3625,6 @@ class FigmaCandidateImage extends StatelessWidget {
     );
   }
 
-  bool _shouldUseNetworkImage(String? url) {
-    if (url == null || url.isEmpty) return false;
-    final uri = Uri.tryParse(url);
-    if (uri == null || !uri.hasScheme) return false;
-    if (uri.host == 'example.com') return false;
-    return uri.scheme == 'http' || uri.scheme == 'https';
-  }
 }
 
 class FigmaMatchPill extends StatelessWidget {
@@ -3496,15 +3680,19 @@ class FigmaResultBottomComposer extends StatelessWidget {
   const FigmaResultBottomComposer({
     required this.controller,
     required this.isListening,
+    required this.isPicking,
     required this.onSubmit,
     required this.onVoicePressed,
+    required this.onCameraPressed,
     super.key,
   });
 
   final TextEditingController controller;
   final bool isListening;
+  final bool isPicking;
   final VoidCallback onSubmit;
   final VoidCallback onVoicePressed;
+  final VoidCallback onCameraPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -3562,6 +3750,22 @@ class FigmaResultBottomComposer extends StatelessWidget {
                   onPressed: onVoicePressed,
                   icon: Icon(
                     isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                    color: const Color(0xFF5F5F5F),
+                    size: 21,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              SizedBox(
+                width: 40,
+                height: 40,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: onCameraPressed,
+                  icon: Icon(
+                    isPicking
+                        ? Icons.hourglass_top_rounded
+                        : Icons.camera_alt_outlined,
                     color: const Color(0xFF5F5F5F),
                     size: 21,
                   ),
@@ -3893,6 +4097,13 @@ class FigmaProductDetailData {
       ...candidate.detailBullets,
     ].where((item) => item.trim().isNotEmpty).toSet().take(5).toList();
 
+    final priceHistory = _firstDetailMap([
+      root['priceHistoryReference'],
+      root['priceHistory'],
+      productRaw['priceHistory'],
+      rawPayload['priceHistory'],
+    ]);
+
     return FigmaProductDetailData(
       title: title,
       subtitle: _detailSubtitle(normalized, candidate),
@@ -3932,7 +4143,11 @@ class FigmaProductDetailData {
           _firstNullableString([root['productUrl'], candidate.productUrl]),
       serviceLabels: serviceLabels.take(4).toList(growable: false),
       matchBullets: bullets.isEmpty ? candidate.detailBullets : bullets,
-      historyPoints: _historyPoints(amount, matchScore),
+      historyPoints: _historyPointsFromDetail(
+        priceHistory,
+        amount,
+        matchScore,
+      ),
     );
   }
 }
@@ -4023,7 +4238,7 @@ class FigmaDetailProductImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = imageUrl?.trim();
+    final url = _stableNetworkImageUrl(imageUrl);
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: RadialGradient(
@@ -4053,11 +4268,7 @@ class FigmaDetailProductImage extends StatelessWidget {
   }
 
   bool _shouldUseNetworkImage(String? url) {
-    if (url == null || url.isEmpty) return false;
-    final uri = Uri.tryParse(url);
-    if (uri == null || !uri.hasScheme) return false;
-    if (uri.host == 'example.com') return false;
-    return uri.scheme == 'http' || uri.scheme == 'https';
+    return _stableNetworkImageUrl(url) != null;
   }
 }
 
@@ -4397,6 +4608,9 @@ class FigmaPriceHistoryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final points = detail.historyPoints;
+    final low = points.isEmpty ? null : points.reduce(min);
+    final high = points.isEmpty ? null : points.reduce(max);
     return Container(
       padding: const EdgeInsets.all(13),
       decoration: BoxDecoration(
@@ -4418,8 +4632,70 @@ class FigmaPriceHistoryCard extends StatelessWidget {
             color: const Color(0xFFF7F7F3),
             borderRadius: BorderRadius.circular(20),
           ),
-          child: CustomPaint(
-            painter: FigmaPriceHistoryPainter(points: detail.historyPoints),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 34, 0, 24),
+                  child: CustomPaint(
+                    painter:
+                        FigmaPriceHistoryPainter(points: detail.historyPoints),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 18,
+                top: 16,
+                child: Text(
+                  '90天价格趋势',
+                  style: TextStyle(
+                    color: _SoftCommerceTheme.ink.withValues(alpha: 0.72),
+                    fontSize: 13,
+                    height: 18 / 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 18,
+                top: 13,
+                child: Text(
+                  detail.priceText,
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 18,
+                    height: 24 / 18,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 18,
+                bottom: 14,
+                child: Text(
+                  low == null ? '低点 --' : '低点 ¥${low.toStringAsFixed(0)}',
+                  style: const TextStyle(
+                    color: Color(0xFF8A8A8A),
+                    fontSize: 11,
+                    height: 16 / 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 18,
+                bottom: 14,
+                child: Text(
+                  high == null ? '高点 --' : '高点 ¥${high.toStringAsFixed(0)}',
+                  style: const TextStyle(
+                    color: Color(0xFF8A8A8A),
+                    fontSize: 11,
+                    height: 16 / 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -4793,6 +5069,27 @@ String? _firstNullableString(List<Object?> values) {
   return value.isEmpty ? null : value;
 }
 
+Map<String, dynamic> _firstDetailMap(List<Object?> values) {
+  for (final value in values) {
+    final map = _softMap(value);
+    if (map.isNotEmpty) return map;
+  }
+  return const {};
+}
+
+String? _stableNetworkImageUrl(String? value) {
+  final trimmed = value?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || !uri.hasScheme) return null;
+  if (uri.host == 'example.com') return null;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+  if (uri.host.endsWith('myqcloud.com') && uri.query.isNotEmpty) {
+    return uri.replace(query: '').toString();
+  }
+  return trimmed;
+}
+
 double? _detailNumber(Object? value) {
   if (value is num) return value.toDouble();
   if (value is String) return double.tryParse(value);
@@ -4809,6 +5106,22 @@ List<String> _detailStringList(Object? value) {
   }
   if (value is String && value.trim().isNotEmpty) return [value.trim()];
   return const [];
+}
+
+List<double> _historyPointsFromDetail(
+  Map<String, dynamic> priceHistory,
+  double amount,
+  double matchScore,
+) {
+  final rawPoints = _jsonList(priceHistory['points']);
+  final points = <double>[];
+  for (final item in rawPoints) {
+    final map = _softMap(item);
+    final value = _detailNumber(map['amount'] ?? map['price'] ?? item);
+    if (value != null && value > 0) points.add(value);
+  }
+  if (points.length >= 3) return points;
+  return _historyPoints(amount, matchScore);
 }
 
 List<double> _historyPoints(double amount, double matchScore) {
@@ -6344,9 +6657,9 @@ class SoftRecommendationRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const items = [
-      ('历史最低价', '优先找价格更稳的链接', Icons.show_chart_rounded, '先看历史低价'),
-      ('降价提醒', '暂时偏贵的商品先加入提醒', Icons.notifications_rounded, '帮我标记可降价提醒的'),
       ('同款排除', '去掉标题相似但不是同款的候选', Icons.filter_alt_rounded, '排除非同款，只保留高度相似'),
+      ('只看有货', '减少无效候选商品', Icons.inventory_2_rounded, '只看有货'),
+      ('500以内', '按预算继续收敛', Icons.currency_yen_rounded, '500以内'),
     ];
     return SizedBox(
       height: 132,
@@ -7378,6 +7691,36 @@ Map<String, dynamic> _softMap(dynamic value) {
     return value.map((key, item) => MapEntry(key.toString(), item));
   }
   return const {};
+}
+
+List<dynamic> _jsonList(dynamic value) {
+  if (value is List) return value;
+  return const [];
+}
+
+List<String> _jsonStringList(dynamic value) {
+  return [
+    for (final item in _jsonList(value))
+      if (item != null) item.toString(),
+  ];
+}
+
+String? _jsonOptionalString(dynamic value) {
+  final text = value?.toString().trim();
+  return text == null || text.isEmpty ? null : text;
+}
+
+double _jsonDouble(dynamic value) {
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value) ?? 0;
+  return 0;
+}
+
+int? _jsonInt(dynamic value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value);
+  return null;
 }
 
 String _lowestPriceText(List<DemoCandidate> candidates) {
@@ -14964,6 +15307,62 @@ class DemoCandidate {
   final List<String> detailBullets;
   final Map<String, dynamic> productPoolData;
   final Color accentColor;
+
+  Map<String, dynamic> toJson() => {
+        'candidateItemId': candidateItemId,
+        'title': title,
+        'platform': platform,
+        'amount': amount,
+        if (brand != null) 'brand': brand,
+        if (shopName != null) 'shopName': shopName,
+        if (shopType != null) 'shopType': shopType,
+        if (imageUrl != null) 'imageUrl': imageUrl,
+        if (productUrl != null) 'productUrl': productUrl,
+        'stockStatus': stockStatus.name,
+        'reason': reason,
+        'matchScore': matchScore,
+        'rating': rating,
+        'material': material,
+        'materialScore': materialScore,
+        'breathabilityScore': breathabilityScore,
+        'dailyScore': dailyScore,
+        if (deliveryDaysOverride != null)
+          'deliveryDaysOverride': deliveryDaysOverride,
+        'decisionTags': decisionTags,
+        'detailBullets': detailBullets,
+        'productPoolData': productPoolData,
+        'accentColor': accentColor.toARGB32(),
+      };
+
+  factory DemoCandidate.fromJson(Map<String, dynamic> json) {
+    return DemoCandidate(
+      candidateItemId: json['candidateItemId']?.toString() ?? '',
+      title: json['title']?.toString() ?? '未命名商品',
+      platform: json['platform']?.toString() ?? '平台',
+      amount: _jsonDouble(json['amount']),
+      brand: _jsonOptionalString(json['brand']),
+      shopName: _jsonOptionalString(json['shopName']),
+      shopType: _jsonOptionalString(json['shopType']),
+      imageUrl: _jsonOptionalString(json['imageUrl']),
+      productUrl: _jsonOptionalString(json['productUrl']),
+      stockStatus: StockStatus.values.firstWhere(
+        (item) => item.name == json['stockStatus']?.toString(),
+        orElse: () => StockStatus.unknown,
+      ),
+      reason: json['reason']?.toString() ?? '已恢复的候选商品',
+      matchScore: _jsonDouble(json['matchScore']),
+      rating: _jsonDouble(json['rating']),
+      material: json['material']?.toString() ?? '材质待确认',
+      materialScore: _jsonDouble(json['materialScore']),
+      breathabilityScore: _jsonDouble(json['breathabilityScore']),
+      dailyScore: _jsonDouble(json['dailyScore']),
+      deliveryDaysOverride: _jsonInt(json['deliveryDaysOverride']),
+      decisionTags: _jsonStringList(json['decisionTags']),
+      detailBullets: _jsonStringList(json['detailBullets']),
+      productPoolData: _softMap(json['productPoolData']),
+      accentColor: Color(_jsonInt(json['accentColor']) ?? 0xFF8BFFD9),
+    );
+  }
 
   String get stockLabel {
     return switch (stockStatus) {
