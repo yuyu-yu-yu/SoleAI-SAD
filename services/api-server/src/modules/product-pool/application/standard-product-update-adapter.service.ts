@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { toJsonArrayString, toJsonString } from '../../../common/utils/json';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 import {
   PRODUCT_STOCK_STATUSES,
   ProductImportItemDto,
@@ -61,7 +62,9 @@ export class StandardProductUpdateAdapterService implements ProductUpdateAdapter
       if (!stringValue) {
         throw new BadRequestException(`PRODUCT_UPDATE_${field.toUpperCase()}_INVALID`);
       }
-      data[field] = stringValue;
+      data[field] = field === 'category'
+        ? normalizeProductCategory(stringValue)
+        : stringValue;
     }
 
     if ('keywords' in body) {

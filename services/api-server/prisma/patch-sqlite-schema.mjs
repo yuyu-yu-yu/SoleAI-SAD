@@ -9,6 +9,7 @@ try {
   await ensureQueryImagePreprocessPaginationColumns();
   await ensureCandidateItemPaginationColumns();
   await ensureCandidatePaginationCursor();
+  await normalizeProductCategoryScope();
   await ensureIndexes();
 } finally {
   await prisma.$disconnect();
@@ -37,7 +38,11 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_userId_createdAt_idx" ON "UserMemoryAuditLog"("userId", "createdAt")',
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_blockId_idx" ON "UserMemoryAuditLog"("blockId")',
     'CREATE INDEX IF NOT EXISTS "UserMemoryAuditLog_proposalId_idx" ON "UserMemoryAuditLog"("proposalId")',
+    'CREATE INDEX IF NOT EXISTS "Product_category_idx" ON "Product"("category")',
     'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_styleId_idx" ON "ProductImageEmbedding"("productId", "styleId")',
+    'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_embeddingKind_idx" ON "ProductImageEmbedding"("productId", "embeddingKind")',
+    'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_embeddingKind_idx" ON "ProductImageEmbedding"("embeddingKind")',
+    'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_embeddingKind_provider_dimension_idx" ON "ProductImageEmbedding"("embeddingKind", "provider", "dimension")',
     'CREATE INDEX IF NOT EXISTS "QueryImagePreprocessSnapshot_sessionId_createdAt_idx" ON "QueryImagePreprocessSnapshot"("sessionId", "createdAt")',
     'CREATE INDEX IF NOT EXISTS "QueryImagePreprocessSnapshot_assetId_idx" ON "QueryImagePreprocessSnapshot"("assetId")',
     'CREATE INDEX IF NOT EXISTS "CandidateItem_snapshotId_rank_idx" ON "CandidateItem"("snapshotId", "rank")',
@@ -49,6 +54,34 @@ async function ensureIndexes() {
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
   }
+}
+
+async function normalizeProductCategoryScope() {
+  if (!(await tableExists('Product'))) return;
+  await prisma.$executeRawUnsafe(`
+    UPDATE "Product"
+    SET "category" = 'shoe'
+    WHERE "category" IS NOT NULL
+      AND (
+        lower("category") IN (
+          'shoe',
+          'shoes',
+          'sneaker',
+          'sneakers',
+          'boot',
+          'boots',
+          'sandal',
+          'running_shoes',
+          'basketball_shoes',
+          'lifestyle_shoes',
+          'training_shoes',
+          'skate_shoes',
+          'football_shoes',
+          'unknown_shoes'
+        )
+        OR lower("category") LIKE '%shoe%'
+      )
+  `);
 }
 
 async function ensureQueryImagePreprocessSnapshot() {
@@ -136,6 +169,7 @@ async function ensureProductImageEmbeddingMetadata() {
   const statements = [
     ['styleId', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "styleId" TEXT'],
     ['imageRole', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageRole" TEXT NOT NULL DEFAULT \'main\''],
+    ['embeddingKind', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "embeddingKind" TEXT NOT NULL DEFAULT \'multimodal\''],
     ['sourceImageUrl', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "sourceImageUrl" TEXT'],
     ['imageBucketGroup', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageBucketGroup" TEXT'],
     ['imageObjectKey', 'ALTER TABLE "ProductImageEmbedding" ADD COLUMN "imageObjectKey" TEXT'],

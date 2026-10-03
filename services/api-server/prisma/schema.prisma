@@ -362,6 +362,7 @@ model Product {
 
   @@index([platform])
   @@index([tagStatus])
+  @@index([category])
   @@index([brand, category])
   @@index([modelLine])
 }
@@ -388,6 +389,7 @@ model ProductImageEmbedding {
   productId        String
   styleId          String?
   imageRole        String   @default("main")
+  embeddingKind    String   @default("multimodal")
   sourceImageUrl   String?
   imageBucketGroup String?
   imageObjectKey   String?
@@ -403,6 +405,9 @@ model ProductImageEmbedding {
 
   @@index([productId])
   @@index([productId, styleId])
+  @@index([productId, embeddingKind])
+  @@index([embeddingKind])
+  @@index([embeddingKind, provider, dimension])
   @@index([provider])
 }
 

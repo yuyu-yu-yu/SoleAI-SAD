@@ -8,6 +8,7 @@ import {
   ProductStockStatus,
 } from '../dto/import-products.dto';
 import { ProductImportAdapter, ProductImportAdapterResult } from './product-import-adapter.interface';
+import { parsePlatformProductReference } from './platform-product-reference';
 
 @Injectable()
 export class StandardProductImportAdapterService implements ProductImportAdapter {
@@ -57,22 +58,44 @@ export class StandardProductImportAdapterService implements ProductImportAdapter
     const localImagePath = this.cleanString(input.localImagePath);
     const imageDataBase64 = this.cleanString(input.imageDataBase64);
 
+    const platform = this.normalizePlatform(input.platform);
+    const productUrl = this.requireString(
+      input.productUrl,
+      'PRODUCT_IMPORT_PRODUCTURL_REQUIRED',
+    );
+    const parsedReference = parsePlatformProductReference(platform, productUrl);
+    const providedExternalId = this.cleanString(input.externalId);
+    const externalId = parsedReference.productId ?? providedExternalId;
+    if (
+      parsedReference.productId &&
+      providedExternalId &&
+      parsedReference.productId !== providedExternalId
+    ) {
+      warnings.push(`item_${index}:external_id_replaced_by_product_url`);
+    }
+    if (!externalId) {
+      warnings.push(`item_${index}:platform_product_id_unavailable`);
+    } else if (!parsedReference.productId) {
+      warnings.push(`item_${index}:platform_product_id_legacy_fallback`);
+    }
+
     const item: ProductImportItemDto = {
-      externalId: this.cleanString(input.externalId) ?? undefined,
-      platform: this.normalizePlatform(input.platform),
+      externalId: externalId ?? undefined,
+      platform,
       title: this.requireString(input.title, 'PRODUCT_IMPORT_TITLE_REQUIRED'),
       price: this.requireString(input.price, 'PRODUCT_IMPORT_PRICE_REQUIRED'),
       currency: this.cleanString(input.currency) ?? 'CNY',
       stockStatus: this.normalizeStockStatus(input.stockStatus),
       shopName: this.readShopString(input, 'name') ?? this.cleanString(input.shopName) ?? undefined,
       shopType: this.readShopString(input, 'type') ?? this.cleanString(input.shopType) ?? undefined,
-      productUrl: this.requireString(input.productUrl, 'PRODUCT_IMPORT_PRODUCTURL_REQUIRED'),
+      productUrl,
       imageUrl: imageUrl ?? undefined,
       localImagePath: localImagePath ?? undefined,
       imageDataBase64: imageDataBase64 ?? undefined,
       imageContentType: this.cleanString(input.imageContentType) ?? undefined,
       brandHint: this.cleanString(input.brandHint) ?? undefined,
-      rawPayload: this.normalizeRawPayload(input),
+      categoryHint: this.cleanString(input.categoryHint) ?? undefined,
+      rawPayload: this.normalizeRawPayload(input, parsedReference),
     };
 
     if (!item.imageUrl && !item.localImagePath && !item.imageDataBase64) {
@@ -86,7 +109,10 @@ export class StandardProductImportAdapterService implements ProductImportAdapter
     return item;
   }
 
-  private normalizeRawPayload(input: Record<string, unknown>) {
+  private normalizeRawPayload(
+    input: Record<string, unknown>,
+    parsedReference: { productId: string | null; brandId: string | null },
+  ) {
     const rawPayload = this.isRecord(input.rawPayload) ? input.rawPayload : {};
     const adapter = {
       sourceSchemaVersion: this.cleanString(input.schemaVersion) ?? null,
@@ -95,6 +121,7 @@ export class StandardProductImportAdapterService implements ProductImportAdapter
       parameters: this.isRecord(input.parameters) ? input.parameters : null,
       sku: this.isRecord(input.sku) ? input.sku : null,
       images: this.isRecord(input.images) ? input.images : null,
+      platformProductReference: parsedReference,
     };
 
     return {

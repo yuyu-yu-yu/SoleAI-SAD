@@ -6,6 +6,7 @@ import {
   ProductSourceTagAdapter,
   ProductTagProductSource,
 } from './product-source-tag-adapter.interface';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 
 @Injectable()
 export class StandardProductSourceTagAdapterService
@@ -18,11 +19,13 @@ export class StandardProductSourceTagAdapterService
     if (!attributes) return null;
 
     const brand = this.readString(attributes.brand) ?? item.brandHint ?? null;
-    const category =
+    const category = normalizeProductCategory(
       this.readString(attributes.category) ??
-      this.readString(attributes.normalizedCategory) ??
-      'shoe';
-    if (!category) return null;
+        this.readString(attributes.normalizedCategory) ??
+        item.categoryHint ??
+        item.title,
+      'shoe',
+    );
 
     const modelLine = this.readString(attributes.modelLine);
     const colorOptions = Array.isArray(attributes.colorOptions)
@@ -66,7 +69,7 @@ export class StandardProductSourceTagAdapterService
 
   buildTagFromProduct(product: ProductTagProductSource): ProductTagResult {
     return {
-      category: product.category ?? 'shoe',
+      category: normalizeProductCategory(product.category, 'shoe'),
       brand: product.brand,
       modelLine: product.modelLine,
       colorFamily: product.colorFamily,
