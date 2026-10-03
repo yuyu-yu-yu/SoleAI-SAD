@@ -87,7 +87,10 @@ class _ProductAppJumpButtonState extends State<ProductAppJumpButton> {
           key: const ValueKey('product-app-jump-button'),
           onPressed: _launching ? null : _launch,
           style: FilledButton.styleFrom(
+            minimumSize: Size.zero,
             padding: const EdgeInsets.symmetric(horizontal: 8),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
             textStyle: const TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w700,

@@ -3143,7 +3143,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                             crossAxisCount: 2,
                             crossAxisSpacing: 16,
                             mainAxisSpacing: 16,
-                            childAspectRatio: 163 / 292,
+                            childAspectRatio: 163 / 296,
                           ),
                           itemBuilder: (context, index) {
                             final candidate = candidates[index];
