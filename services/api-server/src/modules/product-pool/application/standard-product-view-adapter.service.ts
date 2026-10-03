@@ -75,6 +75,7 @@ export class StandardProductViewAdapterService implements ProductViewAdapter {
         embeddingId: embedding.id,
         styleId: embedding.styleId,
         imageRole: embedding.imageRole,
+        embeddingKind: embedding.embeddingKind,
         sourceImageUrl: embedding.sourceImageUrl,
         imageBucketGroup: embedding.imageBucketGroup,
         imageObjectKey: embedding.imageObjectKey,

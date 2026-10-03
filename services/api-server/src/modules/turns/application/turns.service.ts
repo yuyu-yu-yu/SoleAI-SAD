@@ -9,6 +9,7 @@ import { createHash } from 'crypto';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { toJsonString } from '../../../common/utils/json';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 import {
   ConversationTurnParseResult,
   ProductProfileResult,
@@ -222,6 +223,7 @@ export class TurnsService {
       keywords,
       searchProfile,
     );
+    filterMerge.effectiveFilter.categoryScope ??= searchProfile.category;
     const existingQueryEmbedding =
       this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess);
     const generatedQueryEmbedding = existingQueryEmbedding.length > 0
@@ -615,9 +617,7 @@ export class TurnsService {
       baseProfile?.size ??
       null;
     const shoeType = this.extractShoeType(message) ?? baseProfile?.shoeType ?? null;
-    const category = shoeType
-      ? `${shoeType}_shoes`
-      : baseProfile?.category ?? 'unknown_shoes';
+    const category = normalizeProductCategory(baseProfile?.category, 'shoe');
     const gender = this.extractGender(message);
 
     return {

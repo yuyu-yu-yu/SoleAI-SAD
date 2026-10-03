@@ -51,7 +51,18 @@ const ALLOWED_PATCH_FIELDS = new Set([
   'platform',
 ]);
 
-const PLATFORM_VALUES = new Set(['taobao', 'tmall', 'jd', 'dewu', 'pdd', 'douyin', 'manual']);
+const PLATFORM_VALUES = new Set([
+  'taobao',
+  'tmall',
+  'jd',
+  'vipshop',
+  'suning',
+  'dewu',
+  'pdd',
+  'douyin',
+  'xianyu',
+  'manual',
+]);
 const SORT_RULE_VALUES = new Set([
   'price_asc',
   'price_desc',

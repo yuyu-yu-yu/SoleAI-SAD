@@ -26,6 +26,8 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
       stockStatus: item.stockStatus,
       coverImageUrl: item.coverImageUrl,
       productUrl: item.productUrl,
+      platformProductId: this.toString(normalizedAttributes.platformProductId),
+      platformBrandId: this.toString(normalizedAttributes.platformBrandId),
       matchSummary,
       normalizedAttributes,
       commerceMeta,

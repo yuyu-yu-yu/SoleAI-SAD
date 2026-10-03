@@ -4,9 +4,12 @@ export type MarketplacePlatform =
   | 'taobao'
   | 'tmall'
   | 'jd'
+  | 'vipshop'
+  | 'suning'
   | 'dewu'
   | 'pdd'
   | 'douyin'
+  | 'xianyu'
   | 'manual';
 
 export type StockStatus = 'in_stock' | 'out_of_stock' | 'unknown';

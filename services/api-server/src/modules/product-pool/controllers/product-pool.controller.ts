@@ -39,11 +39,13 @@ export class ProductPoolController {
   async rebuildEmbeddings(
     @Headers('x-maintenance-token') maintenanceToken?: string,
     @Query('limit') limit?: string,
+    @Query('embeddingKind') embeddingKind?: string,
   ) {
     this.assertMaintenanceToken(maintenanceToken);
     return ok(
       await this.productPoolService.rebuildEmbeddings({
         limit: this.parsePositiveInteger(limit),
+        embeddingKind,
       }),
     );
   }
@@ -109,6 +111,7 @@ export class ProductPoolController {
       textHint?: string;
       topK?: number;
       minScore?: number;
+      embeddingKind?: string;
     },
   ) {
     this.assertMaintenanceToken(maintenanceToken);
@@ -123,6 +126,7 @@ export class ProductPoolController {
     @Query('tagStatus') tagStatus?: string,
     @Query('batchId') batchId?: string,
     @Query('brand') brand?: string,
+    @Query('category') category?: string,
     @Query('keyword') keyword?: string,
     @Query('hasEmbedding') hasEmbedding?: string,
   ) {
@@ -134,6 +138,7 @@ export class ProductPoolController {
         tagStatus,
         batchId,
         brand,
+        category,
         keyword,
         hasEmbedding: this.parseOptionalBoolean(hasEmbedding),
       }),

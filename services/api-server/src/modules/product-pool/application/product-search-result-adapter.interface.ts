@@ -18,6 +18,7 @@ export interface ProductSearchCandidateRecord {
   initialScore: number;
   embeddingId?: string | null;
   imageRole?: string | null;
+  embeddingKind?: string | null;
   embeddingProvider?: string | null;
   visualVerifyScore: number;
   finalScore: number;

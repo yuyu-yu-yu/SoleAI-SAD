@@ -8,7 +8,7 @@ import {
 import { createHash } from 'crypto';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
-import { toJsonArrayString, toJsonString } from '../../../common/utils/json';
+import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
 import {
   MODEL_ADAPTER,
   ModelAdapter,
@@ -51,6 +51,10 @@ import {
   SESSION_VIEW_ADAPTER,
   SessionViewAdapter,
 } from './session-view-adapter.interface';
+import {
+  normalizeProductCategory,
+  productCategoryKeywords,
+} from '../../../common/catalog/product-categories';
 
 interface SearchResult {
   candidates: CandidateSeed[];
@@ -94,11 +98,117 @@ export class SessionsService {
     if (!asset) throw new NotFoundException('IMAGE_ASSET_NOT_FOUND');
 
     const sessionId = createId('sess');
-    const category = dto.categoryHint ?? 'shoe';
-    const profile = await this.productProfileAdapter.identifyProductProfile({
-      assetId: dto.assetId,
-      categoryHint: category,
-    });
+    const category = normalizeProductCategory(dto.categoryHint ?? 'shoe');
+    const initialSubjectSelection = dto.initialSubjectSelection?.box;
+
+    if (!initialSubjectSelection) {
+      const profile = await this.productProfileAdapter.identifyProductProfile({
+        assetId: dto.assetId,
+        categoryHint: category,
+      });
+      const userMemoryFilter = options.userId
+        ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
+        : {};
+      const initialFilter: Record<string, unknown> = {
+        sortRule: 'price_asc',
+        stockOnly: false,
+        ...userMemoryFilter,
+      };
+
+      await this.prisma.querySession.create({
+        data: {
+          id: sessionId,
+          assetId: asset.id,
+          userId: options.userId ?? null,
+          status: 'processing',
+          stage: 'profile_ready',
+          entrySource: dto.entrySource ?? 'android_app',
+          categoryHint: category,
+          degraded: false,
+          currentTurnIndex: 0,
+          profileSnapshot: {
+            create: {
+              id: createId('profile_snap'),
+              category: profile.category,
+              brand: profile.brand,
+              size: profile.size,
+              color: profile.color,
+              keywordsJson: toJsonArrayString(profile.keywords),
+              styleTagsJson: toJsonArrayString(profile.styleTags),
+              sceneTagsJson: toJsonArrayString(profile.sceneTags),
+              confidence: profile.confidence,
+              rawJson: toJsonString({
+                ...profile.raw,
+                modelLine: profile.modelLine ?? null,
+                colorFamily: profile.colorFamily ?? null,
+                colorway: profile.colorway ?? null,
+                shoeType: profile.shoeType ?? null,
+              }),
+            },
+          },
+          filterSnapshots: {
+            create: {
+              id: createId('filter_snap'),
+              turnIndex: 0,
+              stockOnly: false,
+              sortRule: 'price_asc',
+              platform:
+                this.toStringArray(initialFilter.platformsInclude).length === 1
+                  ? this.toStringArray(initialFilter.platformsInclude)[0]
+                  : null,
+              rawJson: toJsonString(initialFilter),
+            },
+          },
+        },
+      });
+
+      const preprocess = await this.queryImagePreprocess.createInitial({
+        sessionId,
+        asset,
+        profile,
+      });
+      const searchResult = preprocess.queryEmbedding
+        ? await this.searchShoesWithFallback({
+            keywords: profile.keywords,
+            profile,
+            assetId: dto.assetId,
+            queryEmbedding: preprocess.queryEmbedding,
+            queryImageUrl: preprocess.queryImageUrl,
+            filters: initialFilter,
+          })
+        : {
+            candidates: [],
+            fallback: this.fallbackService.buildFallbackReason('SUBJECT_SELECTION_REQUIRED'),
+          };
+      const candidateSnapshotId = await this.writeCandidateSnapshot({
+        sessionId,
+        turnIndex: 0,
+        candidates: searchResult.candidates,
+        fallback: searchResult.fallback,
+        appliedFilter: initialFilter,
+      });
+      await this.candidatesService.createPaginationCursorForSnapshot({
+        sessionId,
+        candidateSnapshotId,
+        preprocessSnapshotId: preprocess.snapshot.id,
+        filter: initialFilter,
+        offset: searchResult.candidates.length,
+        sortRule: this.toString(initialFilter.sortRule),
+      });
+      await this.prisma.querySession.update({
+        where: { id: sessionId },
+        data: {
+          status: searchResult.fallback ? 'degraded_ready' : 'ready',
+          stage: searchResult.fallback?.reason === 'SUBJECT_SELECTION_REQUIRED'
+            ? 'subject_selection_required'
+            : 'candidate_ready',
+          degraded: searchResult.fallback !== null,
+        },
+      });
+
+      return this.getSession(sessionId);
+    }
+
     const userMemoryFilter = options.userId
       ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
       : {};
@@ -107,6 +217,7 @@ export class SessionsService {
       stockOnly: false,
       ...userMemoryFilter,
     };
+    const pendingProfile = this.buildPendingImageProfile(category);
 
     await this.prisma.querySession.create({
       data: {
@@ -114,7 +225,7 @@ export class SessionsService {
         assetId: asset.id,
         userId: options.userId ?? null,
         status: 'processing',
-        stage: 'profile_ready',
+        stage: 'preprocessing',
         entrySource: dto.entrySource ?? 'android_app',
         categoryHint: category,
         degraded: false,
@@ -122,20 +233,20 @@ export class SessionsService {
         profileSnapshot: {
           create: {
             id: createId('profile_snap'),
-            category: profile.category,
-            brand: profile.brand,
-            size: profile.size,
-            color: profile.color,
-            keywordsJson: toJsonArrayString(profile.keywords),
-            styleTagsJson: toJsonArrayString(profile.styleTags),
-            sceneTagsJson: toJsonArrayString(profile.sceneTags),
-            confidence: profile.confidence,
+            category: pendingProfile.category,
+            brand: pendingProfile.brand,
+            size: pendingProfile.size,
+            color: pendingProfile.color,
+            keywordsJson: toJsonArrayString(pendingProfile.keywords),
+            styleTagsJson: toJsonArrayString(pendingProfile.styleTags),
+            sceneTagsJson: toJsonArrayString(pendingProfile.sceneTags),
+            confidence: pendingProfile.confidence,
             rawJson: toJsonString({
-              ...profile.raw,
-              modelLine: profile.modelLine ?? null,
-              colorFamily: profile.colorFamily ?? null,
-              colorway: profile.colorway ?? null,
-              shoeType: profile.shoeType ?? null,
+              ...pendingProfile.raw,
+              modelLine: pendingProfile.modelLine ?? null,
+              colorFamily: pendingProfile.colorFamily ?? null,
+              colorway: pendingProfile.colorway ?? null,
+              shoeType: pendingProfile.shoeType ?? null,
             }),
           },
         },
@@ -155,19 +266,54 @@ export class SessionsService {
       },
     });
 
-    const preprocess = await this.queryImagePreprocess.createInitial({
+    let detailedProfileStarted = false;
+    let categoryPromise: Promise<string> | null = null;
+    const startCropDrivenJobs = (queryImageUrl: string) => {
+      if (detailedProfileStarted) return;
+      detailedProfileStarted = true;
+      categoryPromise = this.classifyCategoryForAnn({
+        imageUrl: queryImageUrl,
+        categoryHint: category,
+      });
+      void this.runDetailedProfileJob({
+        sessionId,
+        assetId: asset.id,
+        categoryHint: category,
+        queryImageUrl,
+      });
+    };
+
+    const preprocess = await this.queryImagePreprocess.createUserSelection({
       sessionId,
       asset,
-      profile,
+      box: initialSubjectSelection,
+      selectionSource:
+        dto.initialSubjectSelection?.selectionSource ?? 'user_initial',
+      profile: null,
+      onCropReady: (event) => startCropDrivenJobs(event.queryImageUrl),
     });
+    if (!detailedProfileStarted && preprocess.queryImageUrl) {
+      startCropDrivenJobs(preprocess.queryImageUrl);
+    }
+
+    const annCategory = await this.awaitCategoryOrFallback(
+      categoryPromise,
+      category,
+    );
+    const fastProfile = this.buildPendingImageProfile(annCategory);
+    const fastFilter: Record<string, unknown> = {
+      ...initialFilter,
+      categoryScope: annCategory,
+    };
     const searchResult = preprocess.queryEmbedding
-      ? await this.searchShoesWithFallback({
-          keywords: profile.keywords,
-          profile,
+      ? await this.searchFastAnnShoesWithFallback({
+          keywords: fastProfile.keywords,
+          profile: fastProfile,
           assetId: dto.assetId,
           queryEmbedding: preprocess.queryEmbedding,
           queryImageUrl: preprocess.queryImageUrl,
-          filters: initialFilter,
+          filters: fastFilter,
+          category: annCategory,
         })
       : {
           candidates: [],
@@ -178,15 +324,20 @@ export class SessionsService {
       turnIndex: 0,
       candidates: searchResult.candidates,
       fallback: searchResult.fallback,
-      appliedFilter: initialFilter,
+      appliedFilter: fastFilter,
+      extraAppliedFilter: {
+        searchMode: 'fast_ann',
+        detailedProfileStatus: detailedProfileStarted ? 'running' : 'not_started',
+        subjectSelectionSnapshotId: preprocess.snapshot.id,
+      },
     });
     await this.candidatesService.createPaginationCursorForSnapshot({
       sessionId,
       candidateSnapshotId,
       preprocessSnapshotId: preprocess.snapshot.id,
-      filter: initialFilter,
+      filter: fastFilter,
       offset: searchResult.candidates.length,
-      sortRule: this.toString(initialFilter.sortRule),
+      sortRule: this.toString(fastFilter.sortRule),
     });
     await this.prisma.querySession.update({
       where: { id: sessionId },
@@ -199,7 +350,15 @@ export class SessionsService {
       },
     });
 
-    return this.getSession(sessionId);
+    return {
+      ...(await this.getSession(sessionId)),
+      imageSearch: {
+        searchMode: 'fast_ann',
+        categoryScope: annCategory,
+        detailedProfileStatus: detailedProfileStarted ? 'running' : 'not_started',
+        candidateSnapshotId,
+      },
+    };
   }
 
   async createTextSession(dto: CreateTextSessionDto, options: CreateSessionOptions = {}) {
@@ -208,8 +367,8 @@ export class SessionsService {
     const sessionId = createId('sess');
     const assetId = createId('asset');
     const assetGroupId = createId('asset_group');
-    const category = dto.categoryHint ?? 'shoe';
     const message = dto.message.trim();
+    const category = normalizeProductCategory(dto.categoryHint ?? message);
     const keywords = this.normalizeKeywords(dto.keywords, message);
     const userMemoryContext = options.userId
       ? await this.userMemoryContext.getContext(options.userId, category)
@@ -218,6 +377,7 @@ export class SessionsService {
       message,
       keywords,
       userMemoryContext?.derived ?? null,
+      category,
     );
     if (!this.shouldStartProductSearch(message)) {
       return this.createConversationOnlyTextSession({
@@ -240,6 +400,7 @@ export class SessionsService {
       userMemoryFilter,
       dto.filters,
     );
+    initialFilter.categoryScope ??= category;
     const queryEmbedding = await this.searchQueryEmbeddingAdapter.buildQueryEmbedding({
       keywords,
       profile,
@@ -489,6 +650,104 @@ export class SessionsService {
     };
   }
 
+  async refineCandidates(sessionId: string) {
+    const session = await this.prisma.querySession.findUnique({
+      where: { id: sessionId },
+      include: {
+        profileSnapshot: true,
+        filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+        queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+        candidateSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+      },
+    });
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const preprocess = session.queryImagePreprocessSnapshots[0] ?? null;
+    if (!preprocess || preprocess.status !== 'ready') {
+      throw new BadRequestException('QUERY_IMAGE_PREPROCESS_NOT_READY');
+    }
+
+    const detailedProfileStatus = this.detailedProfileStatus(
+      session.profileSnapshot,
+    );
+    if (detailedProfileStatus !== 'ready') {
+      return {
+        ...(await this.getSession(sessionId)),
+        refine: {
+          status: detailedProfileStatus === 'failed' ? 'tag_failed' : 'tag_pending',
+          detailedProfileStatus,
+          candidateSnapshotId: session.candidateSnapshots[0]?.id ?? null,
+        },
+      };
+    }
+
+    const queryEmbedding =
+      this.candidateSearchContextAdapter.toQueryEmbedding(preprocess);
+    if (queryEmbedding.length === 0) {
+      throw new BadRequestException('QUERY_EMBEDDING_VECTOR_NOT_AVAILABLE');
+    }
+
+    const profile = this.candidateSearchContextAdapter.toProfile(
+      session.profileSnapshot,
+    );
+    if (!profile) {
+      throw new BadRequestException('DETAILED_PROFILE_NOT_READY');
+    }
+
+    const activeFilter = session.filterSnapshots[0] ?? null;
+    const filterRaw = this.candidateSearchContextAdapter.toFilterRaw(activeFilter);
+    const queryImageUrl = await this.queryImagePreprocess.getCropImageUrl(preprocess);
+    const searchResult = await this.searchShoesWithFallback({
+      keywords: this.candidateSearchContextAdapter.toKeywords(
+        session.profileSnapshot,
+      ),
+      profile,
+      assetId: session.assetId,
+      queryEmbedding,
+      queryImageUrl,
+      filters: filterRaw,
+    });
+    const sourceCandidateSnapshotId = session.candidateSnapshots[0]?.id ?? null;
+    const candidateSnapshotId = await this.writeCandidateSnapshot({
+      sessionId,
+      turnIndex: session.currentTurnIndex,
+      candidates: searchResult.candidates,
+      fallback: searchResult.fallback,
+      appliedFilter: filterRaw,
+      extraAppliedFilter: {
+        searchMode: 'refined_fusion',
+        sourceCandidateSnapshotId,
+        subjectSelectionSnapshotId: preprocess.id,
+        detailedProfileStatus: 'ready',
+      },
+    });
+    await this.candidatesService.createPaginationCursorForSnapshot({
+      sessionId,
+      candidateSnapshotId,
+      preprocessSnapshotId: preprocess.id,
+      filter: filterRaw,
+      offset: searchResult.candidates.length,
+      sortRule: this.toString(filterRaw.sortRule),
+    });
+    await this.prisma.querySession.update({
+      where: { id: sessionId },
+      data: {
+        status: searchResult.fallback ? 'degraded_ready' : 'ready',
+        stage: 'candidate_ready',
+        degraded: searchResult.fallback !== null,
+      },
+    });
+
+    return {
+      ...(await this.getSession(sessionId)),
+      refine: {
+        status: searchResult.fallback ? 'degraded_ready' : 'ready',
+        searchMode: 'refined_fusion',
+        candidateSnapshotId,
+      },
+    };
+  }
+
   private async createConversationOnlyTextSession(input: {
     dto: CreateTextSessionDto;
     options: CreateSessionOptions;
@@ -614,6 +873,198 @@ export class SessionsService {
     };
   }
 
+  private buildPendingImageProfile(category: string): ProductProfileResult {
+    const normalizedCategory = normalizeProductCategory(category);
+    return {
+      category: normalizedCategory,
+      brand: null,
+      modelLine: null,
+      colorFamily: null,
+      colorway: null,
+      shoeType: null,
+      size: null,
+      color: null,
+      styleTags: [],
+      sceneTags: [],
+      keywords: productCategoryKeywords(normalizedCategory),
+      confidence: 0,
+      raw: {
+        source: 'fast_image_session_placeholder',
+        detailedProfileStatus: 'pending',
+      },
+    };
+  }
+
+  private async classifyCategoryForAnn(input: {
+    imageUrl: string;
+    categoryHint: string;
+  }) {
+    try {
+      const category = await this.withTimeout(
+        this.productProfileAdapter.classifyProductCategory({
+          imageUrl: input.imageUrl,
+          categoryHint: input.categoryHint,
+        }),
+        this.categoryRecognitionTimeoutMs(),
+      );
+      return this.normalizeSupportedCategory(
+        category.category,
+        input.categoryHint,
+      );
+    } catch {
+      return this.normalizeSupportedCategory(input.categoryHint, 'shoe');
+    }
+  }
+
+  private async awaitCategoryOrFallback(
+    categoryPromise: Promise<string> | null,
+    categoryHint: string,
+  ) {
+    if (!categoryPromise) {
+      return this.normalizeSupportedCategory(categoryHint, 'shoe');
+    }
+    try {
+      return await this.withTimeout(
+        categoryPromise,
+        this.categoryRecognitionTimeoutMs(),
+      );
+    } catch {
+      return this.normalizeSupportedCategory(categoryHint, 'shoe');
+    }
+  }
+
+  private async runDetailedProfileJob(input: {
+    sessionId: string;
+    assetId: string;
+    categoryHint: string;
+    queryImageUrl: string;
+  }) {
+    try {
+      await this.markDetailedProfileStatus(input.sessionId, 'running', {
+        sourceImage: 'query_crop',
+        categoryHint: input.categoryHint,
+      });
+      const profile = await this.productProfileAdapter.identifyProductProfile({
+        assetId: input.assetId,
+        categoryHint: input.categoryHint,
+        imageUrl: input.queryImageUrl,
+      });
+      await this.writeDetailedProfileSnapshot(input.sessionId, profile, {
+        detailedProfileStatus: 'ready',
+        sourceImage: 'query_crop',
+      });
+    } catch (error) {
+      try {
+        await this.markDetailedProfileStatus(input.sessionId, 'failed', {
+          error: error instanceof Error ? error.message : 'UNKNOWN_PROFILE_ERROR',
+        });
+      } catch {
+        // The fast ANN result must remain usable even if the background status update fails.
+      }
+    }
+  }
+
+  private async writeDetailedProfileSnapshot(
+    sessionId: string,
+    profile: ProductProfileResult,
+    rawPatch: Record<string, unknown>,
+  ) {
+    const data = {
+      category: profile.category,
+      brand: profile.brand,
+      size: profile.size,
+      color: profile.color,
+      keywordsJson: toJsonArrayString(profile.keywords),
+      styleTagsJson: toJsonArrayString(profile.styleTags),
+      sceneTagsJson: toJsonArrayString(profile.sceneTags),
+      confidence: profile.confidence,
+      rawJson: toJsonString({
+        ...profile.raw,
+        ...rawPatch,
+        modelLine: profile.modelLine ?? null,
+        colorFamily: profile.colorFamily ?? null,
+        colorway: profile.colorway ?? null,
+        shoeType: profile.shoeType ?? null,
+        updatedAt: new Date().toISOString(),
+      }),
+    };
+    await this.prisma.productProfileSnapshot.upsert({
+      where: { sessionId },
+      create: {
+        id: createId('profile_snap'),
+        sessionId,
+        ...data,
+      },
+      update: data,
+    });
+  }
+
+  private async markDetailedProfileStatus(
+    sessionId: string,
+    status: 'pending' | 'running' | 'ready' | 'failed',
+    patch: Record<string, unknown> = {},
+  ) {
+    const snapshot = await this.prisma.productProfileSnapshot.findUnique({
+      where: { sessionId },
+    });
+    const raw = snapshot
+      ? fromJson<Record<string, unknown>>(snapshot.rawJson, {})
+      : {};
+    await this.prisma.productProfileSnapshot.upsert({
+      where: { sessionId },
+      create: {
+        id: createId('profile_snap'),
+        sessionId,
+        category: normalizeProductCategory(
+          patch.categoryHint ?? raw.categoryHint ?? raw.category,
+          'shoe',
+        ),
+        brand: null,
+        size: null,
+        color: null,
+        keywordsJson: toJsonArrayString(['shoe']),
+        styleTagsJson: toJsonArrayString([]),
+        sceneTagsJson: toJsonArrayString([]),
+        confidence: 0,
+        rawJson: toJsonString({
+          source: 'fast_image_session_placeholder',
+          ...patch,
+          detailedProfileStatus: status,
+          updatedAt: new Date().toISOString(),
+        }),
+      },
+      update: {
+        rawJson: toJsonString({
+          ...raw,
+          ...patch,
+          detailedProfileStatus: status,
+          updatedAt: new Date().toISOString(),
+        }),
+      },
+    });
+  }
+
+  private detailedProfileStatus(
+    snapshot: { rawJson: string } | null,
+  ): 'pending' | 'running' | 'ready' | 'failed' {
+    if (!snapshot) return 'pending';
+    const raw = fromJson<Record<string, unknown>>(snapshot.rawJson, {});
+    const status = this.toString(raw.detailedProfileStatus);
+    if (status === 'pending' || status === 'running' || status === 'failed') {
+      return status;
+    }
+    if (status === 'ready') return 'ready';
+    return 'ready';
+  }
+
+  private normalizeSupportedCategory(category: unknown, fallback: string) {
+    return normalizeProductCategory(category, fallback);
+  }
+
+  private categoryRecognitionTimeoutMs() {
+    return 1500;
+  }
+
   private validateCreateSessionDto(dto: CreateSessionDto) {
     if (!dto || typeof dto !== 'object') {
       throw new BadRequestException('SESSION_BODY_REQUIRED');
@@ -623,9 +1074,7 @@ export class SessionsService {
       throw new BadRequestException('ASSET_ID_REQUIRED');
     }
 
-    if (dto.categoryHint && dto.categoryHint !== 'shoe') {
-      throw new BadRequestException('ONLY_SHOE_CATEGORY_SUPPORTED_IN_MVP');
-    }
+    if (dto.categoryHint) normalizeProductCategory(dto.categoryHint);
   }
 
   private validateCreateTextSessionDto(dto: CreateTextSessionDto) {
@@ -635,9 +1084,7 @@ export class SessionsService {
     if (!dto.message || typeof dto.message !== 'string' || dto.message.trim().length === 0) {
       throw new BadRequestException('TEXT_SESSION_MESSAGE_REQUIRED');
     }
-    if (dto.categoryHint && dto.categoryHint !== 'shoe') {
-      throw new BadRequestException('ONLY_SHOE_CATEGORY_SUPPORTED_IN_MVP');
-    }
+    if (dto.categoryHint) normalizeProductCategory(dto.categoryHint);
   }
 
   private shouldStartProductSearch(message: string) {
@@ -645,7 +1092,7 @@ export class SessionsService {
     if (/^(你好|您好|嗨|哈喽|hello|hi|hey|谢谢|感谢|thanks|thank you|你是谁|你能做什么|在吗|辛苦了)[\s。！？!?]*$/i.test(normalized)) {
       return false;
     }
-    return /鞋|运动|跑步|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoe|shoes|nike|耐克|adidas|阿迪|puma|彪马|asics|亚瑟士|new balance|淘宝|天猫|京东|得物|拼多多|预算|价格|价位|有货|现货|旗舰店|官方店|找|搜索|买|推荐.*鞋|\d{2,5}\s*(元|块|rmb|RMB|¥|以内|以下|以上)/i.test(
+    return /鞋|运动|跑步|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|相机|数码相机|单反|微单|耳机|耳麦|蓝牙耳机|智能手表|数码手表|电子手表|手表|手机|智能手机|电脑|笔记本|笔记本电脑|台式机|平板|平板电脑|键盘|机械键盘|鼠标|数码产品|电子产品|sneaker|shoe|shoes|camera|dslr|mirrorless|headphone|headphones|earphone|earbuds|headset|smartwatch|watch|phone|smartphone|iphone|computer|laptop|notebook|desktop|tablet|ipad|keyboard|mouse|nike|耐克|adidas|阿迪|puma|彪马|asics|亚瑟士|new balance|淘宝|天猫|京东|得物|拼多多|预算|价格|价位|有货|现货|旗舰店|官方店|找|搜索|买|推荐|\d{2,5}\s*(元|块|rmb|RMB|¥|以内|以下|以上)/i.test(
       normalized,
     );
   }
@@ -706,7 +1153,7 @@ export class SessionsService {
     if (/你是谁|你能做什么/i.test(message)) {
       return '我是购物比价助手，可以帮你拍照找同款、比较候选商品、解释推荐原因，也可以按预算、平台和库存继续筛选。';
     }
-    return '我在。你可以直接发商品图片或描述想买的鞋，也可以问我当前候选里哪双更值得买。';
+    return '我在。你可以直接发商品图片或描述想买的商品，也可以问我当前候选里哪个更值得买。';
   }
 
   private normalizeKeywords(keywords: unknown, message: string) {
@@ -728,8 +1175,10 @@ export class SessionsService {
     message: string,
     keywords: string[],
     memory: UserMemoryContext['derived'] | null,
+    categoryHint = 'shoe',
   ): ProductProfileResult {
     const lower = message.toLowerCase();
+    const category = normalizeProductCategory(message, categoryHint);
     const colorFamily =
       /白|white/.test(lower)
         ? 'white'
@@ -744,17 +1193,17 @@ export class SessionsService {
     const memoryColor =
       memory?.preferredColors.length === 1 ? memory.preferredColors[0] : null;
     return {
-      category: 'unknown_shoes',
+      category,
       brand: this.extractBrand(message) ?? memoryBrand,
       modelLine: null,
       colorFamily: colorFamily ?? memoryColor,
       colorway: null,
-      shoeType: /跑鞋|running/.test(lower) ? 'running' : null,
-      size: this.extractShoeSize(message) ?? memory?.shoeSize ?? null,
+      shoeType: category === 'shoe' && /跑鞋|running/.test(lower) ? 'running' : null,
+      size: category === 'shoe' ? this.extractShoeSize(message) ?? memory?.shoeSize ?? null : null,
       color: colorFamily ?? memoryColor,
       styleTags: [],
       sceneTags: [],
-      keywords: keywords.length > 0 ? keywords : ['shoe'],
+      keywords: keywords.length > 0 ? keywords : productCategoryKeywords(category),
       confidence: 0.62,
       raw: {
         source: 'text_query',
@@ -893,6 +1342,43 @@ export class SessionsService {
       if (error instanceof Error) throw error;
       throw new InternalServerErrorException('SEARCH_PROVIDER_UNAVAILABLE');
     }
+  }
+
+  private async searchFastAnnShoesWithFallback(input: {
+    keywords: string[];
+    filters?: Record<string, unknown>;
+    profile?: ProductProfileResult;
+    assetId?: string;
+    queryEmbedding: number[];
+    queryImageUrl?: string | null;
+    category?: string | null;
+  }): Promise<SearchResult> {
+    try {
+      const candidates = this.searchProvider.searchFastAnnShoes
+        ? await this.searchProvider.searchFastAnnShoes(input)
+        : await this.searchProvider.searchShoes(input);
+      if (candidates.length > 0) {
+        return { candidates, fallback: null };
+      }
+
+      const fallback = this.fallbackService.buildFallbackReason('NO_CANDIDATES_AFTER_FILTER');
+      return {
+        candidates: [],
+        fallback,
+      };
+    } catch (error) {
+      if (error instanceof Error) throw error;
+      throw new InternalServerErrorException('SEARCH_PROVIDER_UNAVAILABLE');
+    }
+  }
+
+  private async withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        setTimeout(() => reject(new Error('SESSION_TASK_TIMEOUT')), timeoutMs);
+      }),
+    ]);
   }
 
   private toStringArray(value: unknown) {

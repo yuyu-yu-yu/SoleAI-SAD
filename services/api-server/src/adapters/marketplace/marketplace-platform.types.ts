@@ -1,4 +1,13 @@
-export const MARKETPLACE_PLATFORMS = ['taobao', 'douyin', 'pdd', 'dewu', 'jd'] as const;
+export const MARKETPLACE_PLATFORMS = [
+  'taobao',
+  'douyin',
+  'pdd',
+  'dewu',
+  'jd',
+  'vipshop',
+  'suning',
+  'xianyu',
+] as const;
 
 export type MarketplacePlatform = (typeof MARKETPLACE_PLATFORMS)[number];
 

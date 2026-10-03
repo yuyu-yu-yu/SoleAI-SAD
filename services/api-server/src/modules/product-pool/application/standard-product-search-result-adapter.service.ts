@@ -20,6 +20,17 @@ export class StandardProductSearchResultAdapterService
       {},
     );
     const attributes = this.asRecord(productRawPayload.attributes);
+    const adapter = this.asRecord(productRawPayload.adapter);
+    const parsedReference = this.asRecord(adapter.platformProductReference);
+    const platformProductId =
+      this.toString(parsedReference.productId) ??
+      product.externalId ??
+      this.toString(productRawPayload.itemId) ??
+      this.toString(productRawPayload.skuId);
+    const platformBrandId =
+      this.toString(parsedReference.brandId) ??
+      this.toString(productRawPayload.brandId) ??
+      this.toString(attributes.brandId);
 
     return {
       title: product.title,
@@ -37,12 +48,15 @@ export class StandardProductSearchResultAdapterService
         annScore: candidate.annScore,
         rawAnnScore: candidate.rawAnnScore,
         annPassedMinScore: candidate.annPassedMinScore,
+        embeddingKind: candidate.embeddingKind ?? null,
         tagMatchScore: candidate.tagMatchScore,
         visualMatchConfidence: candidate.visualVerifyScore,
         finalScore: candidate.finalScore,
       },
       normalizedAttributes: {
         productId: product.id,
+        platformProductId,
+        platformBrandId,
         styleId: candidate.styleId,
         brand: product.brand,
         category: product.category,
@@ -64,6 +78,8 @@ export class StandardProductSearchResultAdapterService
         productPoolSource: {
           provider: 'local_product_pool',
           productId: product.id,
+          platformProductId,
+          platformBrandId,
           styleId: candidate.styleId,
           platform: product.platform,
           annProvider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
@@ -73,6 +89,7 @@ export class StandardProductSearchResultAdapterService
             'unknown',
           embeddingId: candidate.embeddingId ?? null,
           imageRole: candidate.imageRole ?? null,
+          embeddingKind: candidate.embeddingKind ?? null,
           recallSources: [...candidate.recallSources],
           annScore: candidate.annScore,
           rawAnnScore: candidate.rawAnnScore,

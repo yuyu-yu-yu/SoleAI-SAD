@@ -2,12 +2,12 @@ export type ProductPlatform =
   | 'taobao'
   | 'tmall'
   | 'jd'
+  | 'vipshop'
+  | 'suning'
   | 'dewu'
   | 'pdd'
   | 'douyin'
   | 'xianyu'
-  | 'suning'
-  | 'vipshop'
   | 'manual';
 
 export type ProductStockStatus = 'in_stock' | 'out_of_stock' | 'unknown';
@@ -27,6 +27,7 @@ export interface ProductImportItemDto {
   imageDataBase64?: string;
   imageContentType?: string;
   brandHint?: string;
+  categoryHint?: string;
   rawPayload?: Record<string, unknown>;
 }
 
@@ -39,12 +40,12 @@ export const PRODUCT_PLATFORMS: ProductPlatform[] = [
   'taobao',
   'tmall',
   'jd',
+  'vipshop',
+  'suning',
   'dewu',
   'pdd',
   'douyin',
   'xianyu',
-  'suning',
-  'vipshop',
   'manual',
 ];
 

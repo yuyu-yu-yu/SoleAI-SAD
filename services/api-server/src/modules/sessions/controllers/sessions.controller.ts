@@ -41,6 +41,11 @@ export class SessionsController {
     return ok(await this.sessionsService.updateSubjectSelection(sessionId, dto));
   }
 
+  @Post(':sessionId/candidates/refine')
+  async refineCandidates(@Param('sessionId') sessionId: string) {
+    return ok(await this.sessionsService.refineCandidates(sessionId));
+  }
+
   @Sse(':sessionId/search-events')
   searchEventStream(@Param('sessionId') sessionId: string): Observable<{ type: string; data: SessionSearchEvent }> {
     return new Observable((subscriber) => {

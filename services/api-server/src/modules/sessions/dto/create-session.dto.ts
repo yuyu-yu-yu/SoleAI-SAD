@@ -1,5 +1,13 @@
+import { NormalizedSubjectBoxDto } from './subject-selection.dto';
+
+export interface InitialSubjectSelectionDto {
+  box: NormalizedSubjectBoxDto;
+  selectionSource?: 'user_initial' | 'manual' | 'auto';
+}
+
 export class CreateSessionDto {
   assetId: string;
   entrySource?: 'android_app' | 'judge_demo' | 'unknown';
-  categoryHint?: 'shoe';
+  categoryHint?: string;
+  initialSubjectSelection?: InitialSubjectSelectionDto;
 }

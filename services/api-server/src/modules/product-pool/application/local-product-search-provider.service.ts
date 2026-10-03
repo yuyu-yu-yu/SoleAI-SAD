@@ -7,6 +7,7 @@ import {
 } from '../../../adapters/model/model-adapter.interface';
 import {
   CandidateSeed,
+  FastAnnSearchInput,
   SearchMoreInput,
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
@@ -30,6 +31,11 @@ import {
   SEARCH_QUERY_EMBEDDING_ADAPTER,
   SearchQueryEmbeddingAdapter,
 } from './search-query-embedding-adapter.interface';
+import {
+  normalizeProductCategoryOrNull,
+  productCategoryKeywords,
+  productCategoryMatches,
+} from '../../../common/catalog/product-categories';
 
 interface RecallCandidate {
   product: Product;
@@ -43,6 +49,7 @@ interface RecallCandidate {
   initialScore: number;
   embeddingId?: string | null;
   imageRole?: string | null;
+  embeddingKind?: string | null;
   embeddingProvider?: string | null;
 }
 
@@ -84,6 +91,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryEmbedding?: number[];
     queryImageUrl?: string | null;
     assetId?: string;
+    embeddingKind?: 'visual' | 'multimodal';
   }): Promise<CandidateSeed[]> {
     return this.searchInternal({
       ...input,
@@ -92,8 +100,66 @@ export class LocalProductSearchProviderService implements SearchProvider {
     });
   }
 
+  async searchFastAnnShoes(input: FastAnnSearchInput): Promise<CandidateSeed[]> {
+    return this.searchAnnOnly({
+      ...input,
+      excludeProductKeys: input.excludeProductKeys ?? [],
+      limit: input.limit ?? this.globalCandidateLimit(),
+    });
+  }
+
   async searchMoreShoes(input: SearchMoreInput): Promise<CandidateSeed[]> {
     return this.searchInternal(input);
+  }
+
+  private async searchAnnOnly(input: FastAnnSearchInput): Promise<CandidateSeed[]> {
+    const resultLimit = this.normalizeResultLimit(input.limit);
+    const excludedKeys = new Set(input.excludeProductKeys ?? []);
+    const recallWindow = Math.max(
+      this.annTopK(),
+      resultLimit + excludedKeys.size + this.globalCandidateLimit(),
+    );
+    const filters = input.filters ?? {};
+    const products = await this.prisma.product.findMany({
+      where: { tagStatus: 'verified' },
+      take: this.productScanLimit(),
+    });
+    if (products.length === 0 || input.queryEmbedding.length === 0) return [];
+
+    const filteredByUser = this.applyUserFilters(products, filters);
+    if (filteredByUser.length === 0) return [];
+
+    const profile = input.profile ?? this.profileFromKeywords(input.keywords);
+    const scopedProducts = this.applyCategoryScope(
+      filteredByUser,
+      input.category ?? this.toString(filters.categoryScope) ?? profile.category,
+    );
+    if (scopedProducts.length === 0) return [];
+    const priceStats = this.computePriceStats(scopedProducts);
+    const annResults = await this.recallByAnn({
+      queryEmbedding: input.queryEmbedding,
+      productIds: scopedProducts.map((product) => product.id),
+      topK: recallWindow,
+      embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
+    });
+    const fusedCandidates = this.fuseCandidates({
+      products: scopedProducts,
+      tagResults: [],
+      annResults,
+      priceStats,
+    })
+      .filter((candidate) => !excludedKeys.has(this.fusionKey(candidate.product.id, candidate.styleId)))
+      .sort((a, b) => b.annScore - a.annScore || b.initialScore - a.initialScore)
+      .slice(0, resultLimit);
+
+    const fastPath = await Promise.all(
+      fusedCandidates.map((candidate) => this.fastVerify(candidate, 'fast_ann_only')),
+    );
+
+    return fastPath
+      .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
+      .slice(0, resultLimit)
+      .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));
   }
 
   private async searchInternal(input: {
@@ -103,6 +169,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryEmbedding?: number[];
     queryImageUrl?: string | null;
     assetId?: string;
+    embeddingKind?: 'visual' | 'multimodal';
     excludeProductKeys?: string[];
     limit?: number;
   }): Promise<CandidateSeed[]> {
@@ -126,10 +193,15 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const queryImageUrl = input.queryImageUrl ?? (input.assetId
       ? await this.getImageUrlForAsset(input.assetId)
       : null);
-    const priceStats = this.computePriceStats(filteredByUser);
+    const scopedProducts = this.applyCategoryScope(
+      filteredByUser,
+      this.toString(filters.categoryScope) ?? profile.category,
+    );
+    if (scopedProducts.length === 0) return [];
+    const priceStats = this.computePriceStats(scopedProducts);
 
     const [tagResults, queryEmbedding] = await Promise.all([
-      Promise.resolve(this.recallByTags(filteredByUser, profile, priceStats, recallWindow)),
+      Promise.resolve(this.recallByTags(scopedProducts, profile, priceStats, recallWindow)),
       input.queryEmbedding
         ? Promise.resolve(input.queryEmbedding)
         : this.queryEmbeddingAdapter.buildQueryEmbedding({
@@ -141,11 +213,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
     const annResults = await this.recallByAnn({
       queryEmbedding,
-      productIds: filteredByUser.map((product) => product.id),
+      productIds: scopedProducts.map((product) => product.id),
       topK: recallWindow,
+      embeddingKind: input.embeddingKind ?? (queryImageUrl ? this.annEmbeddingKind() : 'multimodal'),
     });
     const fusedCandidates = this.fuseCandidates({
-      products: filteredByUser,
+      products: scopedProducts,
       tagResults,
       annResults,
       priceStats,
@@ -223,6 +296,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryEmbedding: number[];
     productIds: string[];
     topK?: number;
+    embeddingKind?: 'visual' | 'multimodal';
   }) {
     if (input.queryEmbedding.length === 0) return [];
     return this.annSearch.search({
@@ -230,6 +304,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       productIds: input.productIds,
       topK: input.topK ?? this.annTopK(),
       minScore: this.annMinScore(),
+      embeddingKind: input.embeddingKind,
     });
   }
 
@@ -261,6 +336,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
         initialScore: 0,
         embeddingId: annResult.embeddingId,
         imageRole: annResult.imageRole,
+        embeddingKind: annResult.embeddingKind,
         embeddingProvider: annResult.embeddingProvider,
       };
       candidate.initialScore = this.scoreInitial(candidate);
@@ -381,7 +457,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
     }
   }
 
-  private async fastVerify(candidate: RecallCandidate): Promise<VerifiedCandidate> {
+  private async fastVerify(
+    candidate: RecallCandidate,
+    mode = 'ann_tag_fast_path',
+  ): Promise<VerifiedCandidate> {
     const visualVerifyScore = this.clamp01(
       candidate.annScore > 0 ? candidate.annScore : candidate.tagMatchScore,
     );
@@ -394,10 +473,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
         sameColorway: candidate.annScore >= 0.78,
         confidence: visualVerifyScore,
         raw: {
-          mode: 'ann_tag_fast_path',
+          mode,
           annScore: candidate.annScore,
           tagMatchScore: candidate.tagMatchScore,
-          note: 'Skipped per-candidate visual verification to keep MVP search responsive.',
+          note: mode === 'fast_ann_only'
+            ? 'Returned from ANN-only first screen without tag fusion or visual verification.'
+            : 'Skipped per-candidate visual verification to keep MVP search responsive.',
         },
       },
       coverImageUrl: await this.resolveProductImageUrl(candidate.product),
@@ -604,7 +685,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private profileFromKeywords(keywords: string[]): ProductProfileResult {
     return {
-      category: 'running_shoes',
+      category: 'shoe',
       brand: null,
       modelLine: null,
       colorFamily: null,
@@ -614,7 +695,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       color: null,
       styleTags: [],
       sceneTags: [],
-      keywords,
+      keywords: keywords.length > 0 ? keywords : productCategoryKeywords('shoe'),
       confidence: 0,
       raw: { source: 'keywords_only' },
     };
@@ -632,6 +713,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return this.config.get<number>('ann.minScore') ?? 0.68;
   }
 
+  private annEmbeddingKind(): 'visual' | 'multimodal' {
+    return this.config.get<string>('embedding.annEmbeddingKind') === 'multimodal'
+      ? 'multimodal'
+      : 'visual';
+  }
+
   private globalCandidateLimit() {
     return this.config.get<number>('search.globalCandidateLimit') ?? 30;
   }
@@ -639,6 +726,16 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private visualVerifyMaxCandidates(resultLimit = this.globalCandidateLimit()) {
     const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? 3;
     return Math.max(0, Math.min(resultLimit, configured));
+  }
+
+  private applyCategoryScope(products: Product[], category: string | null) {
+    const normalized = normalizeProductCategoryOrNull(category);
+    if (!normalized) {
+      return products;
+    }
+    return products.filter((product) =>
+      productCategoryMatches(product.category, normalized),
+    );
   }
 
   private normalizeResultLimit(value: unknown) {

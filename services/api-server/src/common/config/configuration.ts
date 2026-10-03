@@ -62,6 +62,13 @@ export default () => ({
   embedding: {
     provider: process.env.EMBEDDING_PROVIDER ?? 'volcengine_doubao_vision',
     imagePreprocessor: process.env.IMAGE_EMBEDDING_PREPROCESSOR ?? 'none',
+    productEmbeddingKinds: parseCsv(
+      process.env.PRODUCT_EMBEDDING_KINDS ?? 'visual,multimodal',
+    ),
+    annEmbeddingKind: process.env.ANN_EMBEDDING_KIND ?? 'visual',
+    queryEmbeddingKind: process.env.QUERY_EMBEDDING_KIND ?? 'visual',
+    searchQueryEmbeddingKind:
+      process.env.SEARCH_QUERY_EMBEDDING_KIND ?? 'multimodal',
     modelName: process.env.EMBEDDING_MODEL_NAME ?? 'doubao-embedding-vision',
     baseUrl: process.env.EMBEDDING_API_BASE_URL,
     apiKey: process.env.EMBEDDING_API_KEY,
@@ -104,3 +111,10 @@ export default () => ({
     },
   },
 });
+
+function parseCsv(value: string) {
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}

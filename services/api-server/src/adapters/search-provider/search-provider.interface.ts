@@ -25,8 +25,22 @@ export interface SearchMoreInput {
   profile?: ProductProfileResult | null;
   queryEmbedding: number[];
   queryImageUrl?: string | null;
+  embeddingKind?: 'visual' | 'multimodal';
   excludeProductKeys: string[];
   limit: number;
+}
+
+export interface FastAnnSearchInput {
+  keywords: string[];
+  filters?: Record<string, unknown>;
+  profile?: ProductProfileResult | null;
+  queryEmbedding: number[];
+  queryImageUrl?: string | null;
+  assetId?: string;
+  category?: string | null;
+  embeddingKind?: 'visual' | 'multimodal';
+  excludeProductKeys?: string[];
+  limit?: number;
 }
 
 export interface SearchProvider {
@@ -37,6 +51,8 @@ export interface SearchProvider {
     queryEmbedding?: number[];
     queryImageUrl?: string | null;
     assetId?: string;
+    embeddingKind?: 'visual' | 'multimodal';
   }): Promise<CandidateSeed[]>;
+  searchFastAnnShoes?(input: FastAnnSearchInput): Promise<CandidateSeed[]>;
   searchMoreShoes?(input: SearchMoreInput): Promise<CandidateSeed[]>;
 }

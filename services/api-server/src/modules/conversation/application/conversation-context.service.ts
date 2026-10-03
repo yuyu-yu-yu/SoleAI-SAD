@@ -9,6 +9,7 @@ import {
 } from '../../../adapters/model/model-adapter.interface';
 import { createId } from '../../../common/utils/id';
 import { toJsonString } from '../../../common/utils/json';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { ProfileSchemaRegistryService } from '../../prompt-assets/application/profile-schema-registry.service';
 import { PromptRegistryService } from '../../prompt-assets/application/prompt-registry.service';
@@ -61,7 +62,7 @@ export class ConversationContextService {
     const session = await this.prisma.querySession.findUnique({ where: { id: input.sessionId } });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
-    const category = session.categoryHint ?? 'shoe';
+    const category = normalizeProductCategory(session.categoryHint ?? 'shoe');
     const [latestFilter, recentMessages, latestSummary, candidateSummary, userMemoryContext] = await Promise.all([
       this.getLatestFilter(input.sessionId),
       this.getRecentMessages(input.sessionId, 12),
@@ -70,9 +71,9 @@ export class ConversationContextService {
       session.userId ? this.userMemoryContext.getContext(session.userId, category) : Promise.resolve(null),
     ]);
 
-    const prompt = this.promptRegistry.getConversationPrompt('shoe');
+    const prompt = this.promptRegistry.getConversationPrompt(category);
     const outputSchema = this.promptRegistry.getFilterOutputSchema();
-    const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
+    const profileSchema = this.profileSchemaRegistry.getProfileSchema(category);
 
     return {
       sessionId: input.sessionId,
@@ -109,13 +110,17 @@ export class ConversationContextService {
       this.getLatestFilter(sessionId),
       this.getCandidateSummary(sessionId, 5),
       session.userId
-        ? this.userMemoryContext.getContext(session.userId, session.categoryHint ?? 'shoe')
+        ? this.userMemoryContext.getContext(
+            session.userId,
+            normalizeProductCategory(session.categoryHint ?? 'shoe'),
+          )
         : Promise.resolve(null),
     ]);
 
-    const prompt = this.promptRegistry.getConversationPrompt('shoe');
+    const category = normalizeProductCategory(session.categoryHint ?? 'shoe');
+    const prompt = this.promptRegistry.getConversationPrompt(category);
     const outputSchema = this.promptRegistry.getFilterOutputSchema();
-    const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
+    const profileSchema = this.profileSchemaRegistry.getProfileSchema(category);
 
     return {
       session: {

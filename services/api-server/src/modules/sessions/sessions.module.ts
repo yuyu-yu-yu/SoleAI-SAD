@@ -21,7 +21,9 @@ import { SESSION_PRODUCT_PROFILE_ADAPTER } from './application/session-product-p
 import { StandardSessionProductProfileAdapterService } from './application/standard-session-product-profile-adapter.service';
 import { SESSION_VIEW_ADAPTER } from './application/session-view-adapter.interface';
 import { StandardSessionViewAdapterService } from './application/standard-session-view-adapter.service';
+import { SearchDebugService } from './application/search-debug.service';
 import { SessionsController } from './controllers/sessions.controller';
+import { SearchDebugController } from './controllers/search-debug.controller';
 
 @Module({
   imports: [
@@ -35,9 +37,10 @@ import { SessionsController } from './controllers/sessions.controller';
     CandidatesModule,
     UserMemoryModule,
   ],
-  controllers: [SessionsController],
+  controllers: [SessionsController, SearchDebugController],
   providers: [
     SessionsService,
+    SearchDebugService,
     SearchEventsService,
     StandardSearchEventAdapterService,
     StandardSessionProductProfileAdapterService,
