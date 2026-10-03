@@ -4022,6 +4022,7 @@ class FigmaResultProductCard extends StatelessWidget {
                           ProductAppJumpButton(
                             platform: candidate.platform,
                             productId: candidate.platformProductId,
+                            productUrl: candidate.productUrl,
                             brandId: candidate.platformBrandId,
                             compact: true,
                             client: productAppJumpClient,
@@ -4240,22 +4241,6 @@ class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
     if (mounted) widget.onClose();
   }
 
-  void _copyProductLink(FigmaProductDetailData detail) {
-    final url = detail.productUrl;
-    if (url != null && url.isNotEmpty) {
-      unawaited(Clipboard.setData(ClipboardData(text: url)));
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          url == null || url.isEmpty
-              ? '后端暂未返回商品链接。'
-              : '已复制${detail.platformLabel}商品链接。',
-        ),
-      ),
-    );
-  }
-
   @override
   void dispose() {
     _expandController.dispose();
@@ -4295,7 +4280,6 @@ class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
       child: FigmaProductDetailFlipCard(
         detail: detail,
         isLoading: false,
-        onPrimary: () => _copyProductLink(detail),
       ),
     );
 
@@ -4384,13 +4368,11 @@ class FigmaProductDetailFlipCard extends StatelessWidget {
   const FigmaProductDetailFlipCard({
     required this.detail,
     required this.isLoading,
-    required this.onPrimary,
     super.key,
   });
 
   final FigmaProductDetailData detail;
   final bool isLoading;
-  final VoidCallback onPrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -4470,7 +4452,6 @@ class FigmaProductDetailFlipCard extends StatelessWidget {
           ),
           FigmaFlipDetailBottomBar(
             detail: detail,
-            onPrimary: onPrimary,
           ),
         ],
       ),
@@ -4563,12 +4544,10 @@ class FigmaFlipDetailTitlePrice extends StatelessWidget {
 class FigmaFlipDetailBottomBar extends StatelessWidget {
   const FigmaFlipDetailBottomBar({
     required this.detail,
-    required this.onPrimary,
     super.key,
   });
 
   final FigmaProductDetailData detail;
-  final VoidCallback onPrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -4611,28 +4590,11 @@ class FigmaFlipDetailBottomBar extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           Expanded(
-            child: Material(
-              color: _SoftCommerceTheme.ink,
-              borderRadius: BorderRadius.circular(999),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: onPrimary,
-                child: SizedBox(
-                  height: 56,
-                  child: Center(
-                    child: Text(
-                      '去${detail.platformLabel}查看详情',
-                      style: const TextStyle(
-                        color: _SoftCommerceTheme.surface,
-                        fontSize: 18,
-                        height: 24 / 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            child: ProductAppJumpButton(
+              platform: detail.platform,
+              productId: detail.platformProductId,
+              productUrl: detail.productUrl,
+              brandId: detail.platformBrandId,
             ),
           ),
         ],
@@ -4902,21 +4864,6 @@ class _FigmaProductDetailPageState extends State<FigmaProductDetailPage> {
               bottom: 0,
               child: FigmaDetailBottomBar(
                 detail: detail,
-                onPrimary: () {
-                  final url = detail.productUrl;
-                  if (url != null && url.isNotEmpty) {
-                    unawaited(Clipboard.setData(ClipboardData(text: url)));
-                  }
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        url == null || url.isEmpty
-                            ? '后端暂未返回商品链接。'
-                            : '已复制${detail.platformLabel}商品链接。',
-                      ),
-                    ),
-                  );
-                },
               ),
             ),
           ],
@@ -4931,7 +4878,10 @@ class FigmaProductDetailData {
     required this.title,
     required this.subtitle,
     required this.priceText,
+    required this.platform,
     required this.platformLabel,
+    required this.platformProductId,
+    required this.platformBrandId,
     required this.shopName,
     required this.shopTypeLabel,
     required this.ratingText,
@@ -4953,7 +4903,10 @@ class FigmaProductDetailData {
   final String title;
   final String subtitle;
   final String priceText;
+  final String platform;
   final String platformLabel;
+  final String? platformProductId;
+  final String? platformBrandId;
   final String shopName;
   final String shopTypeLabel;
   final String ratingText;
@@ -5073,7 +5026,18 @@ class FigmaProductDetailData {
       title: title,
       subtitle: _detailSubtitle(normalized, candidate),
       priceText: '¥${amount.toStringAsFixed(0)}',
+      platform: platform,
       platformLabel: platformLabel,
+      platformProductId: _firstNullableString([
+        root['platformProductId'],
+        normalized['platformProductId'],
+        candidate.platformProductId,
+      ]),
+      platformBrandId: _firstNullableString([
+        root['platformBrandId'],
+        normalized['platformBrandId'],
+        candidate.platformBrandId,
+      ]),
       shopName: shopName,
       shopTypeLabel: _shopTypeLabel(shopType),
       ratingText: ratingValue == null ? '暂无' : ratingValue.toStringAsFixed(1),
@@ -5908,12 +5872,10 @@ class FigmaDetailBullet extends StatelessWidget {
 class FigmaDetailBottomBar extends StatelessWidget {
   const FigmaDetailBottomBar({
     required this.detail,
-    required this.onPrimary,
     super.key,
   });
 
   final FigmaProductDetailData detail;
-  final VoidCallback onPrimary;
 
   @override
   Widget build(BuildContext context) {
@@ -5963,28 +5925,11 @@ class FigmaDetailBottomBar extends StatelessWidget {
               ),
               const SizedBox(width: 16),
               Expanded(
-                child: Material(
-                  color: _SoftCommerceTheme.ink,
-                  borderRadius: BorderRadius.circular(999),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: onPrimary,
-                    child: SizedBox(
-                      height: 56,
-                      child: Center(
-                        child: Text(
-                          '去${detail.platformLabel}查看详情',
-                          style: const TextStyle(
-                            color: _SoftCommerceTheme.surface,
-                            fontSize: 18,
-                            height: 27 / 18,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                child: ProductAppJumpButton(
+                  platform: detail.platform,
+                  productId: detail.platformProductId,
+                  productUrl: detail.productUrl,
+                  brandId: detail.platformBrandId,
                 ),
               ),
             ],
@@ -14872,6 +14817,7 @@ class CandidateCard extends StatelessWidget {
                           child: ProductAppJumpButton(
                             platform: candidate.platform,
                             productId: candidate.platformProductId,
+                            productUrl: candidate.productUrl,
                             brandId: candidate.platformBrandId,
                             compact: true,
                           ),

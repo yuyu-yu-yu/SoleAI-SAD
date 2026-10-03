@@ -5,6 +5,22 @@ import 'package:shopping_assistant_mobile/core/widgets/product_app_jump_button.d
 import 'package:shopping_assistant_mobile/main.dart';
 
 void main() {
+  test('detail data preserves product URL fallback inputs', () {
+    final candidate = _candidate(platform: 'taobao');
+    final detail = FigmaProductDetailData.from(
+      candidate: candidate,
+      detail: null,
+      sessionId: 'session-1',
+    );
+
+    expect(detail.platform, 'taobao');
+    expect(detail.platformProductId, '123456789');
+    expect(
+      detail.productUrl,
+      'https://item.taobao.com/item.htm?id=123456789',
+    );
+  });
+
   testWidgets('Tmall card shows the verified label and calls the service',
       (tester) async {
     final client = _FakeJumpClient(ProductAppJumpStatus.launched);
@@ -29,6 +45,10 @@ void main() {
     expect(client.requests, hasLength(1));
     expect(client.requests.single.platform, 'tmall');
     expect(client.requests.single.productId, '123456789');
+    expect(
+      client.requests.single.productUrl,
+      'https://detail.tmall.com/item.htm?id=123456789',
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -168,6 +188,9 @@ DemoCandidate _candidate({required String platform}) {
     title: '测试商品',
     platform: platform,
     amount: 399,
+    productUrl: platform == 'tmall'
+        ? 'https://detail.tmall.com/item.htm?id=123456789'
+        : 'https://item.taobao.com/item.htm?id=123456789',
     platformProductId: '123456789',
     stockStatus: StockStatus.inStock,
     reason: '视觉匹配',

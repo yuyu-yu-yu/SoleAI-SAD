@@ -15,11 +15,13 @@ class ProductAppJumpRequest {
   const ProductAppJumpRequest({
     required this.platform,
     required this.productId,
+    this.productUrl,
     this.brandId,
   });
 
   final String platform;
   final String? productId;
+  final String? productUrl;
   final String? brandId;
 }
 
@@ -142,7 +144,12 @@ class ProductAppJumpService implements ProductAppJumpClient {
       );
     }
 
-    final productId = request.productId?.trim();
+    final normalizedPlatform = _normalizePlatform(request.platform);
+    final productId = _productIdFromUrl(
+          platform: normalizedPlatform,
+          productUrl: request.productUrl,
+        ) ??
+        _cleanProductId(request.productId);
     if (productId == null || productId.isEmpty) {
       return const ProductAppJumpResult(
         ProductAppJumpStatus.productIdMissing,
@@ -256,6 +263,48 @@ class ProductAppJumpService implements ProductAppJumpClient {
     if (normalized == 'tmall' || normalized == '天猫') return 'tmall';
     if (normalized == 'vipshop' || normalized == '唯品会') return 'vipshop';
     if (normalized == 'suning' || normalized == '苏宁') return 'suning';
+    return normalized;
+  }
+
+  String? _productIdFromUrl({
+    required String platform,
+    required String? productUrl,
+  }) {
+    final rawUrl = productUrl?.trim();
+    if (rawUrl == null || rawUrl.isEmpty) return null;
+
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || !uri.hasScheme) return null;
+    final host = uri.host.toLowerCase();
+
+    if (platform == 'taobao' && host == 'item.taobao.com') {
+      return _cleanProductId(uri.queryParameters['id']);
+    }
+    if (platform == 'tmall' && host == 'detail.tmall.com') {
+      return _cleanProductId(uri.queryParameters['id']);
+    }
+    if (platform == 'jd' && (host == 'jd.com' || host.endsWith('.jd.com'))) {
+      for (final segment in uri.pathSegments.reversed) {
+        final candidate = segment.replaceFirst(RegExp(r'\.html?$'), '');
+        if (RegExp(r'^\d{5,}$').hasMatch(candidate)) return candidate;
+      }
+      return _cleanProductId(
+        uri.queryParameters['skuId'] ??
+            uri.queryParameters['sku'] ??
+            uri.queryParameters['wareId'],
+      );
+    }
+    return null;
+  }
+
+  String? _cleanProductId(String? value) {
+    final normalized = value?.trim();
+    if (normalized == null ||
+        normalized.isEmpty ||
+        normalized.length > 128 ||
+        !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(normalized)) {
+      return null;
+    }
     return normalized;
   }
 }

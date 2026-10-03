@@ -6,6 +6,7 @@ class ProductAppJumpButton extends StatefulWidget {
   const ProductAppJumpButton({
     required this.platform,
     required this.productId,
+    this.productUrl,
     this.brandId,
     this.compact = false,
     this.client,
@@ -14,6 +15,7 @@ class ProductAppJumpButton extends StatefulWidget {
 
   final String platform;
   final String? productId;
+  final String? productUrl;
   final String? brandId;
   final bool compact;
   final ProductAppJumpClient? client;
@@ -36,6 +38,7 @@ class _ProductAppJumpButtonState extends State<ProductAppJumpButton> {
         ProductAppJumpRequest(
           platform: widget.platform,
           productId: widget.productId,
+          productUrl: widget.productUrl,
           brandId: widget.brandId,
         ),
       );

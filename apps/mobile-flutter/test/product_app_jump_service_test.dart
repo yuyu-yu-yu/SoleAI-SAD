@@ -60,6 +60,46 @@ void main() {
       expect(launcher.launched.single.packageName, 'com.taobao.taobao');
     });
 
+    test('recovers a missing Taobao item ID from the product URL', () async {
+      final launcher = _FakeIntentLauncher(resolve: (_) => true);
+      final service = ProductAppJumpService(launcher: launcher);
+
+      final result = await service.launchProduct(
+        const ProductAppJumpRequest(
+          platform: 'taobao',
+          productId: null,
+          productUrl:
+              'https://item.taobao.com/item.htm?id=842374918464&skuId=5616519337396',
+        ),
+      );
+
+      expect(result.status, ProductAppJumpStatus.launched);
+      expect(
+        launcher.launched.single.data,
+        'taobao://item.taobao.com/item.htm?id=842374918464',
+      );
+    });
+
+    test('prefers the URL item ID over a legacy Taobao SKU ID', () async {
+      final launcher = _FakeIntentLauncher(resolve: (_) => true);
+      final service = ProductAppJumpService(launcher: launcher);
+
+      final result = await service.launchProduct(
+        const ProductAppJumpRequest(
+          platform: 'taobao',
+          productId: '5616519337396',
+          productUrl:
+              'https://item.taobao.com/item.htm?id=842374918464&skuId=5616519337396',
+        ),
+      );
+
+      expect(result.status, ProductAppJumpStatus.launched);
+      expect(
+        launcher.launched.single.data,
+        'taobao://item.taobao.com/item.htm?id=842374918464',
+      );
+    });
+
     test('builds the verified Tmall detail intent for the Taobao App',
         () async {
       final launcher = _FakeIntentLauncher(resolve: (_) => true);
@@ -92,6 +132,22 @@ void main() {
       expect(result.status, ProductAppJumpStatus.productIdMissing);
       expect(launcher.resolutionAttempts, isEmpty);
       expect(launcher.launched, isEmpty);
+    });
+
+    test('does not recover an ID from a non-product Taobao URL', () async {
+      final launcher = _FakeIntentLauncher(resolve: (_) => true);
+      final service = ProductAppJumpService(launcher: launcher);
+
+      final result = await service.launchProduct(
+        const ProductAppJumpRequest(
+          platform: 'taobao',
+          productId: null,
+          productUrl: 'https://s.taobao.com/search?id=842374918464',
+        ),
+      );
+
+      expect(result.status, ProductAppJumpStatus.productIdMissing);
+      expect(launcher.resolutionAttempts, isEmpty);
     });
 
     test('rejects Vipshop, Suning and unknown platforms without an intent',
