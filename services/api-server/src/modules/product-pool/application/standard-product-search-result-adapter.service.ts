@@ -6,6 +6,7 @@ import {
   ProductSearchCandidateRecord,
   ProductSearchResultAdapter,
 } from './product-search-result-adapter.interface';
+import { parsePlatformProductReference } from './platform-product-reference';
 
 @Injectable()
 export class StandardProductSearchResultAdapterService
@@ -22,12 +23,18 @@ export class StandardProductSearchResultAdapterService
     const attributes = this.asRecord(productRawPayload.attributes);
     const adapter = this.asRecord(productRawPayload.adapter);
     const parsedReference = this.asRecord(adapter.platformProductReference);
+    const urlReference = parsePlatformProductReference(
+      product.platform,
+      product.productUrl,
+    );
     const platformProductId =
+      urlReference.productId ??
       this.toString(parsedReference.productId) ??
       product.externalId ??
       this.toString(productRawPayload.itemId) ??
       this.toString(productRawPayload.skuId);
     const platformBrandId =
+      urlReference.brandId ??
       this.toString(parsedReference.brandId) ??
       this.toString(productRawPayload.brandId) ??
       this.toString(attributes.brandId);

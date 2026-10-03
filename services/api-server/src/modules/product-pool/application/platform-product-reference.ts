@@ -1,13 +1,11 @@
-import { ProductPlatform } from '../dto/import-products.dto';
-
 export interface PlatformProductReference {
   productId: string | null;
   brandId: string | null;
 }
 
 export function parsePlatformProductReference(
-  platform: ProductPlatform,
-  productUrl: string,
+  platform: string,
+  productUrl: string | null | undefined,
 ): PlatformProductReference {
   const url = parseUrl(productUrl);
   if (!url) return { productId: null, brandId: null };
@@ -34,7 +32,7 @@ export function parsePlatformProductReference(
   return { productId, brandId };
 }
 
-function matchesPlatformHost(platform: ProductPlatform, hostname: string) {
+function matchesPlatformHost(platform: string, hostname: string) {
   const host = hostname.trim().toLowerCase();
   if (platform === 'taobao') return host === 'item.taobao.com';
   if (platform === 'tmall') return host === 'detail.tmall.com';
@@ -51,7 +49,8 @@ function matchesPlatformHost(platform: ProductPlatform, hostname: string) {
   return true;
 }
 
-function parseUrl(value: string) {
+function parseUrl(value: string | null | undefined) {
+  if (!value) return null;
   try {
     return new URL(value);
   } catch {
@@ -67,7 +66,7 @@ function readQuery(url: URL, keys: string[]) {
   return null;
 }
 
-function parsePathProductId(platform: ProductPlatform, pathname: string) {
+function parsePathProductId(platform: string, pathname: string) {
   const segments = pathname
     .split('/')
     .map((segment) => segment.trim())

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { CandidateItem } from '@prisma/client';
 import { fromJson } from '../../../common/utils/json';
+import { parsePlatformProductReference } from '../../product-pool/application/platform-product-reference';
 import { CandidateViewAdapter } from './candidate-view-adapter.interface';
 
 type JsonRecord = Record<string, unknown>;
@@ -11,6 +12,10 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
     const matchSummary = fromJson<JsonRecord>(item.matchSummaryJson, {});
     const normalizedAttributes = fromJson<JsonRecord>(item.normalizedAttributesJson, {});
     const rawPayload = fromJson<JsonRecord>(item.rawPayloadJson, {});
+    const urlReference = parsePlatformProductReference(
+      item.platformName,
+      item.productUrl,
+    );
     const commerceMeta = this.buildCommerceMeta(item, rawPayload);
     const sortSignals = this.buildSortSignals(item, priceRank, matchSummary, commerceMeta);
 
@@ -26,8 +31,12 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
       stockStatus: item.stockStatus,
       coverImageUrl: item.coverImageUrl,
       productUrl: item.productUrl,
-      platformProductId: this.toString(normalizedAttributes.platformProductId),
-      platformBrandId: this.toString(normalizedAttributes.platformBrandId),
+      platformProductId:
+        urlReference.productId ??
+        this.toString(normalizedAttributes.platformProductId),
+      platformBrandId:
+        urlReference.brandId ??
+        this.toString(normalizedAttributes.platformBrandId),
       matchSummary,
       normalizedAttributes,
       commerceMeta,
