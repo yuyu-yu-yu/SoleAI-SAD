@@ -193,7 +193,10 @@ class ModelRegistry:
         return self.embedding_model, self.embedding_preprocess, self.embedding_tokenizer
 
     def _det_classes(self) -> list[str]:
-        raw = os.getenv("IMAGE_WORKER_DETECTION_CLASSES", "shoe,sneaker,boot,sandal")
+        raw = os.getenv(
+            "IMAGE_WORKER_DETECTION_CLASSES",
+            "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device",
+        )
         return [item.strip() for item in raw.split(",") if item.strip()]
 
     def _det_conf(self) -> float:

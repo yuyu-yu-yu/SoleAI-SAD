@@ -24,9 +24,10 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
 
   async embedImageForVector(input: {
     imageUrl: string;
-    textHint: string;
+    textHint?: string | null;
     tags: Record<string, unknown>;
     role: 'query' | 'product_main' | 'product_style';
+    embeddingKind: 'visual' | 'multimodal';
     productId?: string | null;
     styleId?: string | null;
   }): Promise<ProductImageEmbeddingResult> {
@@ -40,9 +41,10 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
 
     const embedding = await this.embeddingProvider.embedImage({
       imageUrl: preprocessed.embeddingImageUrl,
-      textHint: input.textHint,
+      textHint: input.embeddingKind === 'visual' ? undefined : input.textHint ?? undefined,
       tags: {
         ...input.tags,
+        embeddingKind: input.embeddingKind,
         embeddingPreprocess: this.toPreprocessMetadata(preprocessed),
       },
     });
@@ -76,6 +78,7 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
     productId: string;
     styleId?: string | null;
     imageRole: 'main' | 'style';
+    embeddingKind: 'visual' | 'multimodal';
     sourceImageUrl?: string | null;
     imageBucketGroup?: string | null;
     imageObjectKey?: string | null;
@@ -87,6 +90,7 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
       productId: input.productId,
       styleId: input.styleId ?? null,
       imageRole: input.imageRole,
+      embeddingKind: input.embeddingKind,
       sourceImageUrl: input.sourceImageUrl ?? null,
       imageBucketGroup: input.imageBucketGroup ?? null,
       imageObjectKey: input.imageObjectKey ?? null,

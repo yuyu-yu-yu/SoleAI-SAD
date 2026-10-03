@@ -8,6 +8,7 @@ import {
   SessionProductProfileAdapter,
   SessionProductProfileInput,
 } from './session-product-profile-adapter.interface';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 
 @Injectable()
 export class StandardSessionProductProfileAdapterService
@@ -21,10 +22,18 @@ export class StandardSessionProductProfileAdapterService
   async identifyProductProfile(
     input: SessionProductProfileInput,
   ): Promise<ProductProfileResult> {
-    const profile = await this.model.identifyShoe({ assetId: input.assetId });
+    const profile = await this.model.identifyShoe({
+      assetId: input.assetId,
+      imageUrl: input.imageUrl,
+      categoryHint: input.categoryHint,
+    });
+    const category = normalizeProductCategory(
+      profile.category,
+      input.categoryHint ?? 'shoe',
+    );
     return {
       ...profile,
-      category: profile.category || input.categoryHint || 'shoe',
+      category,
       styleTags: Array.isArray(profile.styleTags) ? profile.styleTags : [],
       sceneTags: Array.isArray(profile.sceneTags) ? profile.sceneTags : [],
       keywords: Array.isArray(profile.keywords) ? profile.keywords : [],
@@ -38,5 +47,12 @@ export class StandardSessionProductProfileAdapterService
           ? profile.raw
           : {},
     };
+  }
+
+  async classifyProductCategory(input: {
+    imageUrl: string;
+    categoryHint?: string | null;
+  }) {
+    return this.model.classifyProductCategory(input);
   }
 }

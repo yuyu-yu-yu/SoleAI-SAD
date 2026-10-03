@@ -3,14 +3,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
+import 'dart:ui' as ui show Image;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'core/api/api_client.dart';
 import 'core/images/recognition_image_compressor.dart';
 import 'core/local/local_json_store.dart';
+import 'core/services/product_app_jump_service.dart';
+import 'core/widgets/product_app_jump_button.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -81,18 +85,18 @@ class RequirementSubmitter {
         imageFile: imageFile,
         sourceType: source == ImageSource.camera ? 'camera' : 'album',
       );
-      final session = await _api.createSession(assetId: asset.assetId);
+      final session = await _api.createSession(
+        assetId: asset.assetId,
+        initialSubjectSelection: selection == null
+            ? null
+            : ApiSubjectSelection(
+                left: selection.left,
+                top: selection.top,
+                width: selection.width,
+                height: selection.height,
+              ),
+      );
       if (session.sessionId.isEmpty) return null;
-      if (selection != null) {
-        await _api.updateSubjectSelection(
-          sessionId: session.sessionId,
-          assetId: asset.assetId,
-          left: selection.left,
-          top: selection.top,
-          width: selection.width,
-          height: selection.height,
-        );
-      }
       final candidates = await _api.getCandidates(session.sessionId);
       return RemoteSessionDraft(
         sessionId: session.sessionId,
@@ -102,6 +106,34 @@ class RequirementSubmitter {
       );
     } catch (error) {
       debugPrint('image session request failed: $error');
+      return null;
+    }
+  }
+
+  Future<RemoteRefineResult?> refineCandidates({
+    required String sessionId,
+  }) async {
+    debugPrint('refine candidates $sessionId at $apiBaseUrl');
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    try {
+      final refine = await _api.refineCandidates(sessionId);
+      if (!refine.isReady) {
+        return RemoteRefineResult(
+          status: refine.status,
+          candidates: const [],
+          nextCursor: null,
+          hasMore: false,
+        );
+      }
+      final candidates = await _api.getCandidates(sessionId);
+      return RemoteRefineResult(
+        status: refine.status,
+        candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
+      );
+    } catch (error) {
+      debugPrint('refine candidates request failed: $error');
       return null;
     }
   }
@@ -286,6 +318,8 @@ class RequirementSubmitter {
       shopType: item.shopType,
       imageUrl: item.coverImageUrl,
       productUrl: item.productUrl,
+      platformProductId: item.platformProductId,
+      platformBrandId: item.platformBrandId,
       stockStatus: _stockStatusFromBackend(item.stockStatus),
       reason: reason,
       matchScore: matchScore,
@@ -316,6 +350,8 @@ class RequirementSubmitter {
       'stockStatus': item.stockStatus,
       'coverImageUrl': item.coverImageUrl,
       'productUrl': item.productUrl,
+      'platformProductId': item.platformProductId,
+      'platformBrandId': item.platformBrandId,
       'matchSummary': item.matchSummary,
       'normalizedAttributes': item.normalizedAttributes,
       'commerceMeta': item.commerceMeta,
@@ -428,6 +464,24 @@ class RemoteCandidatePage {
   final bool stateChangingTurn;
 }
 
+class RemoteRefineResult {
+  const RemoteRefineResult({
+    required this.status,
+    required this.candidates,
+    required this.nextCursor,
+    required this.hasMore,
+  });
+
+  final String status;
+  final List<DemoCandidate> candidates;
+  final String? nextCursor;
+  final bool hasMore;
+
+  bool get isPending => status == 'tag_pending';
+  bool get isReady => status == 'ready' || status == 'degraded_ready';
+  bool get isFailed => status == 'tag_failed';
+}
+
 class UserPreferenceMemory {
   static String? shoeSize;
 }
@@ -451,6 +505,8 @@ String platformDisplayName(String platform) {
   if (normalized.contains('tmall')) return '天猫';
   if (normalized.contains('dewu')) return '得物';
   if (normalized.contains('jd')) return '京东';
+  if (normalized.contains('vipshop')) return '唯品会';
+  if (normalized.contains('suning')) return '苏宁';
   if (normalized.contains('pdd')) return '拼多多';
   if (normalized.contains('douyin')) return '抖音';
   return platform.isEmpty ? '平台' : platform;
@@ -462,6 +518,8 @@ Color platformAccentColor(String platform) {
     '天猫' => const Color(0xFFFF6E8A),
     '得物' => const Color(0xFF8BFFD9),
     '京东' => const Color(0xFFFFD37B),
+    '唯品会' => const Color(0xFFFF8BC4),
+    '苏宁' => const Color(0xFFFFD46A),
     '拼多多' => const Color(0xFFFF8FB8),
     '抖音' => const Color(0xFF8EA7FF),
     _ => const Color(0xFFE9D4FF),
@@ -474,6 +532,8 @@ String platformLogoText(String platform) {
     '天猫' => '猫',
     '得物' => '得',
     '京东' => '京',
+    '唯品会' => '唯',
+    '苏宁' => '苏',
     '拼多多' => '拼',
     '抖音' => '抖',
     _ => '商',
@@ -486,6 +546,8 @@ Color platformLogoBackground(String platform) {
     '天猫' => const Color(0xFFE60012),
     '得物' => const Color(0xFF111827),
     '京东' => const Color(0xFFE1251B),
+    '唯品会' => const Color(0xFFE4007F),
+    '苏宁' => const Color(0xFFF9A900),
     '拼多多' => const Color(0xFFE02E24),
     '抖音' => const Color(0xFF101014),
     _ => const Color(0xFF5B5AF7),
@@ -630,7 +692,8 @@ class SoftConversationThread {
         'id': id,
         'title': title,
         'messages': messages.map((message) => message.toJson()).toList(),
-        'candidates': candidates.map((candidate) => candidate.toJson()).toList(),
+        'candidates':
+            candidates.map((candidate) => candidate.toJson()).toList(),
         'updatedAt': updatedAt.toIso8601String(),
         if (remoteSessionId != null) 'remoteSessionId': remoteSessionId,
       };
@@ -834,11 +897,10 @@ class _SoftHomePageState extends State<SoftHomePage> {
   }
 
   void _queuePersistConversationState() {
-    _lastConversationPersist = _lastConversationPersist
-        .catchError((Object error) {
-          debugPrint('conversation persist queue recovered: $error');
-        })
-        .then((_) => _persistConversationState());
+    _lastConversationPersist =
+        _lastConversationPersist.catchError((Object error) {
+      debugPrint('conversation persist queue recovered: $error');
+    }).then((_) => _persistConversationState());
   }
 
   Future<void> _persistConversationState() async {
@@ -2362,6 +2424,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   late final ScrollController _scrollController;
   late List<DemoCandidate> _candidates;
   List<DemoCandidate> _displayedCandidates = const [];
+  final Set<String> _revealedCandidateIds = <String>{};
   String _activePlatform = '全部平台';
   String _sessionId = 'LOCAL-FIGMA-RESULTS';
   String? _nextCursor;
@@ -2369,8 +2432,12 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   bool _waitingForRemote = false;
   bool _loadingMoreCandidates = false;
   bool _adjustingSubject = false;
+  bool _refiningCandidates = false;
   bool _isListening = false;
   bool _isPicking = false;
+  DemoCandidate? _activeDetailCandidate;
+  Rect? _activeDetailOriginRect;
+  ui.Image? _activeDetailFrontSnapshot;
   FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
   String _statusPlatform = '';
   SoftBackendSuggestionDraft? _backendSuggestion;
@@ -2401,6 +2468,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
 
   @override
   void dispose() {
+    _activeDetailFrontSnapshot?.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _promptController.dispose();
@@ -2543,6 +2611,87 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
   }
 
+  Future<void> _refineCandidates() async {
+    if (_refiningCandidates ||
+        _waitingForRemote ||
+        _sessionId.startsWith('LOCAL-')) {
+      return;
+    }
+    setState(() {
+      _refiningCandidates = true;
+      _waitingForRemote = true;
+      _searchStage = FigmaResultSearchStage.searching;
+      _statusPlatform = '';
+    });
+
+    final result = await requirementSubmitter.refineCandidates(
+      sessionId: _sessionId,
+    );
+    if (!mounted) return;
+
+    if (result == null) {
+      setState(() {
+        _refiningCandidates = false;
+        _waitingForRemote = false;
+        _searchStage = FigmaResultSearchStage.complete;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('暂时无法进行更精准匹配，请稍后再试。'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
+    if (result.isPending) {
+      setState(() {
+        _refiningCandidates = false;
+        _waitingForRemote = false;
+        _searchStage = FigmaResultSearchStage.complete;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('详细识别还在进行中，稍后再点更精准匹配。'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
+    if (result.isFailed) {
+      setState(() {
+        _refiningCandidates = false;
+        _waitingForRemote = false;
+        _searchStage = FigmaResultSearchStage.complete;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('详细识别失败，当前先保留快速匹配结果。'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _refiningCandidates = false;
+      _waitingForRemote = false;
+      _nextCursor = result.nextCursor;
+      _hasMoreCandidates = result.hasMore;
+      if (result.candidates.isNotEmpty) _candidates = result.candidates;
+    });
+    if (result.candidates.isNotEmpty) {
+      await _runCandidateReveal(result.candidates, isMore: false);
+      unawaited(_loadBackendSuggestions());
+    } else {
+      setState(() => _searchStage = FigmaResultSearchStage.complete);
+    }
+  }
+
   Future<void> _runCandidateReveal(
     List<DemoCandidate> candidates, {
     required bool isMore,
@@ -2564,7 +2713,10 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           ? FigmaResultSearchStage.loadingMore
           : FigmaResultSearchStage.searching;
       _statusPlatform = '';
-      if (!isMore) _displayedCandidates = const [];
+      if (!isMore) {
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+      }
     });
 
     final platformOrder = _platformOrder(incoming);
@@ -2575,15 +2727,26 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           .where((candidate) =>
               platformDisplayName(candidate.platform) == platform)
           .toList(growable: false);
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+      if (!mounted || runId != _searchRunId) return;
+      setState(() {
+        final existingIds = _displayedCandidates
+            .map((candidate) => candidate.candidateItemId)
+            .toSet();
+        final newItems = [
+          for (final candidate in platformItems)
+            if (existingIds.add(candidate.candidateItemId)) candidate,
+        ];
+        if (newItems.isNotEmpty) {
+          _displayedCandidates = [..._displayedCandidates, ...newItems];
+        }
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 120));
       for (final candidate in platformItems) {
-        await Future<void>.delayed(const Duration(milliseconds: 190));
+        await Future<void>.delayed(const Duration(milliseconds: 140));
         if (!mounted || runId != _searchRunId) return;
         setState(() {
-          if (!_displayedCandidates.any(
-            (item) => item.candidateItemId == candidate.candidateItemId,
-          )) {
-            _displayedCandidates = [..._displayedCandidates, candidate];
-          }
+          _revealedCandidateIds.add(candidate.candidateItemId);
         });
       }
     }
@@ -2646,6 +2809,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   }
 
   String get _resultStatusTitle {
+    if (_refiningCandidates) return '正在进行更精准匹配';
     return switch (_searchStage) {
       FigmaResultSearchStage.searching =>
         _statusPlatform.isEmpty ? '正在搜索商品' : '正在搜索$_statusPlatform',
@@ -2853,25 +3017,29 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
   }
 
-  void _openCandidate(DemoCandidate candidate) {
-    Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 260),
-        reverseTransitionDuration: const Duration(milliseconds: 200),
-        pageBuilder: (_, animation, __) => SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(1, 0),
-            end: Offset.zero,
-          ).animate(
-            CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-          ),
-          child: FigmaProductDetailPage(
-            candidate: candidate,
-            sessionId: _sessionId,
-          ),
-        ),
-      ),
-    );
+  void _openCandidate(
+    DemoCandidate candidate,
+    Rect originRect,
+    ui.Image? frontSnapshot,
+  ) {
+    setState(() {
+      _activeDetailCandidate = candidate;
+      _activeDetailOriginRect = originRect;
+      _activeDetailFrontSnapshot = frontSnapshot;
+    });
+  }
+
+  void _clearActiveDetail() {
+    if (!mounted) return;
+    final frontSnapshot = _activeDetailFrontSnapshot;
+    setState(() {
+      _activeDetailCandidate = null;
+      _activeDetailOriginRect = null;
+      _activeDetailFrontSnapshot = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      frontSnapshot?.dispose();
+    });
   }
 
   @override
@@ -2932,6 +3100,20 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           isBusy: _resultStatusBusy,
                         ),
                       ),
+                      if (widget.imageFile != null &&
+                          !_sessionId.startsWith('LOCAL-'))
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 12, 24, 2),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FigmaPreciseMatchButton(
+                              isRunning: _refiningCandidates,
+                              isDisabled:
+                                  _waitingForRemote || _refiningCandidates,
+                              onTap: _refineCandidates,
+                            ),
+                          ),
+                        ),
                       FigmaResultPlatformChips(
                         platforms: _platforms,
                         activePlatform: _activePlatform,
@@ -2965,11 +3147,25 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           ),
                           itemBuilder: (context, index) {
                             final candidate = candidates[index];
-                            return FigmaResultAnimatedCard(
-                              key: ValueKey(candidate.candidateItemId),
-                              child: FigmaResultProductCard(
+                            final isActive =
+                                _activeDetailCandidate?.candidateItemId ==
+                                    candidate.candidateItemId;
+                            final isRevealed = _revealedCandidateIds
+                                .contains(candidate.candidateItemId);
+                            return Opacity(
+                              opacity: isActive ? 0 : 1,
+                              child: FigmaResultRevealCard(
+                                key: ValueKey(candidate.candidateItemId),
                                 candidate: candidate,
-                                onTap: () => _openCandidate(candidate),
+                                isRevealed: isRevealed,
+                                onTap: isRevealed
+                                    ? (originRect, frontSnapshot) =>
+                                        _openCandidate(
+                                          candidate,
+                                          originRect,
+                                          frontSnapshot,
+                                        )
+                                    : null,
                               ),
                             );
                           },
@@ -3022,6 +3218,14 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
               onCameraPressed: _chooseImageSource,
             ),
           ),
+          if (_activeDetailCandidate != null && _activeDetailOriginRect != null)
+            FigmaProductFlipOverlay(
+              candidate: _activeDetailCandidate!,
+              sessionId: _sessionId,
+              originRect: _activeDetailOriginRect!,
+              frontSnapshot: _activeDetailFrontSnapshot,
+              onClose: _clearActiveDetail,
+            ),
         ],
       ),
     );
@@ -3130,6 +3334,60 @@ class FigmaAdjustSelectionButton extends StatelessWidget {
                   color: _SoftCommerceTheme.ink,
                   fontSize: 12,
                   height: 16 / 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaPreciseMatchButton extends StatelessWidget {
+  const FigmaPreciseMatchButton({
+    required this.isRunning,
+    required this.isDisabled,
+    required this.onTap,
+    super.key,
+  });
+
+  final bool isRunning;
+  final bool isDisabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: isDisabled ? const Color(0xFFEDEDE9) : _SoftCommerceTheme.ink,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: isDisabled ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isRunning
+                    ? Icons.hourglass_top_rounded
+                    : Icons.manage_search_rounded,
+                size: 18,
+                color: isDisabled
+                    ? const Color(0xFF8C8C8C)
+                    : _SoftCommerceTheme.surface,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                isRunning ? '精细匹配中' : '更精准匹配',
+                style: TextStyle(
+                  color: isDisabled
+                      ? const Color(0xFF8C8C8C)
+                      : _SoftCommerceTheme.surface,
+                  fontSize: 13,
+                  height: 18 / 13,
                   fontWeight: FontWeight.w900,
                 ),
               ),
@@ -3433,37 +3691,244 @@ class FigmaResultAnimatedCard extends StatelessWidget {
   }
 }
 
-class FigmaResultProductCard extends StatelessWidget {
-  const FigmaResultProductCard({
+class FigmaResultRevealCard extends StatefulWidget {
+  const FigmaResultRevealCard({
     required this.candidate,
-    required this.onTap,
+    required this.isRevealed,
+    this.onTap,
     super.key,
   });
 
   final DemoCandidate candidate;
-  final VoidCallback onTap;
+  final bool isRevealed;
+  final void Function(Rect originRect, ui.Image? frontSnapshot)? onTap;
+
+  @override
+  State<FigmaResultRevealCard> createState() => _FigmaResultRevealCardState();
+}
+
+class _FigmaResultRevealCardState extends State<FigmaResultRevealCard>
+    with SingleTickerProviderStateMixin {
+  final GlobalKey _snapshotKey = GlobalKey();
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+      value: widget.isRevealed ? 1 : 0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant FigmaResultRevealCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isRevealed == widget.isRevealed) return;
+    if (widget.isRevealed) {
+      unawaited(_controller.forward());
+    } else {
+      unawaited(_controller.reverse());
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openCard(Rect originRect) async {
+    final onTap = widget.onTap;
+    if (onTap == null) return;
+    ui.Image? snapshot;
+    final boundary = _snapshotKey.currentContext?.findRenderObject()
+        as RenderRepaintBoundary?;
+    if (boundary != null && boundary.hasSize) {
+      try {
+        final pixelRatio =
+            min(MediaQuery.devicePixelRatioOf(context), 1.5).toDouble();
+        snapshot = await boundary.toImage(pixelRatio: pixelRatio);
+      } catch (error) {
+        debugPrint('capture product card snapshot failed: $error');
+      }
+    }
+    if (!mounted) {
+      snapshot?.dispose();
+      return;
+    }
+    onTap(originRect, snapshot);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final stockColor = candidate.stockStatus == StockStatus.inStock
-        ? const Color(0xFF5AC287)
-        : const Color(0xFFC6A24B);
+    return RepaintBoundary(
+      key: _snapshotKey,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final progress =
+              const Cubic(0.4, 0, 0.2, 1).transform(_controller.value);
+          final angle = pi * (1 - progress);
+          final showFront = progress >= 0.5;
+          final face = showFront
+              ? FigmaResultProductCard(
+                  candidate: widget.candidate,
+                  onTap: widget.onTap == null ? null : _openCard,
+                )
+              : Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.rotationY(pi),
+                  child: const FigmaResultProductCardBack(),
+                );
+
+          return Transform(
+            alignment: Alignment.center,
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 1 / 1500)
+              ..rotateY(angle),
+            child: face,
+          );
+        },
+      ),
+    );
+  }
+}
+
+class FigmaResultProductCardBack extends StatelessWidget {
+  const FigmaResultProductCardBack({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: const Color(0xFFE6E6E6).withValues(alpha: 0.30),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFFFFFFFF),
+                  Color(0xFFF3F3F3),
+                  Color(0xFFFFFFFF),
+                ],
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF7F7F7),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: const Color(0xFFE6E6E6).withValues(alpha: 0.45),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Center(
+            child: Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: _SoftCommerceTheme.ink,
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.10),
+                    blurRadius: 12,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Icons.auto_awesome_rounded,
+                color: _SoftCommerceTheme.surface,
+                size: 22,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaResultProductCard extends StatelessWidget {
+  const FigmaResultProductCard({
+    required this.candidate,
+    this.onTap,
+    this.jumpClient,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final void Function(Rect originRect)? onTap;
+  final ProductAppJumpClient? jumpClient;
+
+  @override
+  Widget build(BuildContext context) {
+    final productAppJumpClient = jumpClient ?? ProductAppJumpService.instance;
+    final productAppJumpSupported =
+        productAppJumpClient.supportFor(candidate.platform).supported;
+    final stockColor = switch (candidate.stockStatus) {
+      StockStatus.inStock => const Color(0xFF2E8B57),
+      StockStatus.unknown => const Color(0xFFB88900),
+      StockStatus.outOfStock => const Color(0xFFD65A5A),
+    };
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: onTap,
+      onTap: () {
+        final tapHandler = onTap;
+        if (tapHandler == null) return;
+        final renderObject = context.findRenderObject();
+        final fallbackSize = MediaQuery.sizeOf(context);
+        final originRect = renderObject is RenderBox && renderObject.hasSize
+            ? renderObject.localToGlobal(Offset.zero) & renderObject.size
+            : Rect.fromCenter(
+                center: Offset(fallbackSize.width / 2, fallbackSize.height / 2),
+                width: 163,
+                height: 256,
+              );
+        tapHandler(originRect);
+      },
       child: LayoutBuilder(
         builder: (context, constraints) {
           final cardWidth = constraints.maxWidth;
-          final imageHeight = cardWidth * 174 / 163;
+          final imageHeight = cardWidth * 144 / 163;
           return Container(
             decoration: BoxDecoration(
               color: _SoftCommerceTheme.surface,
               borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: const Color(0xFFE6E6E6).withValues(alpha: 0.30),
+              ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.08),
-                  blurRadius: 36,
-                  offset: const Offset(0, 16),
+                  color: Colors.black.withValues(alpha: 0.05),
+                  blurRadius: 12,
+                  offset: const Offset(0, 2),
                 ),
               ],
             ),
@@ -3479,17 +3944,9 @@ class FigmaResultProductCard extends StatelessWidget {
                       FigmaCandidateImage(candidate: candidate),
                       Positioned(
                         left: 12,
-                        top: 12,
+                        top: 10,
                         child: FigmaProductPlatformChip(
                           label: platformDisplayName(candidate.platform),
-                        ),
-                      ),
-                      Positioned(
-                        right: 12,
-                        bottom: 12,
-                        child: FigmaMatchPill(
-                          score: candidate.matchScore,
-                          dark: candidate.matchScore >= 0.90,
                         ),
                       ),
                     ],
@@ -3497,10 +3954,9 @@ class FigmaResultProductCard extends StatelessWidget {
                 ),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+                    padding: const EdgeInsets.all(12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
                           candidate.title,
@@ -3508,11 +3964,34 @@ class FigmaResultProductCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: _SoftCommerceTheme.ink,
-                            fontSize: 15,
-                            height: 21 / 15,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                            height: 18 / 13,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
+                        const Spacer(),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.bolt_rounded,
+                              size: 12,
+                              color: _SoftCommerceTheme.ink,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '匹配度 ${(candidate.matchScore * 100).round()}%',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: _SoftCommerceTheme.ink,
+                                fontSize: 10,
+                                height: 15 / 10,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
@@ -3521,9 +4000,9 @@ class FigmaResultProductCard extends StatelessWidget {
                                 '¥${candidate.amount.toStringAsFixed(0)}',
                                 style: const TextStyle(
                                   color: _SoftCommerceTheme.ink,
-                                  fontSize: 23,
-                                  height: 30 / 23,
-                                  fontWeight: FontWeight.w900,
+                                  fontSize: 18,
+                                  height: 24 / 18,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
@@ -3531,13 +4010,23 @@ class FigmaResultProductCard extends StatelessWidget {
                               candidate.stockLabel,
                               style: TextStyle(
                                 color: stockColor,
-                                fontSize: 13,
-                                height: 18 / 13,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 10,
+                                height: 15 / 10,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ],
                         ),
+                        if (productAppJumpSupported) ...[
+                          const SizedBox(height: 8),
+                          ProductAppJumpButton(
+                            platform: candidate.platform,
+                            productId: candidate.platformProductId,
+                            brandId: candidate.platformBrandId,
+                            compact: true,
+                            client: productAppJumpClient,
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -3624,7 +4113,6 @@ class FigmaCandidateImage extends StatelessWidget {
       ),
     );
   }
-
 }
 
 class FigmaMatchPill extends StatelessWidget {
@@ -3668,6 +4156,483 @@ class FigmaMatchPill extends StatelessWidget {
               fontSize: 10,
               height: 15 / 10,
               fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaProductFlipOverlay extends StatefulWidget {
+  const FigmaProductFlipOverlay({
+    required this.candidate,
+    required this.sessionId,
+    required this.originRect,
+    required this.frontSnapshot,
+    required this.onClose,
+    super.key,
+  });
+
+  final DemoCandidate candidate;
+  final String sessionId;
+  final Rect originRect;
+  final ui.Image? frontSnapshot;
+  final VoidCallback onClose;
+
+  @override
+  State<FigmaProductFlipOverlay> createState() =>
+      _FigmaProductFlipOverlayState();
+}
+
+class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
+    with TickerProviderStateMixin {
+  static const _motionCurve = Cubic(0.2, 0.8, 0.2, 1);
+  static const _flipCurve = Cubic(0.4, 0, 0.2, 1);
+
+  late final AnimationController _expandController;
+  late final AnimationController _flipController;
+  late final Animation<double> _overlayOpacity;
+  Map<String, dynamic>? _detail;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _expandController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 500),
+    );
+    _overlayOpacity = CurvedAnimation(
+      parent: _expandController,
+      curve: Curves.ease,
+    );
+    _flipController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_expandController.forward());
+      unawaited(_flipAndLoadDetail());
+    });
+  }
+
+  Future<void> _flipAndLoadDetail() async {
+    await _flipController.forward();
+    if (!mounted || _closing) return;
+    unawaited(_loadDetail());
+  }
+
+  Future<void> _loadDetail() async {
+    final detail = await requirementSubmitter.fetchCandidateDetail(
+      widget.candidate.candidateItemId,
+    );
+    if (!mounted || _closing) return;
+    setState(() => _detail = detail);
+  }
+
+  Future<void> _close() async {
+    if (_closing) return;
+    _closing = true;
+    unawaited(_flipController.reverse());
+    await _expandController.reverse();
+    if (mounted) widget.onClose();
+  }
+
+  void _copyProductLink(FigmaProductDetailData detail) {
+    final url = detail.productUrl;
+    if (url != null && url.isNotEmpty) {
+      unawaited(Clipboard.setData(ClipboardData(text: url)));
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          url == null || url.isEmpty
+              ? '后端暂未返回商品链接。'
+              : '已复制${detail.platformLabel}商品链接。',
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _expandController.dispose();
+    _flipController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final targetWidth = screenSize.width * 0.90;
+    final targetHeight = screenSize.height * 0.80;
+    final targetRect = Rect.fromLTWH(
+      (screenSize.width - targetWidth) / 2,
+      (screenSize.height - targetHeight) / 2,
+      targetWidth,
+      targetHeight,
+    );
+    final detail = FigmaProductDetailData.from(
+      candidate: widget.candidate,
+      detail: _detail,
+      sessionId: widget.sessionId,
+    );
+    final frontFace = RepaintBoundary(
+      child: widget.frontSnapshot == null
+          ? FigmaResultProductCard(
+              candidate: widget.candidate,
+              onTap: null,
+            )
+          : RawImage(
+              image: widget.frontSnapshot,
+              fit: BoxFit.fill,
+              filterQuality: FilterQuality.medium,
+            ),
+    );
+    final backFace = RepaintBoundary(
+      child: FigmaProductDetailFlipCard(
+        detail: detail,
+        isLoading: false,
+        onPrimary: () => _copyProductLink(detail),
+      ),
+    );
+
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_close()),
+            child: FadeTransition(
+              opacity: _overlayOpacity,
+              child: ClipRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                  child: Container(
+                    color: Colors.black.withValues(alpha: 0.40),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned.fromRect(
+            rect: targetRect,
+            child: AnimatedBuilder(
+              animation: Listenable.merge([_expandController, _flipController]),
+              builder: (context, _) {
+                final expand = _motionCurve.transform(_expandController.value);
+                final flip = _flipCurve.transform(_flipController.value);
+                final currentRect =
+                    Rect.lerp(widget.originRect, targetRect, expand) ??
+                        targetRect;
+                final scaleX = currentRect.width / max(targetRect.width, 1.0);
+                final scaleY = currentRect.height / max(targetRect.height, 1.0);
+                final offset = currentRect.center - targetRect.center;
+                final angle = pi * flip;
+                final showBack = angle > pi / 2;
+
+                return Transform.translate(
+                  offset: offset,
+                  child: Transform.scale(
+                    alignment: Alignment.center,
+                    scaleX: scaleX,
+                    scaleY: scaleY,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {},
+                      onHorizontalDragEnd: (details) {
+                        final velocity = details.primaryVelocity ?? 0;
+                        if (velocity.abs() > 240) unawaited(_close());
+                      },
+                      child: Transform(
+                        alignment: Alignment.center,
+                        transform: Matrix4.identity()
+                          ..setEntry(3, 2, 1 / 1500)
+                          ..rotateY(angle),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Opacity(
+                              opacity: showBack ? 0.001 : 1,
+                              child: frontFace,
+                            ),
+                            Opacity(
+                                opacity: showBack ? 1 : 0.001,
+                                child: Transform(
+                                  alignment: Alignment.center,
+                                  transform: Matrix4.rotationY(pi),
+                                  child: backFace,
+                                )),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaProductDetailFlipCard extends StatelessWidget {
+  const FigmaProductDetailFlipCard({
+    required this.detail,
+    required this.isLoading,
+    required this.onPrimary,
+    super.key,
+  });
+
+  final FigmaProductDetailData detail;
+  final bool isLoading;
+  final VoidCallback onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: const Color(0xFFE6E6E6).withValues(alpha: 0.30),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 32,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AspectRatio(
+                    aspectRatio: 1,
+                    child: Container(
+                      color: const Color(0xFFF3F3F3),
+                      padding: const EdgeInsets.all(22),
+                      child: FigmaDetailProductImage(
+                        imageUrl: detail.imageUrl,
+                        matchScore: detail.matchScore,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        FigmaFlipDetailTitlePrice(detail: detail),
+                        if (isLoading) ...[
+                          const SizedBox(height: 14),
+                          const LinearProgressIndicator(
+                            minHeight: 3,
+                            color: _SoftCommerceTheme.ink,
+                            backgroundColor: Color(0xFFE8E8E8),
+                          ),
+                        ],
+                        const SizedBox(height: 24),
+                        FigmaDetailInfoGrid(detail: detail),
+                        const SizedBox(height: 32),
+                        FigmaDetailSection(
+                          title: '店铺信息',
+                          child: FigmaDetailShopCard(detail: detail),
+                        ),
+                        const SizedBox(height: 32),
+                        FigmaDetailSection(
+                          title: '历史价格趋势',
+                          child: FigmaPriceHistoryCard(detail: detail),
+                        ),
+                        const SizedBox(height: 32),
+                        FigmaDetailSection(
+                          title: '服务保障',
+                          child: FigmaServiceGuarantees(detail: detail),
+                        ),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          FigmaFlipDetailBottomBar(
+            detail: detail,
+            onPrimary: onPrimary,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FigmaFlipDetailTitlePrice extends StatelessWidget {
+  const FigmaFlipDetailTitlePrice({required this.detail, super.key});
+
+  final FigmaProductDetailData detail;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                detail.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 18,
+                  height: 24 / 18,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                detail.subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFF5E5E5E),
+                  fontSize: 15,
+                  height: 22 / 15,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              detail.priceText,
+              maxLines: 1,
+              style: const TextStyle(
+                color: _SoftCommerceTheme.ink,
+                fontSize: 32,
+                height: 32 / 32,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.bolt_rounded,
+                  size: 12,
+                  color: Color(0xFF5E5E5E),
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  detail.matchLabel.replaceFirst('匹配度 ', ''),
+                  style: const TextStyle(
+                    color: Color(0xFF5E5E5E),
+                    fontSize: 10,
+                    height: 15 / 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class FigmaFlipDetailBottomBar extends StatelessWidget {
+  const FigmaFlipDetailBottomBar({
+    required this.detail,
+    required this.onPrimary,
+    super.key,
+  });
+
+  final FigmaProductDetailData detail;
+  final VoidCallback onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _SoftCommerceTheme.surface,
+        border: Border(
+          top: BorderSide(
+            color: const Color(0xFFE6E6E6).withValues(alpha: 0.30),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Material(
+            color: _SoftCommerceTheme.surface,
+            shape: const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () {},
+              child: Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFFE6E6E6)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 18,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: const Icon(Icons.favorite_border_rounded, size: 28),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Material(
+              color: _SoftCommerceTheme.ink,
+              borderRadius: BorderRadius.circular(999),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: onPrimary,
+                child: SizedBox(
+                  height: 56,
+                  child: Center(
+                    child: Text(
+                      '去${detail.platformLabel}查看详情',
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.surface,
+                        fontSize: 18,
+                        height: 24 / 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ],
@@ -13900,38 +14865,37 @@ class CandidateCard extends StatelessWidget {
                   const SizedBox(height: 8),
                   Row(
                     children: [
+                      if (ProductAppJumpService.instance
+                          .supportFor(candidate.platform)
+                          .supported) ...[
+                        Expanded(
+                          child: ProductAppJumpButton(
+                            platform: candidate.platform,
+                            productId: candidate.platformProductId,
+                            brandId: candidate.platformBrandId,
+                            compact: true,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       Expanded(
-                        child: FilledButton.icon(
-                          onPressed: onPay,
-                          icon: const Icon(Icons.payment_rounded, size: 16),
-                          label: const Text('去付款'),
-                          style: FilledButton.styleFrom(
+                        child: OutlinedButton.icon(
+                          onPressed: onTap,
+                          icon:
+                              const Icon(Icons.info_outline_rounded, size: 16),
+                          label: const Text('详情'),
+                          style: OutlinedButton.styleFrom(
                             minimumSize: const Size(0, 34),
                             padding: const EdgeInsets.symmetric(horizontal: 10),
-                            backgroundColor: const Color(0xFFFFE7A8),
-                            foregroundColor: const Color(0xFF1C1428),
+                            foregroundColor:
+                                Colors.white.withValues(alpha: 0.86),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.22),
+                            ),
                             textStyle: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w900,
                             ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: onTap,
-                        icon: const Icon(Icons.info_outline_rounded, size: 16),
-                        label: const Text('详情'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 34),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          foregroundColor: Colors.white.withValues(alpha: 0.86),
-                          side: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.22),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w900,
                           ),
                         ),
                       ),
@@ -15270,6 +16234,8 @@ class DemoCandidate {
     this.shopType,
     this.imageUrl,
     this.productUrl,
+    this.platformProductId,
+    this.platformBrandId,
     required this.stockStatus,
     required this.reason,
     required this.matchScore,
@@ -15294,6 +16260,8 @@ class DemoCandidate {
   final String? shopType;
   final String? imageUrl;
   final String? productUrl;
+  final String? platformProductId;
+  final String? platformBrandId;
   final StockStatus stockStatus;
   final String reason;
   final double matchScore;
@@ -15318,6 +16286,8 @@ class DemoCandidate {
         if (shopType != null) 'shopType': shopType,
         if (imageUrl != null) 'imageUrl': imageUrl,
         if (productUrl != null) 'productUrl': productUrl,
+        if (platformProductId != null) 'platformProductId': platformProductId,
+        if (platformBrandId != null) 'platformBrandId': platformBrandId,
         'stockStatus': stockStatus.name,
         'reason': reason,
         'matchScore': matchScore,
@@ -15345,6 +16315,8 @@ class DemoCandidate {
       shopType: _jsonOptionalString(json['shopType']),
       imageUrl: _jsonOptionalString(json['imageUrl']),
       productUrl: _jsonOptionalString(json['productUrl']),
+      platformProductId: _jsonOptionalString(json['platformProductId']),
+      platformBrandId: _jsonOptionalString(json['platformBrandId']),
       stockStatus: StockStatus.values.firstWhere(
         (item) => item.name == json['stockStatus']?.toString(),
         orElse: () => StockStatus.unknown,

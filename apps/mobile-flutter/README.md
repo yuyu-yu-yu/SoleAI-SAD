@@ -17,10 +17,9 @@
 ## 本地运行
 
 ```powershell
-Set-Location "D:\shopping-assistant\apps\mobile-flutter"
-E:\Scoop\apps\flutter\current\bin\flutter.bat pub get
-E:\Scoop\apps\flutter\current\bin\flutter.bat devices
-E:\Scoop\apps\flutter\current\bin\flutter.bat run
+cd D:\shopping-assistant\apps\mobile-flutter
+flutter devices
+flutter run -d emulator-5554
 ```
 
 生成并安装 debug APK：
@@ -41,10 +40,25 @@ E:\Scoop\apps\android-clt\current\platform-tools\adb.exe install -r build\app\ou
 
 ## 后端对接提醒
 
-真机连接本地后端时，不要使用 `localhost`。请使用电脑在同一 Wi-Fi 下的局域网 IP：
+移动端前端开发、预览和截图验证默认使用 Android Emulator，不使用物理真机。默认 AVD 为 `Pixel_API_35`，默认 Flutter device id 为 `emulator-5554`。
+
+启动模拟器：
 
 ```powershell
-E:\Scoop\apps\flutter\current\bin\flutter.bat run --dart-define=ENABLE_BACKEND=true --dart-define=API_BASE_URL=http://你的电脑局域网IP:3000
+E:\Scoop\apps\android-clt\current\emulator\emulator.exe -avd Pixel_API_35
+```
+
+连接已部署后端运行：
+
+```powershell
+cd D:\shopping-assistant\apps\mobile-flutter
+flutter run -d emulator-5554 --dart-define=ENABLE_BACKEND=true --dart-define=API_BASE_URL=https://apiserver.zeabur.app
+```
+
+截图：
+
+```powershell
+adb -s emulator-5554 exec-out screencap -p > screenshots/mobile-emulator.png
 ```
 
 前端接口已按以下顺序预留：
@@ -55,3 +69,5 @@ E:\Scoop\apps\flutter\current\bin\flutter.bat run --dart-define=ENABLE_BACKEND=t
 4. 追加要求：`POST /api/v1/sessions/{sessionId}/turns`
 5. 商品详情：`GET /api/v1/candidates/{candidateItemId}`
 6. 智能建议：`GET /api/v1/sessions/{sessionId}/suggestions`
+
+完整移动端前端开发链路见 `../../docs/23-Mobile前端开发链路.md`。

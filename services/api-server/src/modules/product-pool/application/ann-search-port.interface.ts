@@ -1,3 +1,5 @@
+import { ProductEmbeddingKind } from './product-image-embedding-adapter.interface';
+
 export const ANN_SEARCH_PORT = Symbol('ANN_SEARCH_PORT');
 
 export interface AnnSearchInput {
@@ -5,6 +7,7 @@ export interface AnnSearchInput {
   productIds?: string[];
   topK?: number;
   minScore?: number;
+  embeddingKind?: ProductEmbeddingKind;
 }
 
 export interface AnnSearchResult {
@@ -15,6 +18,7 @@ export interface AnnSearchResult {
   score: number;
   passedMinScore: boolean;
   embeddingId: string;
+  embeddingKind: string;
   provider: string;
   embeddingProvider: string;
 }

@@ -59,12 +59,18 @@ class ShoppingApiClient {
 
   Future<CreateSessionResponse> createSession({
     required String assetId,
+    ApiSubjectSelection? initialSubjectSelection,
   }) async {
-    final data = await _postJson('/api/v1/sessions', {
+    final body = <String, dynamic>{
       'assetId': assetId,
       'entrySource': 'android_app',
       'categoryHint': 'shoe',
-    });
+      if (initialSubjectSelection != null)
+        'initialSubjectSelection': initialSubjectSelection.toJson(
+          selectionSource: 'user_initial',
+        ),
+    };
+    final data = await _postJson('/api/v1/sessions', body);
     return CreateSessionResponse.fromJson(data);
   }
 
@@ -110,6 +116,14 @@ class ShoppingApiClient {
       },
     };
     await _postJson('/api/v1/sessions/$sessionId/subject-selection', body);
+  }
+
+  Future<RefineCandidatesResponse> refineCandidates(String sessionId) async {
+    final data = await _postJson(
+      '/api/v1/sessions/$sessionId/candidates/refine',
+      <String, dynamic>{},
+    );
+    return RefineCandidatesResponse.fromJson(data);
   }
 
   Future<CandidateListResponse> getMoreCandidates({
@@ -364,6 +378,32 @@ class ImageAssetResponse {
   }
 }
 
+class ApiSubjectSelection {
+  const ApiSubjectSelection({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+  });
+
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+
+  Map<String, dynamic> toJson({required String selectionSource}) => {
+        'selectionSource': selectionSource,
+        'box': {
+          'x': left,
+          'y': top,
+          'width': width,
+          'height': height,
+          'confidence': 1,
+          'label': 'user_selected_subject',
+        },
+      };
+}
+
 class CreateSessionResponse {
   const CreateSessionResponse({
     required this.sessionId,
@@ -386,6 +426,28 @@ class CreateSessionResponse {
       assistantMessage: json['assistantMessage']?.toString(),
       intent: json['intent']?.toString() ?? textQuery['intent']?.toString(),
       stateChangingTurn: stateChangingTurn is bool ? stateChangingTurn : true,
+    );
+  }
+}
+
+class RefineCandidatesResponse {
+  const RefineCandidatesResponse({
+    required this.status,
+    this.candidateSnapshotId,
+  });
+
+  final String status;
+  final String? candidateSnapshotId;
+
+  bool get isReady => status == 'ready' || status == 'degraded_ready';
+  bool get isPending => status == 'tag_pending';
+  bool get isFailed => status == 'tag_failed';
+
+  factory RefineCandidatesResponse.fromJson(Map<String, dynamic> json) {
+    final refine = _asMap(json['refine']);
+    return RefineCandidatesResponse(
+      status: refine['status']?.toString() ?? '',
+      candidateSnapshotId: refine['candidateSnapshotId']?.toString(),
     );
   }
 }
@@ -460,6 +522,8 @@ class BackendCandidateItem {
     required this.stockStatus,
     required this.coverImageUrl,
     required this.productUrl,
+    required this.platformProductId,
+    required this.platformBrandId,
     required this.recommendationReason,
     required this.matchSummary,
     required this.normalizedAttributes,
@@ -480,6 +544,8 @@ class BackendCandidateItem {
   final String stockStatus;
   final String coverImageUrl;
   final String productUrl;
+  final String? platformProductId;
+  final String? platformBrandId;
   final List<String> recommendationReason;
   final Map<String, dynamic> matchSummary;
   final Map<String, dynamic> normalizedAttributes;
@@ -492,6 +558,7 @@ class BackendCandidateItem {
   factory BackendCandidateItem.fromJson(Map<String, dynamic> json, int index) {
     final price = _asMap(json['price']);
     final rawDecisionTags = _asList(json['decisionTags']);
+    final normalizedAttributes = _asMap(json['normalizedAttributes']);
     return BackendCandidateItem(
       candidateItemId: json['candidateItemId']?.toString() ??
           json['id']?.toString() ??
@@ -507,12 +574,18 @@ class BackendCandidateItem {
       stockStatus: json['stockStatus']?.toString() ?? 'unknown',
       coverImageUrl: json['coverImageUrl']?.toString() ?? '',
       productUrl: json['productUrl']?.toString() ?? '',
+      platformProductId: _nullableString(
+        json['platformProductId'] ?? normalizedAttributes['platformProductId'],
+      ),
+      platformBrandId: _nullableString(
+        json['platformBrandId'] ?? normalizedAttributes['platformBrandId'],
+      ),
       recommendationReason: [
         for (final item in _asList(json['recommendationReason']))
           item.toString(),
       ],
       matchSummary: _asMap(json['matchSummary']),
-      normalizedAttributes: _asMap(json['normalizedAttributes']),
+      normalizedAttributes: normalizedAttributes,
       commerceMeta: _asMap(json['commerceMeta']),
       sortSignals: _asMap(json['sortSignals']),
       rawPayload: _asMap(json['rawPayload']),
@@ -545,6 +618,11 @@ double _toDouble(Object? value) {
   if (value is num) return value.toDouble();
   if (value is String) return double.tryParse(value) ?? 0;
   return 0;
+}
+
+String? _nullableString(Object? value) {
+  final normalized = value?.toString().trim();
+  return normalized == null || normalized.isEmpty ? null : normalized;
 }
 
 MediaType _imageContentType(String path) {

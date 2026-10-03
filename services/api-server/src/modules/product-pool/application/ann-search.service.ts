@@ -13,8 +13,15 @@ export class AnnSearchService implements AnnSearchPort {
 
   async search(input: AnnSearchInput): Promise<AnnSearchResult[]> {
     const productIds = input.productIds ?? [];
+    const embeddingKind =
+      input.embeddingKind ??
+      this.config.get<'visual' | 'multimodal'>('embedding.annEmbeddingKind') ??
+      'visual';
     const embeddings = await this.prisma.productImageEmbedding.findMany({
-      where: productIds.length > 0 ? { productId: { in: productIds } } : undefined,
+      where: {
+        embeddingKind,
+        ...(productIds.length > 0 ? { productId: { in: productIds } } : {}),
+      },
     });
     const compatibleEmbeddings = this.compatibleEmbeddings(input.queryVector, embeddings);
 
@@ -31,6 +38,7 @@ export class AnnSearchService implements AnnSearchPort {
           productId: embedding.productId,
           styleId: embedding.styleId,
           imageRole: embedding.imageRole,
+          embeddingKind: embedding.embeddingKind,
           rawScore,
           score,
           passedMinScore: false,

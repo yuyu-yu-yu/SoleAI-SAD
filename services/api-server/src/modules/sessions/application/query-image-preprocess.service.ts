@@ -1,10 +1,10 @@
 import { BadRequestException, Inject, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ImageAsset } from '@prisma/client';
+import { ImageAsset, QueryImagePreprocessSnapshot } from '@prisma/client';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 import { StorageAdapter, StoredImageRef } from '../../../adapters/storage/storage-adapter.interface';
 import { createId } from '../../../common/utils/id';
-import { toJsonString } from '../../../common/utils/json';
+import { fromJson, toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { EMBEDDING_PROVIDER } from '../../product-pool/application/embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from '../../product-pool/application/embedding-provider.interface';
@@ -27,6 +27,14 @@ interface CropAndEmbedResult {
   raw: Record<string, unknown>;
 }
 
+interface CropReadyEvent {
+  queryImageUrl: string;
+  cropImageRef: Record<string, unknown>;
+  selectedBox: NormalizedSubjectBox;
+}
+
+type CropReadyCallback = (event: CropReadyEvent) => void;
+
 @Injectable()
 export class QueryImagePreprocessService {
   constructor(
@@ -46,6 +54,8 @@ export class QueryImagePreprocessService {
     sessionId: string;
     asset: ImageAsset;
     profile: ProductProfileResult;
+    embeddingKind?: 'visual' | 'multimodal';
+    onCropReady?: CropReadyCallback;
   }) {
     const detection = this.preprocessAdapter.extractSubjectDetection(input.profile.raw);
     const detectedBoxes = detection.detectedBoxes;
@@ -95,6 +105,8 @@ export class QueryImagePreprocessService {
       detectedBoxes,
       selectionSource: 'auto',
       profile: input.profile,
+      embeddingKind: input.embeddingKind,
+      onCropReady: input.onCropReady,
       raw: {
         subjectDetection: detection.raw,
       },
@@ -107,6 +119,8 @@ export class QueryImagePreprocessService {
     box: NormalizedSubjectBoxDto;
     selectionSource?: string;
     profile: ProductProfileResult | null;
+    embeddingKind?: 'visual' | 'multimodal';
+    onCropReady?: CropReadyCallback;
   }) {
     const selectedBox = this.preprocessAdapter.normalizeUserSelectionBox(input.box);
     if (!selectedBox) {
@@ -120,6 +134,8 @@ export class QueryImagePreprocessService {
       detectedBoxes: [selectedBox],
       selectionSource: input.selectionSource ?? 'user_adjusted',
       profile: input.profile,
+      embeddingKind: input.embeddingKind,
+      onCropReady: input.onCropReady,
       raw: {
         userSelection: input.box,
       },
@@ -141,9 +157,17 @@ export class QueryImagePreprocessService {
     detectedBoxes: NormalizedSubjectBox[];
     selectionSource: string;
     profile: ProductProfileResult | null;
+    embeddingKind?: 'visual' | 'multimodal';
+    onCropReady?: CropReadyCallback;
     raw: Record<string, unknown>;
   }) {
-    const crop = await this.cropAndEmbed(input.asset, input.selectedBox, input.profile);
+    const crop = await this.cropAndEmbed(
+      input.asset,
+      input.selectedBox,
+      input.profile,
+      input.onCropReady,
+      input.embeddingKind,
+    );
     const metadata = this.asRecord(crop.raw.imageMetadata);
     const snapshot = await this.prisma.queryImagePreprocessSnapshot.create({
       data: {
@@ -181,6 +205,8 @@ export class QueryImagePreprocessService {
     asset: ImageAsset,
     box: NormalizedSubjectBox,
     profile: ProductProfileResult | null,
+    onCropReady?: CropReadyCallback,
+    embeddingKindOverride?: 'visual' | 'multimodal',
   ): Promise<CropAndEmbedResult> {
     const signedUrl = await this.storage.getSignedReadUrl?.({
       bucketGroup: asset.bucketGroup,
@@ -208,12 +234,20 @@ export class QueryImagePreprocessService {
       objectKeyPrefix: 'embedding-inputs/queries',
     });
     const cropUrl = await this.readUrlForStoredRef(stored);
+    const cropImageRef = this.storedRefToJson(stored);
+    onCropReady?.({
+      queryImageUrl: cropUrl,
+      cropImageRef,
+      selectedBox: box,
+    });
 
+    const embeddingKind = embeddingKindOverride ?? this.queryEmbeddingKind();
     const embedding = await this.embeddingProvider.embedImage({
       imageUrl: cropUrl,
-      textHint: this.buildTextHint(profile),
+      textHint: embeddingKind === 'visual' ? undefined : this.buildTextHint(profile),
       tags: {
         role: 'query',
+        embeddingKind,
         subjectSelection: box,
         preprocessStrategy: 'bbox_square_pad_512',
       },
@@ -222,15 +256,39 @@ export class QueryImagePreprocessService {
     return {
       embedding,
       queryImageUrl: cropUrl,
-      cropImageRef: this.storedRefToJson(stored),
+      cropImageRef,
       raw: {
         strategy: crop.strategy,
+        embeddingKind,
+        textHintUsed: embeddingKind !== 'visual',
         paddingRatio: this.paddingRatio(),
         imageMetadata: crop.metadata,
         cropRegionPx: crop.cropRegionPx,
         selectedBoxNorm: box,
       },
     };
+  }
+
+  async getCropImageUrl(
+    snapshot: Pick<QueryImagePreprocessSnapshot, 'cropImageRefJson'>,
+  ) {
+    const cropImageRef = fromJson<Record<string, unknown>>(
+      snapshot.cropImageRefJson,
+      {},
+    );
+    const bucketGroup = this.toString(cropImageRef.bucketGroup);
+    const objectKey = this.toString(cropImageRef.objectKey);
+    if (!bucketGroup || !objectKey) {
+      return this.toString(cropImageRef.publicUrl);
+    }
+    const signedUrl = await this.storage.getSignedReadUrl?.({
+      bucketGroup,
+      objectKey,
+      expiresSeconds: 900,
+    });
+    return signedUrl && !signedUrl.startsWith('mock://')
+      ? signedUrl
+      : this.toString(cropImageRef.publicUrl);
   }
 
   private async readUrlForStoredRef(stored: StoredImageRef) {
@@ -261,7 +319,7 @@ export class QueryImagePreprocessService {
   }
 
   private buildTextHint(profile: ProductProfileResult | null) {
-    if (!profile) return 'shoe product query image';
+    if (!profile) return 'product query image';
     return [
       profile.category,
       profile.brand,
@@ -274,6 +332,11 @@ export class QueryImagePreprocessService {
     ]
       .filter(Boolean)
       .join(' ');
+  }
+
+  private queryEmbeddingKind(): 'visual' | 'multimodal' {
+    const configured = this.config.get<string>('embedding.queryEmbeddingKind');
+    return configured === 'multimodal' ? 'multimodal' : 'visual';
   }
 
   private storedRefToJson(stored: StoredImageRef) {

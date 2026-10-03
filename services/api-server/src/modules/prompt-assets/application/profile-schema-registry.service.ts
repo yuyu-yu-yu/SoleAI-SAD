@@ -1,6 +1,7 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 
 export interface ProfileSchemaResource {
   version: string;
@@ -13,21 +14,22 @@ export class ProfileSchemaRegistryService {
   private readonly cache = new Map<string, ProfileSchemaResource>();
 
   getProfileSchema(category = 'shoe'): ProfileSchemaResource {
-    if (category !== 'shoe') {
-      throw new InternalServerErrorException('PROFILE_SCHEMA_CATEGORY_NOT_SUPPORTED');
-    }
-
-    const cached = this.cache.get(category);
+    const normalizedCategory = normalizeProductCategory(category);
+    const schemaCategory = normalizedCategory === 'shoe' ? 'shoe' : 'general';
+    const cached = this.cache.get(schemaCategory);
     if (cached) return cached;
 
-    const schema = this.readJsonFile('product-profile/shoe.profile.schema.json');
-    const version = typeof schema.version === 'string' ? schema.version : 'shoe-profile-v1';
+    const schema = this.readJsonFile(`product-profile/${schemaCategory}.profile.schema.json`);
+    const version =
+      typeof schema.version === 'string'
+        ? schema.version
+        : `${schemaCategory}-profile-v1`;
     const resource = {
       version,
-      category,
+      category: schemaCategory,
       schema,
     };
-    this.cache.set(category, resource);
+    this.cache.set(schemaCategory, resource);
     return resource;
   }
 

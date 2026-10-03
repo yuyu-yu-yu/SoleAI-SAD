@@ -8,13 +8,21 @@ import {
   ConversationIntent,
   ConversationTurnParseInput,
   ConversationTurnParseResult,
+  IdentifyShoeInput,
   ModelAdapter,
+  ProductCategoryResult,
   ProductProfileResult,
   ProductTagInput,
   ProductTagResult,
 } from './model-adapter.interface';
 import { ProfileSchemaRegistryService } from '../../modules/prompt-assets/application/profile-schema-registry.service';
 import { PromptRegistryService } from '../../modules/prompt-assets/application/prompt-registry.service';
+import {
+  getProductCategoryDefinition,
+  normalizeProductCategory,
+  productCategoryClassifierCatalog,
+  productCategoryKeywords,
+} from '../../common/catalog/product-categories';
 
 type ChatMessage =
   | { role: 'system' | 'assistant'; content: string }
@@ -47,17 +55,20 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     private readonly profileSchemaRegistry: ProfileSchemaRegistryService,
   ) {}
 
-  async identifyShoe(input: { assetId: string }): Promise<ProductProfileResult> {
+  async identifyShoe(input: IdentifyShoeInput): Promise<ProductProfileResult> {
     const vision = this.resolveVisionConfig();
     if (!vision) {
       throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
     }
 
-    const imageUrl = await this.getImageUrlForAsset(input.assetId);
+    const imageUrl = await this.resolveInputImageUrl(input);
     if (!imageUrl || imageUrl.startsWith('mock://')) {
       throw new InternalServerErrorException('IMAGE_ASSET_SIGNED_URL_UNAVAILABLE');
     }
-    const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
+    const categoryHint = normalizeProductCategory(input.categoryHint ?? 'shoe');
+    const categoryDefinition = getProductCategoryDefinition(categoryHint);
+    const profileSchema = this.profileSchemaRegistry.getProfileSchema(categoryHint);
+    const isShoe = categoryHint === 'shoe';
 
     const result = await this.callJsonCompletion({
       ...vision,
@@ -66,7 +77,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
         {
           role: 'system',
           content: [
-            'You identify shoe products from images. Return strict JSON only. Do not invent fields.',
+            isShoe
+              ? 'You identify shoe products from images. Return strict JSON only. Do not invent fields.'
+              : 'You identify shopping products from images. Return strict JSON only. Do not invent fields.',
             `Use product profile schema version ${profileSchema.version}.`,
             JSON.stringify(profileSchema.schema),
           ].join('\n'),
@@ -77,13 +90,21 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
             {
               type: 'text',
               text:
-                [
-                  'Identify the shoe in this image.',
-                  'Output JSON with: category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence, subjectDetection.',
-                  'subjectDetection must include selectedBox and detectedBoxes in normalized 0-1 coordinates: {x,y,width,height,confidence,label}.',
-                  'If the shoe location is uncertain, set subjectDetection.status to "needs_user_selection"; otherwise "ready".',
-                  'Use null for unknown. category must be a shoe subcategory.',
-                ].join(' '),
+                JSON.stringify({
+                  task: 'identify_product_profile',
+                  categoryHint,
+                  categoryLabel: categoryDefinition.labelEn,
+                  allowedCategories: productCategoryClassifierCatalog(),
+                  output:
+                    'category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence, subjectDetection',
+                  subjectDetection:
+                    'selectedBox and detectedBoxes in normalized 0-1 coordinates: {x,y,width,height,confidence,label}; use needs_user_selection when uncertain.',
+                  rules: [
+                    'Use null for unknown fields.',
+                    'Return category as one canonical key from allowedCategories.',
+                    'Set shoeType only for shoe products; otherwise null.',
+                  ],
+                }),
             },
             { type: 'image_url', image_url: { url: imageUrl } },
           ],
@@ -91,7 +112,64 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       ],
     });
 
-    return this.normalizeProfileResult(result, 'vision_user_image', profileSchema.version);
+    return this.normalizeProfileResult(
+      result,
+      input.imageUrl ? 'vision_query_crop' : 'vision_user_image',
+      profileSchema.version,
+      categoryHint,
+    );
+  }
+
+  async classifyProductCategory(input: {
+    imageUrl: string;
+    categoryHint?: string | null;
+  }): Promise<ProductCategoryResult> {
+    const vision = this.resolveVisionConfig();
+    if (!vision) {
+      throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
+    }
+    if (!input.imageUrl || input.imageUrl.startsWith('mock://')) {
+      throw new InternalServerErrorException('CATEGORY_IMAGE_URL_UNAVAILABLE');
+    }
+
+    const result = await this.callJsonCompletion({
+      ...vision,
+      maxTokens: 160,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Classify the main shopping product category from one cropped product image.',
+            'Return strict JSON only with category and confidence.',
+            'category must be one canonical key from the allowedCategories list.',
+            JSON.stringify(productCategoryClassifierCatalog()),
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                task: 'classify_product_category',
+                categoryHint: input.categoryHint ?? null,
+              }),
+            },
+            { type: 'image_url', image_url: { url: input.imageUrl } },
+          ],
+        },
+      ],
+    });
+
+    return {
+      category: normalizeProductCategory(result.category, input.categoryHint ?? 'shoe'),
+      confidence: this.clamp01(this.toNumber(result.confidence, 0.5)),
+      raw: {
+        provider: 'openai_compatible_vision',
+        source: 'lightweight_category_classifier',
+        raw: result,
+      },
+    };
   }
 
   async parseRefineMessage(input: { message: string }) {
@@ -105,9 +183,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       conversationSummary: null,
       recentMessages: [],
       candidateSummary: [],
-      prompt: this.promptRegistry.getConversationPrompt('shoe'),
+      prompt: this.promptRegistry.getConversationPrompt('digital_other'),
       outputSchema: this.promptRegistry.getFilterOutputSchema(),
-      profileSchema: this.profileSchemaRegistry.getProfileSchema('shoe'),
+      profileSchema: this.profileSchemaRegistry.getProfileSchema('digital_other'),
     });
 
     return parsed.filterPatch;
@@ -160,13 +238,18 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
     }
 
+    const categoryHint = normalizeProductCategory(input.categoryHint ?? 'shoe');
+    const categoryDefinition = getProductCategoryDefinition(categoryHint);
     const prompt = [
       `Title: ${input.title}`,
       `Platform: ${input.platform ?? 'unknown'}`,
       `Brand hint: ${input.brandHint ?? 'unknown'}`,
-      'Return JSON with fields defined by the shoe profile schema.',
+      `Category hint: ${categoryHint} (${categoryDefinition.labelEn})`,
+      'Return JSON with fields defined by the product profile schema.',
+      'category must be one canonical key from allowedCategories.',
+      `allowedCategories: ${JSON.stringify(productCategoryClassifierCatalog())}`,
     ].join('\n');
-    const profileSchema = this.profileSchemaRegistry.getProfileSchema('shoe');
+    const profileSchema = this.profileSchemaRegistry.getProfileSchema(categoryHint);
 
     const usableImageUrl = input.imageUrl && !input.imageUrl.startsWith('mock://') ? input.imageUrl : null;
     const content: ChatMessage['content'] = usableImageUrl
@@ -183,7 +266,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
         {
           role: 'system',
           content: [
-            'You tag shoe product catalog entries. Return strict JSON only. Keep modelLine stable and concise.',
+            'You tag product catalog entries. Return strict JSON only. Keep modelLine stable and concise.',
             `Use product profile schema version ${profileSchema.version}.`,
             JSON.stringify(profileSchema.schema),
           ].join('\n'),
@@ -192,7 +275,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       ],
     });
 
-    return this.normalizeTagResult(result, input, profileSchema.version);
+    return this.normalizeTagResult(result, input, profileSchema.version, categoryHint);
   }
 
   async verifyCandidateVisualMatch(input: CandidateVisualVerificationInput) {
@@ -208,7 +291,8 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       {
         type: 'text',
         text: JSON.stringify({
-          task: 'same_shoe_verification',
+          task: 'same_product_verification',
+          category: normalizeProductCategory(input.queryProfile.category, 'shoe'),
           queryProfile: input.queryProfile,
           candidate: input.candidate,
           instruction:
@@ -233,9 +317,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
         {
           role: 'system',
           content: [
-            'Decide whether a candidate shoe is the same product as the query profile. Return JSON only.',
+            'Decide whether a candidate shopping product is the same product as the query profile. Return JSON only.',
             'Use images as primary evidence when images are provided. Text fields may be incomplete or inconsistent.',
-            `Use shoe profile schema version ${this.profileSchemaRegistry.getProfileSchema('shoe').version}.`,
+            `Use product profile schema version ${this.profileSchemaRegistry.getProfileSchema(input.queryProfile.category).version}.`,
           ].join('\n'),
         },
         {
@@ -280,6 +364,14 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       objectKey: asset.objectKey,
       expiresSeconds: 900,
     });
+  }
+
+  private async resolveInputImageUrl(input: IdentifyShoeInput) {
+    if (input.imageUrl && !input.imageUrl.startsWith('mock://')) {
+      return input.imageUrl;
+    }
+    if (!input.assetId) return null;
+    return this.getImageUrlForAsset(input.assetId);
   }
 
   private async callJsonCompletion(options: ChatCompletionOptions) {
@@ -374,11 +466,13 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     raw: Record<string, unknown>,
     source: string,
     schemaVersion?: string,
+    categoryFallback = 'shoe',
   ): ProductProfileResult {
     const tag = this.normalizeTagLike(raw);
     const subjectDetection = this.toObject(raw.subjectDetection);
+    const category = normalizeProductCategory(tag.category, categoryFallback);
     return {
-      category: tag.category ?? 'running_shoes',
+      category,
       brand: tag.brand,
       modelLine: tag.modelLine,
       colorFamily: tag.colorFamily,
@@ -388,7 +482,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       color: this.toStringOrNull(raw.color) ?? tag.colorFamily,
       styleTags: this.toStringArray(raw.styleTags),
       sceneTags: this.toStringArray(raw.sceneTags),
-      keywords: tag.keywords.length > 0 ? tag.keywords : ['shoe'],
+      keywords: tag.keywords.length > 0 ? tag.keywords : productCategoryKeywords(category),
       confidence: tag.confidence,
       raw: { provider: 'openai_compatible_vision', source, schemaVersion, subjectDetection, raw },
     };
@@ -398,16 +492,21 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     raw: Record<string, unknown>,
     input: ProductTagInput,
     schemaVersion?: string,
+    categoryFallback = 'shoe',
   ): ProductTagResult {
     const tag = this.normalizeTagLike(raw);
+    const category = normalizeProductCategory(tag.category, categoryFallback);
     return {
-      category: tag.category ?? 'shoe',
+      category,
       brand: tag.brand ?? input.brandHint ?? null,
       modelLine: tag.modelLine,
       colorFamily: tag.colorFamily,
       colorway: tag.colorway,
       shoeType: tag.shoeType,
-      keywords: tag.keywords.length > 0 ? tag.keywords : [input.title],
+      keywords:
+        tag.keywords.length > 0
+          ? tag.keywords
+          : [input.title, ...productCategoryKeywords(category)],
       confidence: tag.confidence,
       raw: { provider: 'openai_compatible_vision', schemaVersion, raw },
     };

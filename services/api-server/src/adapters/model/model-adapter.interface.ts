@@ -16,6 +16,18 @@ export interface ProductProfileResult {
   raw: Record<string, unknown>;
 }
 
+export interface IdentifyShoeInput {
+  assetId?: string;
+  imageUrl?: string | null;
+  categoryHint?: string | null;
+}
+
+export interface ProductCategoryResult {
+  category: string;
+  confidence: number;
+  raw: Record<string, unknown>;
+}
+
 export interface ProductTagResult {
   category: string;
   brand?: string | null;
@@ -32,6 +44,7 @@ export interface ProductTagInput {
   title: string;
   platform?: string;
   brandHint?: string | null;
+  categoryHint?: string | null;
   imageUrl?: string | null;
   rawPayload?: Record<string, unknown>;
 }
@@ -126,7 +139,11 @@ export interface ConversationTurnParseResult {
 }
 
 export interface ModelAdapter {
-  identifyShoe(input: { assetId: string }): Promise<ProductProfileResult>;
+  identifyShoe(input: IdentifyShoeInput): Promise<ProductProfileResult>;
+  classifyProductCategory(input: {
+    imageUrl: string;
+    categoryHint?: string | null;
+  }): Promise<ProductCategoryResult>;
   parseRefineMessage(input: { message: string }): Promise<Record<string, unknown>>;
   parseConversationTurn(input: ConversationTurnParseInput): Promise<ConversationTurnParseResult>;
   tagProduct(input: ProductTagInput): Promise<ProductTagResult>;

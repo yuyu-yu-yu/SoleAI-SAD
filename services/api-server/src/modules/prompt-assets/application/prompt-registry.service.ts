@@ -1,6 +1,7 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 
 export interface ConversationPromptResource {
   version: string;
@@ -17,15 +18,17 @@ export class PromptRegistryService {
   private readonly cache = new Map<string, ConversationPromptResource | JsonSchemaResource>();
 
   getConversationPrompt(category = 'shoe'): ConversationPromptResource {
-    if (category !== 'shoe') {
-      throw new InternalServerErrorException('PROMPT_CATEGORY_NOT_SUPPORTED');
-    }
-    const key = `conversation:${category}`;
+    const normalizedCategory = normalizeProductCategory(category);
+    const promptCategory = normalizedCategory === 'shoe' ? 'shoe' : 'general';
+    const key = `conversation:${promptCategory}`;
     const cached = this.cache.get(key);
     if (cached) return cached as ConversationPromptResource;
 
-    const systemPrompt = this.readPromptFile('conversation/shoe.system.md');
-    const version = this.extractMarkdownVersion(systemPrompt, 'conversation-shoe-system-v1');
+    const systemPrompt = this.readPromptFile(`conversation/${promptCategory}.system.md`);
+    const version = this.extractMarkdownVersion(
+      systemPrompt,
+      `conversation-${promptCategory}-system-v1`,
+    );
     const resource = { version, systemPrompt };
     this.cache.set(key, resource);
     return resource;

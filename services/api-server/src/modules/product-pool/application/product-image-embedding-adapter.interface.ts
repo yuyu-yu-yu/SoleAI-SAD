@@ -6,6 +6,9 @@ import {
 
 export const PRODUCT_IMAGE_EMBEDDING_ADAPTER = Symbol('PRODUCT_IMAGE_EMBEDDING_ADAPTER');
 
+export const PRODUCT_EMBEDDING_KINDS = ['visual', 'multimodal'] as const;
+export type ProductEmbeddingKind = (typeof PRODUCT_EMBEDDING_KINDS)[number];
+
 export interface ProductImageEmbeddingResult extends EmbeddingResult {
   preprocess: ImageEmbeddingPreprocessResult;
 }
@@ -15,6 +18,7 @@ export interface ProductImageEmbeddingCreateData {
   productId: string;
   styleId: string | null;
   imageRole: 'main' | 'style';
+  embeddingKind: ProductEmbeddingKind;
   sourceImageUrl: string | null;
   imageBucketGroup: string | null;
   imageObjectKey: string | null;
@@ -30,9 +34,10 @@ export interface ProductImageEmbeddingCreateData {
 export interface ProductImageEmbeddingAdapter {
   embedImageForVector(input: {
     imageUrl: string;
-    textHint: string;
+    textHint?: string | null;
     tags: Record<string, unknown>;
     role: ImageEmbeddingRole;
+    embeddingKind: ProductEmbeddingKind;
     productId?: string | null;
     styleId?: string | null;
   }): Promise<ProductImageEmbeddingResult>;
@@ -47,6 +52,7 @@ export interface ProductImageEmbeddingAdapter {
     productId: string;
     styleId?: string | null;
     imageRole: 'main' | 'style';
+    embeddingKind: ProductEmbeddingKind;
     sourceImageUrl?: string | null;
     imageBucketGroup?: string | null;
     imageObjectKey?: string | null;
