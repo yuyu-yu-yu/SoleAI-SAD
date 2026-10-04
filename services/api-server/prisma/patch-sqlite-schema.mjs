@@ -9,6 +9,7 @@ try {
   await ensureQueryImagePreprocessPaginationColumns();
   await ensureCandidateItemPaginationColumns();
   await ensureCandidatePaginationCursor();
+  await ensureProductImportChange();
   await normalizeProductCategoryScope();
   await ensureIndexes();
 } finally {
@@ -50,10 +51,31 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_sessionId_idx" ON "CandidatePaginationCursor"("sessionId")',
     'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_candidateSnapshotId_idx" ON "CandidatePaginationCursor"("candidateSnapshotId")',
     'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_expiresAt_idx" ON "CandidatePaginationCursor"("expiresAt")',
+    'CREATE INDEX IF NOT EXISTS "ProductImportChange_batchId_createdAt_idx" ON "ProductImportChange"("batchId", "createdAt")',
+    'CREATE INDEX IF NOT EXISTS "ProductImportChange_productId_idx" ON "ProductImportChange"("productId")',
   ];
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
   }
+}
+
+async function ensureProductImportChange() {
+  if (await tableExists('ProductImportChange')) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "ProductImportChange" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "batchId" TEXT NOT NULL,
+      "productId" TEXT NOT NULL,
+      "action" TEXT NOT NULL,
+      "beforeJson" TEXT NOT NULL DEFAULT '{}',
+      "afterJson" TEXT NOT NULL DEFAULT '{}',
+      "rolledBackAt" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "ProductImportChange_batchId_fkey"
+        FOREIGN KEY ("batchId") REFERENCES "ProductImportBatch" ("id")
+        ON DELETE RESTRICT ON UPDATE CASCADE
+    )
+  `);
 }
 
 async function normalizeProductCategoryScope() {

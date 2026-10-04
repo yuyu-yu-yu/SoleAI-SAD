@@ -325,6 +325,22 @@ model ProductImportBatch {
   createdAt      DateTime          @default(now())
   products       Product[]
   tagAudits      ProductTagAudit[]
+  changes        ProductImportChange[]
+}
+
+model ProductImportChange {
+  id           String             @id
+  batchId      String
+  productId    String
+  action       String
+  beforeJson   String             @default("{}")
+  afterJson    String             @default("{}")
+  rolledBackAt DateTime?
+  createdAt    DateTime           @default(now())
+  batch        ProductImportBatch @relation(fields: [batchId], references: [id])
+
+  @@index([batchId, createdAt])
+  @@index([productId])
 }
 
 model Product {

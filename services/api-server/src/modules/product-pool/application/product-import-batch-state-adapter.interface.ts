@@ -38,4 +38,9 @@ export interface ProductImportBatchStateAdapter {
     completedAt: string;
     progress: ProductImportProgressState;
   }): string;
+  buildRolledBackRaw(input: {
+    rawJson: string;
+    rolledBackAt: string;
+    result: Record<string, unknown>;
+  }): string;
 }
