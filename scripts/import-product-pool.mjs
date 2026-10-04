@@ -51,6 +51,7 @@ if (args.wait) {
     throw new Error('Import response did not include data.batchId.');
   }
   const batch = await waitForImportBatch(batchId);
+  assertBatchExpectations(batch);
   console.log(JSON.stringify({ productImportBatch: batch }, null, 2));
 }
 
@@ -198,6 +199,7 @@ async function waitForImportBatch(batchId) {
         failedCount: batch.failedCount,
         productCount: batch.productCount,
         productsWithEmbeddingCount: batch.productsWithEmbeddingCount,
+        embeddingCount: batch.embeddingCount,
       }),
     );
     if (terminalStatuses.has(batch.status)) return batch;
@@ -258,6 +260,8 @@ function parseArgs(argv) {
     else if (token === '--wait-attempts') parsed.waitAttempts = argv[++index];
     else if (token === '--wait-interval-ms') parsed.waitIntervalMs = argv[++index];
     else if (token === '--wait-transient-errors') parsed.waitTransientErrors = argv[++index];
+    else if (token === '--expect-embeddings-per-product') parsed.expectEmbeddingsPerProduct = argv[++index];
+    else if (token === '--fail-on-import-errors') parsed.failOnImportErrors = true;
     else if (token === '--dry-run') parsed.dryRun = true;
     else if (!parsed.file) parsed.file = token;
   }
@@ -272,6 +276,7 @@ Usage:
   node scripts/import-product-pool.mjs --file input.json --base-url http://localhost:3000 --out normalized.json
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait
+  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --fail-on-import-errors --expect-embeddings-per-product 2
 `);
 }
 
@@ -306,7 +311,18 @@ function trimTrailingSlash(value) {
 
 function normalizePlatform(value) {
   const platform = nonEmptyString(value)?.toLowerCase();
-  const supported = new Set(['taobao', 'tmall', 'jd', 'dewu', 'pdd', 'douyin', 'manual']);
+  const supported = new Set([
+    'taobao',
+    'tmall',
+    'jd',
+    'dewu',
+    'pdd',
+    'douyin',
+    'suning',
+    'vipshop',
+    'xianyu',
+    'manual',
+  ]);
   return platform && supported.has(platform) ? platform : 'manual';
 }
 
@@ -339,4 +355,40 @@ function nonEmptyString(value) {
 function numberArg(value, fallback) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function assertBatchExpectations(batch) {
+  const failedCount = numberField(batch.failedCount);
+  if (args.failOnImportErrors && failedCount > 0) {
+    throw new Error(`Import batch ${batch.batchId ?? batch.id ?? ''} finished with ${failedCount} failed item(s).`);
+  }
+
+  const expectedEmbeddingsPerProduct = numberArg(args.expectEmbeddingsPerProduct, 0);
+  if (expectedEmbeddingsPerProduct <= 0) return;
+
+  const productCount = numberField(batch.productCount);
+  const embeddingCount = numberField(batch.embeddingCount);
+  const expectedEmbeddingCount = productCount * expectedEmbeddingsPerProduct;
+  if (embeddingCount < expectedEmbeddingCount) {
+    throw new Error(
+      `Import batch ${batch.batchId ?? batch.id ?? ''} produced ${embeddingCount} embedding(s) for ${productCount} product(s); expected at least ${expectedEmbeddingCount}.`,
+    );
+  }
+
+  console.log(
+    JSON.stringify({
+      embeddingExpectation: {
+        productCount,
+        expectedEmbeddingsPerProduct,
+        expectedEmbeddingCount,
+        actualEmbeddingCount: embeddingCount,
+        ok: true,
+      },
+    }),
+  );
+}
+
+function numberField(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
 }
