@@ -24,7 +24,7 @@ export class StandardProductSourceTagAdapterService
         this.readString(attributes.normalizedCategory) ??
         item.categoryHint ??
         item.title,
-      'shoe',
+      'general',
     );
 
     const modelLine = this.readString(attributes.modelLine);
@@ -69,7 +69,7 @@ export class StandardProductSourceTagAdapterService
 
   buildTagFromProduct(product: ProductTagProductSource): ProductTagResult {
     return {
-      category: normalizeProductCategory(product.category, 'shoe'),
+      category: normalizeProductCategory(product.category, 'general'),
       brand: product.brand,
       modelLine: product.modelLine,
       colorFamily: product.colorFamily,
