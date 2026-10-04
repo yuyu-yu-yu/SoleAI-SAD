@@ -25,6 +25,7 @@ import {
   PRODUCT_IMAGE_EMBEDDING_ADAPTER,
   ProductEmbeddingKind,
   ProductImageEmbeddingAdapter,
+  ProductImageEmbeddingVariantInput,
 } from './product-image-embedding-adapter.interface';
 import {
   PRODUCT_IMAGE_CONTENT_ADAPTER,
@@ -95,6 +96,13 @@ interface ListBatchesInput {
   offset?: number;
   batchSource?: string;
   status?: string;
+}
+
+interface MainEmbeddingCreateResult {
+  embedding: EmbeddingResult;
+  embeddingKind: ProductEmbeddingKind;
+  imageRole: string;
+  qualityScore: number;
 }
 
 @Injectable()
@@ -1067,34 +1075,28 @@ export class ProductPoolService implements OnApplicationBootstrap {
         ? input.signedImageUrl
         : input.item.imageUrl ?? null;
 
-    for (const embeddingKind of this.productEmbeddingKinds()) {
-      try {
-        const embedding = imageUrl
-          ? await this.productImageEmbeddingAdapter.embedImageForVector({
-              imageUrl,
-              textHint: this.textHintForEmbeddingKind(embeddingKind, textHint),
-              tags,
-              role: 'product_main',
-              embeddingKind,
-              productId: input.productId,
-            })
-          : await this.textFallbackEmbedding({
-              embeddingKind,
-              textHint,
-              tags,
-            });
-        if (!embedding) continue;
+    const embeddings = await this.createMainEmbeddingResults({
+      productId: input.productId,
+      imageUrl,
+      textHint,
+      tags,
+      embeddingKinds: this.productEmbeddingKinds(),
+      auditStatus: 'embedding_image_failed',
+      auditMessage: 'PRODUCT_IMAGE_EMBEDDING_FAILED',
+    });
 
+    for (const item of embeddings) {
+      try {
         await this.prisma.productImageEmbedding.create({
           data: this.productImageEmbeddingAdapter.buildCreateData({
             productId: input.productId,
-            imageRole: 'main',
-            embeddingKind,
+            imageRole: item.imageRole,
+            embeddingKind: item.embeddingKind,
             sourceImageUrl: input.item.imageUrl ?? null,
             imageBucketGroup: input.storedImage?.bucketGroup ?? null,
             imageObjectKey: input.storedImage?.objectKey ?? null,
-            embedding,
-            qualityScore: imageUrl ? 1 : 0.4,
+            embedding: item.embedding,
+            qualityScore: item.qualityScore,
           }),
         });
       } catch (error) {
@@ -1102,9 +1104,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
           data: {
             id: createId('product_audit'),
             productId: input.productId,
-            status: `embedding_${embeddingKind}_failed`,
+            status: `embedding_${item.embeddingKind}_failed`,
             conflictJson: toJsonString({
-              embeddingKind,
+              embeddingKind: item.embeddingKind,
               message: error instanceof Error ? error.message : 'PRODUCT_EMBEDDING_FAILED',
             }),
           },
@@ -1232,20 +1234,19 @@ export class ProductPoolService implements OnApplicationBootstrap {
     };
     const created: EmbeddingResult[] = [];
     const mainImageUrl = await this.resolveProductImageUrl(product);
-    for (const embeddingKind of embeddingKinds) {
-      const mainEmbedding = await this.createMainEmbeddingForExistingProduct({
-        product,
-        imageUrl: mainImageUrl,
-        textHint: baseText,
-        tags,
-        embeddingKind,
-      });
-      if (!mainEmbedding) continue;
+    const mainEmbeddings = await this.createMainEmbeddingsForExistingProduct({
+      product,
+      imageUrl: mainImageUrl,
+      textHint: baseText,
+      tags,
+      embeddingKinds,
+    });
+    for (const mainEmbedding of mainEmbeddings) {
       await this.prisma.productImageEmbedding.create({
         data: this.productImageEmbeddingAdapter.buildCreateData({
           productId: product.id,
-          imageRole: 'main',
-          embeddingKind,
+          imageRole: mainEmbedding.imageRole,
+          embeddingKind: mainEmbedding.embeddingKind,
           sourceImageUrl: product.sourceImageUrl,
           imageBucketGroup: product.imageBucketGroup,
           imageObjectKey: product.imageObjectKey,
@@ -1339,59 +1340,117 @@ export class ProductPoolService implements OnApplicationBootstrap {
     return created;
   }
 
-  private async createMainEmbeddingForExistingProduct(input: {
+  private async createMainEmbeddingsForExistingProduct(input: {
     product: Product;
     imageUrl: string | null;
     textHint: string;
     tags: Record<string, unknown>;
-    embeddingKind: ProductEmbeddingKind;
-  }): Promise<{ embedding: EmbeddingResult; qualityScore: number } | null> {
+    embeddingKinds: ProductEmbeddingKind[];
+  }): Promise<MainEmbeddingCreateResult[]> {
+    return this.createMainEmbeddingResults({
+      productId: input.product.id,
+      imageUrl: input.imageUrl,
+      textHint: input.textHint,
+      tags: input.tags,
+      embeddingKinds: input.embeddingKinds,
+      auditStatus: 'embedding_image_rebuild_failed',
+      auditMessage: 'PRODUCT_IMAGE_EMBEDDING_REBUILD_FAILED',
+    });
+  }
+
+  private async createMainEmbeddingResults(input: {
+    productId: string;
+    imageUrl: string | null;
+    textHint: string;
+    tags: Record<string, unknown>;
+    embeddingKinds: ProductEmbeddingKind[];
+    auditStatus: string;
+    auditMessage: string;
+  }): Promise<MainEmbeddingCreateResult[]> {
     if (input.imageUrl) {
       try {
-        return {
-          embedding: await this.productImageEmbeddingAdapter.embedImageForVector({
-            imageUrl: input.imageUrl,
-            textHint: this.textHintForEmbeddingKind(
-              input.embeddingKind,
-              input.textHint,
-            ),
-            tags: input.tags,
-            role: 'product_main',
-            embeddingKind: input.embeddingKind,
-            productId: input.product.id,
-          }),
-          qualityScore: 1,
-        };
+        const variants = this.mainImageEmbeddingVariants(
+          input.embeddingKinds,
+          input.textHint,
+        );
+        return (await this.productImageEmbeddingAdapter.embedImageVariantsForVector({
+          imageUrl: input.imageUrl,
+          tags: input.tags,
+          role: 'product_main',
+          productId: input.productId,
+          variants,
+        })).map((embedding) => {
+          const embeddingKind = embedding.embeddingKind ?? 'multimodal';
+          return {
+            embedding,
+            embeddingKind,
+            imageRole: this.mainImageRoleForEmbeddingKind(embeddingKind),
+            qualityScore: 1,
+          };
+        });
       } catch (error) {
         await this.prisma.productTagAudit.create({
           data: {
             id: createId('product_audit'),
-            productId: input.product.id,
-            status: 'embedding_image_rebuild_failed',
+            productId: input.productId,
+            status: input.auditStatus,
             conflictJson: toJsonString({
-              embeddingKind: input.embeddingKind,
-              message: error instanceof Error ? error.message : 'PRODUCT_IMAGE_EMBEDDING_REBUILD_FAILED',
+              embeddingKinds: input.embeddingKinds,
+              message: error instanceof Error ? error.message : input.auditMessage,
             }),
           },
         });
       }
     }
 
-    return this.textFallbackEmbedding({
-      embeddingKind: input.embeddingKind,
+    return this.createMainTextFallbackEmbeddings({
+      imageUrl: input.imageUrl,
       textHint: input.textHint,
-      tags: {
-        ...input.tags,
-        embeddingFallback: input.imageUrl ? 'image_embedding_failed' : 'image_url_missing',
-      },
-    }).then((embedding) =>
-      embedding
-        ? {
-            embedding,
-            qualityScore: input.imageUrl ? 0.45 : 0.4,
-          }
-        : null,
-    );
+      tags: input.tags,
+      embeddingKinds: input.embeddingKinds,
+    });
+  }
+
+  private mainImageEmbeddingVariants(
+    embeddingKinds: ProductEmbeddingKind[],
+    textHint: string,
+  ): ProductImageEmbeddingVariantInput[] {
+    return embeddingKinds.map((embeddingKind) => ({
+      variant: embeddingKind === 'visual' ? 'image_only' : 'image_with_tags',
+      embeddingKind,
+      textHint: this.textHintForEmbeddingKind(embeddingKind, textHint),
+    }));
+  }
+
+  private mainImageRoleForEmbeddingKind(embeddingKind: ProductEmbeddingKind) {
+    return embeddingKind === 'visual' ? 'main_image_only' : 'main_image_with_tags';
+  }
+
+  private async createMainTextFallbackEmbeddings(input: {
+    imageUrl: string | null;
+    textHint: string;
+    tags: Record<string, unknown>;
+    embeddingKinds: ProductEmbeddingKind[];
+  }): Promise<MainEmbeddingCreateResult[]> {
+    const created: MainEmbeddingCreateResult[] = [];
+    for (const embeddingKind of input.embeddingKinds) {
+      const embedding = await this.textFallbackEmbedding({
+        embeddingKind,
+        textHint: input.textHint,
+        tags: {
+          ...input.tags,
+          embeddingFallback: input.imageUrl ? 'image_embedding_failed' : 'image_url_missing',
+        },
+      });
+      if (!embedding) continue;
+      created.push({
+        embedding,
+        embeddingKind,
+        imageRole: 'main_text_fallback',
+        qualityScore: input.imageUrl ? 0.45 : 0.4,
+      });
+    }
+    return created;
   }
 
   private async resolveProductImageUrl(product: Product) {

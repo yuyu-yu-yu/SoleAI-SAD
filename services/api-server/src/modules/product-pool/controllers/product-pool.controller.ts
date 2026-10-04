@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
@@ -11,6 +12,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ok } from '../../../common/dto/api-response.dto';
+import {
+  ExtractSubjectDebugOptions,
+  LocalGpuImagePreprocessorService,
+} from '../application/local-gpu-image-preprocessor.service';
 import { ProductPoolService } from '../application/product-pool.service';
 import { ImportProductsDto } from '../dto/import-products.dto';
 
@@ -19,6 +24,7 @@ export class ProductPoolController {
   constructor(
     private readonly productPoolService: ProductPoolService,
     private readonly config: ConfigService,
+    private readonly localGpuImagePreprocessor: LocalGpuImagePreprocessorService,
   ) {}
 
   @Post('import')
@@ -33,6 +39,36 @@ export class ProductPoolController {
   @Get('stats')
   async getStats() {
     return ok(await this.productPoolService.getStats());
+  }
+
+  @Post('debug/image-preprocess')
+  async debugImagePreprocess(
+    @Headers('x-maintenance-token') maintenanceToken: string | undefined,
+    @Body()
+    body: {
+      imageBase64?: string;
+      imageUrl?: string;
+      role?: 'query' | 'product_main' | 'product_style';
+      tags?: Record<string, unknown>;
+      debugOptions?: ExtractSubjectDebugOptions;
+    },
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
+    const imageBase64 = this.cleanOptionalString(body?.imageBase64);
+    const imageUrl = this.cleanOptionalString(body?.imageUrl);
+    if (!imageBase64 && !imageUrl) {
+      throw new BadRequestException('IMAGE_BASE64_OR_IMAGE_URL_REQUIRED');
+    }
+
+    return ok(
+      await this.localGpuImagePreprocessor.previewSubject({
+        imageBase64,
+        imageUrl,
+        role: this.parseImageEmbeddingRole(body?.role),
+        tags: this.asRecord(body?.tags),
+        debugOptions: this.normalizeExtractDebugOptions(body?.debugOptions),
+      }),
+    );
   }
 
   @Post('embeddings/rebuild')
@@ -202,5 +238,60 @@ export class ProductPoolController {
     if (value === 'true') return true;
     if (value === 'false') return false;
     return undefined;
+  }
+
+  private parseImageEmbeddingRole(value?: string) {
+    if (value === 'query' || value === 'product_style') return value;
+    return 'product_main';
+  }
+
+  private normalizeExtractDebugOptions(value?: ExtractSubjectDebugOptions) {
+    const input = this.asRecord(value) as ExtractSubjectDebugOptions;
+    const detectionClasses =
+      typeof input.detectionClasses === 'string'
+        ? input.detectionClasses
+        : Array.isArray(input.detectionClasses)
+          ? input.detectionClasses.map((item) => String(item)).filter(Boolean)
+          : undefined;
+    const squarePadColor = Array.isArray(input.squarePadColor)
+      ? input.squarePadColor.slice(0, 3).map((item) => this.clampInteger(item, 0, 255))
+      : undefined;
+    const manualBboxNorm = Array.isArray(input.manualBboxNorm)
+      ? input.manualBboxNorm.slice(0, 4).map((item) => this.clampNumber(item, 0, 1))
+      : undefined;
+
+    return {
+      detectionClasses,
+      detectionConf: this.clampNumber(input.detectionConf, 0, 1),
+      cropPadding: this.clampNumber(input.cropPadding, 0, 1),
+      squarePadColor: squarePadColor?.length === 3 ? squarePadColor : undefined,
+      manualBboxNorm:
+        manualBboxNorm?.length === 4 && manualBboxNorm.every((item) => item !== undefined)
+          ? (manualBboxNorm as number[])
+          : undefined,
+    };
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
+  private cleanOptionalString(value: unknown) {
+    return typeof value === 'string' && value.trim().length > 0
+      ? value.trim()
+      : undefined;
+  }
+
+  private clampNumber(value: unknown, min: number, max: number) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+    return Math.min(max, Math.max(min, value));
+  }
+
+  private clampInteger(value: unknown, min: number, max: number) {
+    const parsed = typeof value === 'number' ? Math.round(value) : Number(value);
+    if (!Number.isFinite(parsed)) return min;
+    return Math.min(max, Math.max(min, parsed));
   }
 }
