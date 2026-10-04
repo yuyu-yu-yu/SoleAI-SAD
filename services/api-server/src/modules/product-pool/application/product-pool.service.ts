@@ -22,6 +22,11 @@ import {
   ProductBatchViewAdapter,
 } from './product-batch-view-adapter.interface';
 import {
+  PRODUCT_BATCH_QUALITY_ADAPTER,
+  ProductBatchQualityAdapter,
+  ProductBatchQualityProduct,
+} from './product-batch-quality-adapter.interface';
+import {
   PRODUCT_IMAGE_EMBEDDING_ADAPTER,
   ProductEmbeddingKind,
   ProductImageEmbeddingAdapter,
@@ -62,6 +67,10 @@ import {
   PRODUCT_IMPORT_BATCH_STATE_ADAPTER,
   ProductImportBatchStateAdapter,
 } from './product-import-batch-state-adapter.interface';
+import {
+  PRODUCT_IMPORT_CHANGE_ADAPTER,
+  ProductImportChangeAdapter,
+} from './product-import-change-adapter.interface';
 import {
   PRODUCT_UPDATE_ADAPTER,
   ProductUpdateAdapter,
@@ -116,6 +125,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
     private readonly annSearch: AnnSearchPort,
     @Inject(PRODUCT_BATCH_VIEW_ADAPTER)
     private readonly productBatchViewAdapter: ProductBatchViewAdapter,
+    @Inject(PRODUCT_BATCH_QUALITY_ADAPTER)
+    private readonly productBatchQualityAdapter: ProductBatchQualityAdapter,
     @Inject(OBJECT_STORAGE_ADAPTER)
     private readonly storage: StorageAdapter,
     @Inject(EMBEDDING_PROVIDER)
@@ -136,6 +147,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
     private readonly productImportAdapter: ProductImportAdapter,
     @Inject(PRODUCT_IMPORT_BATCH_STATE_ADAPTER)
     private readonly productImportBatchStateAdapter: ProductImportBatchStateAdapter,
+    @Inject(PRODUCT_IMPORT_CHANGE_ADAPTER)
+    private readonly productImportChangeAdapter: ProductImportChangeAdapter,
     @Inject(PRODUCT_UPDATE_ADAPTER)
     private readonly productUpdateAdapter: ProductUpdateAdapter,
     @Inject(PRODUCT_VIEW_ADAPTER)
@@ -192,6 +205,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       multimodalEmbeddingProducts,
       embeddingGroups,
       categoryGroups,
+      platformGroups,
+      tagStatusGroups,
       batches,
     ] = await Promise.all([
       this.prisma.product.count(),
@@ -211,6 +226,14 @@ export class ProductPoolService implements OnApplicationBootstrap {
         by: ['category'],
         _count: { _all: true },
       }),
+      this.prisma.product.groupBy({
+        by: ['platform'],
+        _count: { _all: true },
+      }),
+      this.prisma.product.groupBy({
+        by: ['tagStatus'],
+        _count: { _all: true },
+      }),
       this.prisma.productImportBatch.findMany({
         orderBy: { createdAt: 'desc' },
         take: 10,
@@ -224,12 +247,32 @@ export class ProductPoolService implements OnApplicationBootstrap {
       embeddingCoverage: {
         visualProducts: visualEmbeddingProducts,
         multimodalProducts: multimodalEmbeddingProducts,
+        visualRate:
+          totalProducts > 0
+            ? Number((visualEmbeddingProducts / totalProducts).toFixed(4))
+            : 0,
+        multimodalRate:
+          totalProducts > 0
+            ? Number((multimodalEmbeddingProducts / totalProducts).toFixed(4))
+            : 0,
       },
       embeddingGroups,
       categoryGroups: categoryGroups
         .map((group) => ({
           category: group.category,
           normalizedCategory: normalizeProductCategory(group.category, 'general'),
+          count: group._count._all,
+        }))
+        .sort((a, b) => b.count - a.count),
+      platformGroups: platformGroups
+        .map((group) => ({
+          platform: group.platform,
+          count: group._count._all,
+        }))
+        .sort((a, b) => b.count - a.count),
+      tagStatusGroups: tagStatusGroups
+        .map((group) => ({
+          status: group.tagStatus,
           count: group._count._all,
         }))
         .sort((a, b) => b.count - a.count),
@@ -405,6 +448,241 @@ export class ProductPoolService implements OnApplicationBootstrap {
         })),
       ),
       products: products.map((product) => this.productViewAdapter.toListItem(product)),
+    };
+  }
+
+  async getImportBatchQuality(batchId: string) {
+    const batch = await this.prisma.productImportBatch.findUnique({
+      where: { id: batchId },
+    });
+    if (!batch) throw new NotFoundException('PRODUCT_IMPORT_BATCH_NOT_FOUND');
+
+    const [products, audits, changes] = await Promise.all([
+      this.prisma.product.findMany({
+        where: { importBatchId: batchId },
+        select: {
+          tagStatus: true,
+          productUrl: true,
+          sourceImageUrl: true,
+          imagePublicUrl: true,
+          imageBucketGroup: true,
+          imageObjectKey: true,
+          embeddings: {
+            select: { embeddingKind: true },
+          },
+        },
+      }),
+      this.prisma.productTagAudit.findMany({
+        where: { importBatchId: batchId },
+        select: {
+          status: true,
+          conflictJson: true,
+        },
+      }),
+      this.prisma.productImportChange.findMany({
+        where: { batchId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
+          productId: true,
+          afterJson: true,
+        },
+      }),
+    ]);
+
+    const snapshotProducts = new Map<string, ProductBatchQualityProduct>();
+    for (const change of changes) {
+      if (snapshotProducts.has(change.productId)) continue;
+      const snapshotProduct = this.productImportChangeAdapter.toQualityProduct(
+        change.afterJson,
+      );
+      if (snapshotProduct) {
+        snapshotProducts.set(change.productId, snapshotProduct);
+      }
+    }
+
+    return this.productBatchQualityAdapter.buildReport({
+      batch,
+      products:
+        snapshotProducts.size > 0
+          ? [...snapshotProducts.values()]
+          : products,
+      audits,
+    });
+  }
+
+  async rollbackImportBatch(
+    batchId: string,
+    options: { dryRun?: boolean } = {},
+  ) {
+    const batch = await this.prisma.productImportBatch.findUnique({
+      where: { id: batchId },
+    });
+    if (!batch) throw new NotFoundException('PRODUCT_IMPORT_BATCH_NOT_FOUND');
+    if (['queued', 'processing'].includes(batch.status)) {
+      throw new BadRequestException('PRODUCT_IMPORT_BATCH_ROLLBACK_BUSY');
+    }
+
+    const changes = await this.prisma.productImportChange.findMany({
+      where: {
+        batchId,
+        rolledBackAt: null,
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    if (changes.length === 0) {
+      throw new BadRequestException('PRODUCT_IMPORT_BATCH_ROLLBACK_UNAVAILABLE');
+    }
+
+    const productIds = [...new Set(changes.map((change) => change.productId))];
+    const currentProducts = await this.prisma.product.findMany({
+      where: { id: { in: productIds } },
+      select: { id: true, importBatchId: true, title: true },
+    });
+    const currentById = new Map(
+      currentProducts.map((product) => [product.id, product]),
+    );
+    const conflicts = changes
+      .filter((change) => {
+        const current = currentById.get(change.productId);
+        return current ? current.importBatchId !== batchId : change.action !== 'created';
+      })
+      .map((change) => ({
+        changeId: change.id,
+        productId: change.productId,
+        action: change.action,
+        reason: currentById.has(change.productId)
+          ? 'PRODUCT_CHANGED_BY_LATER_BATCH'
+          : 'PRODUCT_MISSING',
+      }));
+
+    const preview = {
+      batchId,
+      batchSource: batch.batchSource,
+      changeCount: changes.length,
+      createdChangeCount: changes.filter((change) => change.action === 'created')
+        .length,
+      updatedChangeCount: changes.filter((change) => change.action === 'updated')
+        .length,
+      affectedProductCount: productIds.length,
+      conflictCount: conflicts.length,
+      conflicts,
+    };
+    if (options.dryRun) {
+      return {
+        dryRun: true,
+        ...preview,
+      };
+    }
+    if (conflicts.length > 0) {
+      throw new BadRequestException({
+        code: 'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
+        ...preview,
+      });
+    }
+
+    const rolledBackAt = new Date();
+    const result = await this.prisma.$transaction(async (tx) => {
+      let deletedProductCount = 0;
+      let restoredProductCount = 0;
+      let restoredEmbeddingCount = 0;
+
+      for (const change of changes) {
+        const current = await tx.product.findUnique({
+          where: { id: change.productId },
+          select: { id: true, importBatchId: true },
+        });
+
+        if (change.action === 'created') {
+          if (!current) {
+            await tx.productImportChange.update({
+              where: { id: change.id },
+              data: { rolledBackAt },
+            });
+            continue;
+          }
+          if (current.importBatchId !== batchId) {
+            throw new BadRequestException(
+              'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
+            );
+          }
+          await tx.productImageEmbedding.deleteMany({
+            where: { productId: change.productId },
+          });
+          await tx.productTagAudit.deleteMany({
+            where: { productId: change.productId },
+          });
+          await tx.product.delete({
+            where: { id: change.productId },
+          });
+          deletedProductCount += 1;
+        } else {
+          if (!current || current.importBatchId !== batchId) {
+            throw new BadRequestException(
+              'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
+            );
+          }
+          const snapshot = this.productImportChangeAdapter.deserializeSnapshot(
+            change.beforeJson,
+          );
+          if (!snapshot) {
+            throw new BadRequestException(
+              'PRODUCT_IMPORT_CHANGE_SNAPSHOT_INVALID',
+            );
+          }
+          await tx.productImageEmbedding.deleteMany({
+            where: { productId: change.productId },
+          });
+          await tx.productTagAudit.deleteMany({
+            where: {
+              productId: change.productId,
+              importBatchId: batchId,
+            },
+          });
+          await tx.product.update({
+            where: { id: change.productId },
+            data: snapshot.productData,
+          });
+          for (const embedding of snapshot.embeddings) {
+            await tx.productImageEmbedding.create({ data: embedding });
+          }
+          restoredProductCount += 1;
+          restoredEmbeddingCount += snapshot.embeddings.length;
+        }
+
+        await tx.productImportChange.update({
+          where: { id: change.id },
+          data: { rolledBackAt },
+        });
+      }
+
+      const rollbackResult = {
+        deletedProductCount,
+        restoredProductCount,
+        restoredEmbeddingCount,
+        rolledBackChangeCount: changes.length,
+      };
+      await tx.productTagAudit.deleteMany({
+        where: { importBatchId: batchId },
+      });
+      await tx.productImportBatch.update({
+        where: { id: batchId },
+        data: {
+          status: 'rolled_back',
+          rawJson: this.productImportBatchStateAdapter.buildRolledBackRaw({
+            rawJson: batch.rawJson,
+            rolledBackAt: rolledBackAt.toISOString(),
+            result: rollbackResult,
+          }),
+        },
+      });
+      return rollbackResult;
+    });
+
+    return {
+      dryRun: false,
+      ...preview,
+      ...result,
+      rolledBackAt: rolledBackAt.toISOString(),
     };
   }
 
@@ -638,6 +916,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
         });
       }
       if (batchIds.length > 0) {
+        await tx.productImportChange.deleteMany({
+          where: { batchId: { in: batchIds } },
+        });
         await tx.productTagAudit.deleteMany({
           where: { importBatchId: { in: batchIds } },
         });
@@ -888,6 +1169,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     totalCount: number;
     succeededCount: number;
     failedCount: number;
+    rawJson: string;
     createdAt: Date;
   }) {
     const [
@@ -895,6 +1177,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       searchableProductCount,
       productsWithEmbeddingCount,
       embeddingCount,
+      changeCount,
+      pendingRollbackChangeCount,
     ] = await Promise.all([
       this.prisma.product.count({ where: { importBatchId: batch.id } }),
       this.prisma.product.count({
@@ -906,6 +1190,12 @@ export class ProductPoolService implements OnApplicationBootstrap {
       this.prisma.productImageEmbedding.count({
         where: { product: { importBatchId: batch.id } },
       }),
+      this.prisma.productImportChange.count({
+        where: { batchId: batch.id },
+      }),
+      this.prisma.productImportChange.count({
+        where: { batchId: batch.id, rolledBackAt: null },
+      }),
     ]);
 
     return this.productBatchViewAdapter.toBatchSummary(batch, {
@@ -913,6 +1203,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       searchableProductCount,
       productsWithEmbeddingCount,
       embeddingCount,
+      changeCount,
+      pendingRollbackChangeCount,
     });
   }
 
@@ -1001,6 +1293,26 @@ export class ProductPoolService implements OnApplicationBootstrap {
       consensus,
       tagStatus: consensus.accepted ? 'verified' : 'review_needed',
     });
+    const existingEmbeddings = existingProduct
+      ? await this.prisma.productImageEmbedding.findMany({
+          where: { productId: existingProduct.id },
+        })
+      : [];
+    const changeId = createId('product_change');
+    await this.prisma.productImportChange.create({
+      data: this.productImportChangeAdapter.buildChangeCreateData({
+        changeId,
+        batchId,
+        productId,
+        action: existingProduct ? 'updated' : 'created',
+        beforeJson: existingProduct
+          ? this.productImportChangeAdapter.serializeSnapshot(
+              existingProduct,
+              existingEmbeddings,
+            )
+          : '{}',
+      }),
+    });
 
     if (existingProduct) {
       await this.prisma.productImageEmbedding.deleteMany({
@@ -1032,6 +1344,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
 
     if (consensus.accepted) {
       await this.createPrimaryImageEmbedding({
+        batchId,
         productId: product.id,
         item,
         tag: consensus.tag,
@@ -1039,9 +1352,27 @@ export class ProductPoolService implements OnApplicationBootstrap {
         signedImageUrl,
       });
       await this.createStyleImageEmbeddings({
+        batchId,
         productId: product.id,
         item,
         tag: consensus.tag,
+      });
+    }
+    const importedProduct = await this.prisma.product.findUnique({
+      where: { id: product.id },
+    });
+    const importedEmbeddings = await this.prisma.productImageEmbedding.findMany({
+      where: { productId: product.id },
+    });
+    if (importedProduct) {
+      await this.prisma.productImportChange.update({
+        where: { id: changeId },
+        data: {
+          afterJson: this.productImportChangeAdapter.buildAfterJson(
+            importedProduct,
+            importedEmbeddings,
+          ),
+        },
       });
     }
 
@@ -1052,6 +1383,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   private async createPrimaryImageEmbedding(input: {
+    batchId: string;
     productId: string;
     item: ProductImportItemDto;
     tag: ProductTagResult;
@@ -1103,6 +1435,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
         await this.prisma.productTagAudit.create({
           data: {
             id: createId('product_audit'),
+            importBatchId: input.batchId,
             productId: input.productId,
             status: `embedding_${item.embeddingKind}_failed`,
             conflictJson: toJsonString({
@@ -1116,6 +1449,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   private async createStyleImageEmbeddings(input: {
+    batchId: string;
     productId: string;
     item: ProductImportItemDto;
     tag: ProductTagResult;
@@ -1188,6 +1522,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
             await this.prisma.productTagAudit.create({
               data: {
                 id: createId('product_audit'),
+                importBatchId: input.batchId,
                 productId: input.productId,
                 status: `style_embedding_${embeddingKind}_failed`,
                 conflictJson: toJsonString({
@@ -1203,6 +1538,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
         await this.prisma.productTagAudit.create({
           data: {
             id: createId('product_audit'),
+            importBatchId: input.batchId,
             productId: input.productId,
             status: 'style_embedding_failed',
             conflictJson: toJsonString({

@@ -9,6 +9,8 @@ export interface ProductBatchCounts {
   searchableProductCount: number;
   productsWithEmbeddingCount: number;
   embeddingCount: number;
+  changeCount: number;
+  pendingRollbackChangeCount: number;
 }
 
 export interface ProductBatchAuditStatusRow {
@@ -27,6 +29,7 @@ export interface ProductBatchViewAdapter {
       | 'totalCount'
       | 'succeededCount'
       | 'failedCount'
+      | 'rawJson'
       | 'createdAt'
     >,
     counts: ProductBatchCounts,
