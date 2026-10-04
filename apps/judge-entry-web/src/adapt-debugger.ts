@@ -78,6 +78,50 @@ interface DebugControls {
 }
 
 const tokenStorageKey = 'shopping-assistant-adapt-debugger-token';
+const defaultDetectionClasses = [
+  'shoe',
+  'sneaker',
+  'boot',
+  'sandal',
+  'camera',
+  'headphones',
+  'earphones',
+  'earbuds',
+  'headset',
+  'watch',
+  'smartwatch',
+  'cell phone',
+  'mobile phone',
+  'smartphone',
+  'laptop',
+  'computer',
+  'tablet',
+  'keyboard',
+  'computer keyboard',
+  'computer mouse',
+  'mouse',
+  'electronics',
+  'digital device',
+  'clothing',
+  'shirt',
+  't-shirt',
+  'pants',
+  'jacket',
+  'coat',
+  'dress',
+  'uniform',
+  'food',
+  'snack',
+  'drink',
+  'beverage',
+  'bottle',
+  'can',
+  'box',
+  'package',
+  'product',
+  'object',
+  'container',
+].join(',');
 
 export function renderAdaptDebugger(root: HTMLElement) {
   root.className = 'adapt-debugger-page';
@@ -122,7 +166,7 @@ export function renderAdaptDebugger(root: HTMLElement) {
 
         <label>
           检测类别
-          <input id="adapt-classes" value="shoe,sneaker,boot,sandal">
+          <input id="adapt-classes" value="${defaultDetectionClasses}">
         </label>
 
         <label>
@@ -176,7 +220,7 @@ export function renderAdaptDebugger(root: HTMLElement) {
         <div class="adapt-debugger__row">
           <label>
             最多处理
-            <input id="adapt-batch-limit" type="number" min="1" max="1000" value="80">
+            <input id="adapt-batch-limit" type="number" min="1" max="1000" value="1000">
           </label>
           <label>
             并发数
@@ -567,7 +611,10 @@ async function runBatch(
   controls.batchStopButton.disabled = true;
   setBatchSummary(
     controls,
-    shouldStop() ? `已停止。${batchProgressText(items)}` : `完成。${batchProgressText(items)}`,
+    [
+      shouldStop() ? `已停止。${batchProgressText(items)}` : `完成。${batchProgressText(items)}`,
+      batchFailureHint(items),
+    ].filter(Boolean).join('。'),
     batchTone(items),
   );
 }
@@ -777,6 +824,22 @@ function batchProgressText(items: BatchResultItem[]) {
   const fallback = items.filter((item) => item.result?.usedOriginalImage).length;
   const detected = items.filter((item) => item.result && !item.result.usedOriginalImage).length;
   return `完成 ${done}/${items.length}，检测成功 ${detected}，回退原图 ${fallback}，失败 ${errors}`;
+}
+
+function batchFailureHint(items: BatchResultItem[]) {
+  const messages = new Map<string, number>();
+  for (const item of items) {
+    if (item.status !== 'error' || !item.error) continue;
+    const normalized = item.error.replace(/\s+/g, ' ').trim();
+    messages.set(normalized, (messages.get(normalized) ?? 0) + 1);
+  }
+  if (messages.size === 0) return '';
+  const summary = [...messages.entries()]
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 3)
+    .map(([message, count]) => `${message} x${count}`)
+    .join('；');
+  return `失败原因：${summary}`;
 }
 
 function batchTone(items: BatchResultItem[]): Tone {

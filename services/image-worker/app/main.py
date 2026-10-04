@@ -281,7 +281,7 @@ class ModelRegistry:
                 return classes
         raw = os.getenv(
             "IMAGE_WORKER_DETECTION_CLASSES",
-            "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device",
+            "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device,clothing,shirt,t-shirt,pants,jacket,coat,dress,uniform,food,snack,drink,beverage,bottle,can,box,package,product,object,container",
         )
         return [item.strip() for item in raw.split(",") if item.strip()]
 
