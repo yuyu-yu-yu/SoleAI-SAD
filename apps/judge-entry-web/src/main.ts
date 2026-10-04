@@ -155,6 +155,7 @@ app.innerHTML = `
         <p class="eyebrow">SoleAI Search Debug</p>
         <h1>图片搜索链路诊断台</h1>
       </div>
+      <a class="ops-entry-link" href="/product-pool.html">商品池运维中心</a>
       <label class="api-field">
         <span>API Base</span>
         <input id="apiBase" value="${escapeHtml(defaultApiBase)}" spellcheck="false" />
