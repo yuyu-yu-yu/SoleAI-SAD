@@ -229,7 +229,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       categoryGroups: categoryGroups
         .map((group) => ({
           category: group.category,
-          normalizedCategory: normalizeProductCategory(group.category, 'shoe'),
+          normalizedCategory: normalizeProductCategory(group.category, 'general'),
           count: group._count._all,
         }))
         .sort((a, b) => b.count - a.count),
@@ -984,7 +984,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       brandHint: item.brandHint,
       categoryHint:
         sourceTag?.category ??
-        normalizeProductCategory(item.categoryHint ?? item.title, 'shoe'),
+        normalizeProductCategory(item.categoryHint ?? item.title, 'general'),
       imageUrl: signedImageUrl ?? item.imageUrl ?? null,
       rawPayload: item.rawPayload,
     };
@@ -1709,7 +1709,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     const conflict: Record<string, unknown> = {};
     const accepted = modelA.confidence >= 0.25;
     const tag = {
-      category: normalizeProductCategory(modelA.category, 'shoe'),
+      category: normalizeProductCategory(modelA.category, 'general'),
       brand: modelA.brand,
       modelLine: modelA.modelLine,
       colorFamily: modelA.colorFamily,
