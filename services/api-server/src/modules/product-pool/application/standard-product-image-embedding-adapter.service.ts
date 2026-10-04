@@ -9,8 +9,10 @@ import {
   ImageEmbeddingPreprocessor,
 } from './image-embedding-preprocessor.interface';
 import {
+  ProductEmbeddingKind,
   ProductImageEmbeddingAdapter,
   ProductImageEmbeddingResult,
+  ProductImageEmbeddingVariantInput,
 } from './product-image-embedding-adapter.interface';
 
 @Injectable()
@@ -31,6 +33,35 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
     productId?: string | null;
     styleId?: string | null;
   }): Promise<ProductImageEmbeddingResult> {
+    const [result] = await this.embedImageVariantsForVector({
+      imageUrl: input.imageUrl,
+      tags: input.tags,
+      role: input.role,
+      productId: input.productId,
+      styleId: input.styleId,
+      variants: [
+        {
+          variant: 'default',
+          embeddingKind: input.embeddingKind,
+          textHint: input.textHint,
+        },
+      ],
+    });
+
+    if (!result) {
+      throw new Error('PRODUCT_IMAGE_EMBEDDING_VARIANT_MISSING');
+    }
+    return result;
+  }
+
+  async embedImageVariantsForVector(input: {
+    imageUrl: string;
+    tags: Record<string, unknown>;
+    role: 'query' | 'product_main' | 'product_style';
+    productId?: string | null;
+    styleId?: string | null;
+    variants: ProductImageEmbeddingVariantInput[];
+  }): Promise<ProductImageEmbeddingResult[]> {
     const preprocessed = await this.imagePreprocessor.preprocess({
       imageUrl: input.imageUrl,
       role: input.role,
@@ -39,20 +70,30 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
       tags: input.tags,
     });
 
-    const embedding = await this.embeddingProvider.embedImage({
-      imageUrl: preprocessed.embeddingImageUrl,
-      textHint: input.embeddingKind === 'visual' ? undefined : input.textHint ?? undefined,
-      tags: {
-        ...input.tags,
-        embeddingKind: input.embeddingKind,
-        embeddingPreprocess: this.toPreprocessMetadata(preprocessed),
-      },
-    });
+    const preprocessMetadata = this.toPreprocessMetadata(preprocessed);
+    const results: ProductImageEmbeddingResult[] = [];
+    for (const variant of input.variants) {
+      const embedding = await this.embeddingProvider.embedImage({
+        imageUrl: preprocessed.embeddingImageUrl,
+        textHint: variant.textHint ?? undefined,
+        tags: {
+          ...input.tags,
+          ...(variant.tags ?? {}),
+          embeddingKind: variant.embeddingKind,
+          embeddingVariant: variant.variant,
+          embeddingPreprocess: preprocessMetadata,
+        },
+      });
 
-    return {
-      ...embedding,
-      preprocess: preprocessed,
-    };
+      results.push({
+        ...embedding,
+        preprocess: preprocessed,
+        variant: variant.variant,
+        embeddingKind: variant.embeddingKind,
+      });
+    }
+
+    return results;
   }
 
   toPreprocessMetadata(preprocess: ImageEmbeddingPreprocessResult): Record<string, unknown> {
@@ -66,7 +107,12 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
   toOptionalPreprocessMetadata(
     embedding: EmbeddingResult | ProductImageEmbeddingResult,
   ): Record<string, unknown> {
-    if ('preprocess' in embedding) return this.toPreprocessMetadata(embedding.preprocess);
+    if ('preprocess' in embedding) {
+      return {
+        ...this.toPreprocessMetadata(embedding.preprocess),
+        embeddingVariant: embedding.variant ?? 'default',
+      };
+    }
     return {
       strategy: 'text_embedding_no_image',
       usedOriginalImage: true,
@@ -77,8 +123,8 @@ export class StandardProductImageEmbeddingAdapterService implements ProductImage
   buildCreateData(input: {
     productId: string;
     styleId?: string | null;
-    imageRole: 'main' | 'style';
-    embeddingKind: 'visual' | 'multimodal';
+    imageRole: string;
+    embeddingKind: ProductEmbeddingKind;
     sourceImageUrl?: string | null;
     imageBucketGroup?: string | null;
     imageObjectKey?: string | null;

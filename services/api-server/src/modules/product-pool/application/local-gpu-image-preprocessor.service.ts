@@ -9,7 +9,7 @@ import {
 } from './image-embedding-preprocessor.interface';
 import { LocalImageWorkerClientService } from './local-image-worker-client.service';
 
-interface ExtractSubjectResponse {
+export interface ExtractSubjectResponse {
   strategy: string;
   usedOriginalImage: boolean;
   confidence: number;
@@ -20,6 +20,14 @@ interface ExtractSubjectResponse {
   croppedImageBase64: string;
   contentType: string;
   metadata: Record<string, unknown>;
+}
+
+export interface ExtractSubjectDebugOptions {
+  detectionClasses?: string[] | string | null;
+  detectionConf?: number | null;
+  cropPadding?: number | null;
+  squarePadColor?: number[] | null;
+  manualBboxNorm?: number[] | null;
 }
 
 @Injectable()
@@ -87,6 +95,28 @@ export class LocalGpuImagePreprocessorService implements ImageEmbeddingPreproces
         },
       },
     };
+  }
+
+  async previewSubject(input: {
+    imageUrl?: string | null;
+    imageBase64?: string | null;
+    localImagePath?: string | null;
+    role?: ImageEmbeddingPreprocessInput['role'];
+    productId?: string | null;
+    styleId?: string | null;
+    tags?: Record<string, unknown>;
+    debugOptions?: ExtractSubjectDebugOptions | null;
+  }): Promise<ExtractSubjectResponse> {
+    return this.worker.post<ExtractSubjectResponse>('/v1/images/extract-subject', {
+      imageUrl: input.imageUrl ?? null,
+      imageBase64: input.imageBase64 ?? null,
+      localImagePath: input.localImagePath ?? null,
+      role: input.role ?? 'product_main',
+      productId: input.productId ?? null,
+      styleId: input.styleId ?? null,
+      tags: input.tags ?? {},
+      debugOptions: input.debugOptions ?? null,
+    });
   }
 
   private objectKeyPrefix(input: ImageEmbeddingPreprocessInput) {

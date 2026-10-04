@@ -1,3 +1,4 @@
+import { renderAdaptDebugger } from './adapt-debugger';
 import './styles.css';
 
 type JsonRecord = Record<string, unknown>;
@@ -122,6 +123,11 @@ if (!app) {
   throw new Error('App root not found.');
 }
 
+const path = window.location.pathname.replace(/\/+$/, '') || '/';
+
+if (path === '/adapt-debugger') {
+  renderAdaptDebugger(app);
+} else {
 const defaultApiBase =
   localStorage.getItem('debug-api-base') ??
   import.meta.env.VITE_API_BASE_URL ??
@@ -643,4 +649,5 @@ function escapeHtml(value: unknown) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#039;');
+}
 }

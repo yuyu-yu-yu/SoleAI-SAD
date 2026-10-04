@@ -11,13 +11,22 @@ export type ProductEmbeddingKind = (typeof PRODUCT_EMBEDDING_KINDS)[number];
 
 export interface ProductImageEmbeddingResult extends EmbeddingResult {
   preprocess: ImageEmbeddingPreprocessResult;
+  variant?: string;
+  embeddingKind?: ProductEmbeddingKind;
+}
+
+export interface ProductImageEmbeddingVariantInput {
+  variant: string;
+  embeddingKind: ProductEmbeddingKind;
+  textHint?: string | null;
+  tags?: Record<string, unknown>;
 }
 
 export interface ProductImageEmbeddingCreateData {
   id: string;
   productId: string;
   styleId: string | null;
-  imageRole: 'main' | 'style';
+  imageRole: string;
   embeddingKind: ProductEmbeddingKind;
   sourceImageUrl: string | null;
   imageBucketGroup: string | null;
@@ -42,6 +51,15 @@ export interface ProductImageEmbeddingAdapter {
     styleId?: string | null;
   }): Promise<ProductImageEmbeddingResult>;
 
+  embedImageVariantsForVector(input: {
+    imageUrl: string;
+    tags: Record<string, unknown>;
+    role: ImageEmbeddingRole;
+    productId?: string | null;
+    styleId?: string | null;
+    variants: ProductImageEmbeddingVariantInput[];
+  }): Promise<ProductImageEmbeddingResult[]>;
+
   toPreprocessMetadata(preprocess: ImageEmbeddingPreprocessResult): Record<string, unknown>;
 
   toOptionalPreprocessMetadata(
@@ -51,7 +69,7 @@ export interface ProductImageEmbeddingAdapter {
   buildCreateData(input: {
     productId: string;
     styleId?: string | null;
-    imageRole: 'main' | 'style';
+    imageRole: string;
     embeddingKind: ProductEmbeddingKind;
     sourceImageUrl?: string | null;
     imageBucketGroup?: string | null;

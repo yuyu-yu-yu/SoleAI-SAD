@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,14 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 
+class ExtractSubjectOptions(BaseModel):
+    detectionClasses: list[str] | str | None = None
+    detectionConf: float | None = None
+    cropPadding: float | None = None
+    squarePadColor: list[int] | None = None
+    manualBboxNorm: list[float] | None = None
+
+
 class ImagePayload(BaseModel):
     imageUrl: str | None = None
     imageBase64: str | None = None
@@ -26,6 +35,7 @@ class ImagePayload(BaseModel):
     productId: str | None = None
     styleId: str | None = None
     tags: dict[str, Any] = Field(default_factory=dict)
+    debugOptions: ExtractSubjectOptions | None = None
 
 
 class ExtractSubjectResponse(BaseModel):
@@ -69,6 +79,8 @@ class ModelRegistry:
     def __init__(self) -> None:
         self.device = self._resolve_device()
         self.detector = None
+        self.detector_classes: tuple[str, ...] | None = None
+        self.detector_lock = threading.Lock()
         self.embedding_model = None
         self.embedding_preprocess = None
         self.embedding_tokenizer = None
@@ -94,12 +106,53 @@ class ModelRegistry:
     def model_name_for_api(self) -> str:
         return f"open_clip:{self.embedding_model_name}:{self.embedding_pretrained}"
 
-    def detect_subject(self, image: Image.Image) -> SubjectCrop:
-        detector = self._detector()
+    def detect_subject(
+        self,
+        image: Image.Image,
+        options: ExtractSubjectOptions | None = None,
+    ) -> SubjectCrop:
         original = ImageOps.exif_transpose(image).convert("RGB")
         width, height = original.size
+        classes = self._det_classes(options)
+        detection_conf = self._det_conf(options)
+        crop_padding = self._crop_padding(options)
+        pad_color = self._square_pad_color(options)
+        option_metadata = {
+            "detectionModel": os.getenv("IMAGE_WORKER_DETECTION_MODEL", "yolov8s-world.pt"),
+            "classes": classes,
+            "detectionConf": detection_conf,
+            "cropPadding": crop_padding,
+            "squarePadColor": list(pad_color),
+        }
+        manual_bbox = self._manual_bbox_px(options, width, height)
+        if manual_bbox:
+            crop, bbox_px = self._crop_with_padding(original, manual_bbox, crop_padding)
+            return SubjectCrop(
+                image=self._square_pad(crop, pad_color),
+                strategy="manual_bbox_crop_v1",
+                used_original=False,
+                confidence=1.0,
+                bbox_px=bbox_px,
+                bbox_norm=[
+                    round(bbox_px[0] / width, 6),
+                    round(bbox_px[1] / height, 6),
+                    round(bbox_px[2] / width, 6),
+                    round(bbox_px[3] / height, 6),
+                ],
+                metadata={
+                    **option_metadata,
+                    "manualBboxNorm": options.manualBboxNorm if options else None,
+                },
+            )
         try:
-            results = detector.predict(original, verbose=False, conf=self._det_conf(), device=str(self.device))
+            with self.detector_lock:
+                detector = self._detector(classes)
+                results = detector.predict(
+                    original,
+                    verbose=False,
+                    conf=detection_conf,
+                    device=str(self.device),
+                )
             boxes = []
             if results and getattr(results[0], "boxes", None) is not None:
                 result_boxes = results[0].boxes
@@ -111,9 +164,9 @@ class ModelRegistry:
                     boxes.append((conf * max(area, 1.0), conf, [x1, y1, x2, y2]))
             if boxes:
                 _, confidence, bbox = max(boxes, key=lambda item: item[0])
-                crop, bbox_px = self._crop_with_padding(original, bbox)
+                crop, bbox_px = self._crop_with_padding(original, bbox, crop_padding)
                 return SubjectCrop(
-                    image=self._square_pad(crop),
+                    image=self._square_pad(crop, pad_color),
                     strategy="yolo_world_bbox_crop_v1",
                     used_original=False,
                     confidence=float(confidence),
@@ -124,21 +177,42 @@ class ModelRegistry:
                         round(bbox_px[2] / width, 6),
                         round(bbox_px[3] / height, 6),
                     ],
-                    metadata={
-                        "detectionModel": os.getenv("IMAGE_WORKER_DETECTION_MODEL", "yolov8s-world.pt"),
-                        "classes": self._det_classes(),
-                    },
+                    metadata=option_metadata,
                 )
         except Exception as exc:  # fallback is explicit and observable
-            return self._original_subject(original, f"detector_error:{type(exc).__name__}")
+            return self._original_subject(
+                original,
+                f"detector_error:{type(exc).__name__}",
+                pad_color,
+                option_metadata,
+            )
 
-        return self._original_subject(original, "no_subject_detected")
+        return self._original_subject(
+            original,
+            "no_subject_detected",
+            pad_color,
+            option_metadata,
+        )
 
     def embed_image(self, image: Image.Image) -> EmbeddingResponse:
         model, preprocess, _ = self._embedding()
         image_tensor = preprocess(ImageOps.exif_transpose(image).convert("RGB")).unsqueeze(0).to(self.device)
         with torch.inference_mode():
             features = model.encode_image(image_tensor)
+            features = features / features.norm(dim=-1, keepdim=True)
+        vector = [round(float(v), 8) for v in features.squeeze(0).detach().cpu().tolist()]
+        return self._embedding_response(vector)
+
+    def embed_image_with_text(self, image: Image.Image, text: str) -> EmbeddingResponse:
+        model, preprocess, tokenizer = self._embedding()
+        image_tensor = preprocess(ImageOps.exif_transpose(image).convert("RGB")).unsqueeze(0).to(self.device)
+        text_tokens = tokenizer([text]).to(self.device)
+        with torch.inference_mode():
+            image_features = model.encode_image(image_tensor)
+            image_features = image_features / image_features.norm(dim=-1, keepdim=True)
+            text_features = model.encode_text(text_tokens)
+            text_features = text_features / text_features.norm(dim=-1, keepdim=True)
+            features = image_features + text_features
             features = features / features.norm(dim=-1, keepdim=True)
         vector = [round(float(v), 8) for v in features.squeeze(0).detach().cpu().tolist()]
         return self._embedding_response(vector)
@@ -168,13 +242,16 @@ class ModelRegistry:
             return torch.device("cuda" if torch.cuda.is_available() else "cpu")
         return torch.device(configured)
 
-    def _detector(self):
+    def _detector(self, classes: list[str]):
         if self.detector is None:
             from ultralytics import YOLOWorld
 
             model_name = os.getenv("IMAGE_WORKER_DETECTION_MODEL", "yolov8s-world.pt")
             self.detector = YOLOWorld(model_name)
-            self.detector.set_classes(self._det_classes())
+        class_key = tuple(classes)
+        if self.detector_classes != class_key:
+            self.detector.set_classes(classes)
+            self.detector_classes = class_key
         return self.detector
 
     def _embedding(self):
@@ -192,20 +269,71 @@ class ModelRegistry:
             self.embedding_tokenizer = open_clip.get_tokenizer(self.embedding_model_name)
         return self.embedding_model, self.embedding_preprocess, self.embedding_tokenizer
 
-    def _det_classes(self) -> list[str]:
+    def _det_classes(self, options: ExtractSubjectOptions | None = None) -> list[str]:
+        if options and options.detectionClasses:
+            raw_option = options.detectionClasses
+            if isinstance(raw_option, str):
+                items = raw_option.split(",")
+            else:
+                items = raw_option
+            classes = [str(item).strip() for item in items if str(item).strip()]
+            if classes:
+                return classes
         raw = os.getenv(
             "IMAGE_WORKER_DETECTION_CLASSES",
             "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device",
         )
         return [item.strip() for item in raw.split(",") if item.strip()]
 
-    def _det_conf(self) -> float:
-        return float(os.getenv("IMAGE_WORKER_DETECTION_CONF", "0.08"))
+    def _det_conf(self, options: ExtractSubjectOptions | None = None) -> float:
+        return self._bounded_float(
+            options.detectionConf if options else None,
+            float(os.getenv("IMAGE_WORKER_DETECTION_CONF", "0.08")),
+            0.0,
+            1.0,
+        )
 
-    def _crop_with_padding(self, image: Image.Image, bbox: list[float]) -> tuple[Image.Image, list[int]]:
+    def _crop_padding(self, options: ExtractSubjectOptions | None = None) -> float:
+        return self._bounded_float(
+            options.cropPadding if options else None,
+            float(os.getenv("IMAGE_WORKER_CROP_PADDING", "0.12")),
+            0.0,
+            1.0,
+        )
+
+    def _square_pad_color(self, options: ExtractSubjectOptions | None = None) -> tuple[int, int, int]:
+        default = (245, 245, 245)
+        if not options or not options.squarePadColor or len(options.squarePadColor) != 3:
+            return default
+        return tuple(self._bounded_int(value, 0, 255) for value in options.squarePadColor)
+
+    def _manual_bbox_px(
+        self,
+        options: ExtractSubjectOptions | None,
+        width: int,
+        height: int,
+    ) -> list[float] | None:
+        if not options or not options.manualBboxNorm or len(options.manualBboxNorm) != 4:
+            return None
+        coords = [
+            self._bounded_float(value, 0.0, 0.0, 1.0)
+            for value in options.manualBboxNorm
+        ]
+        x1, y1, x2, y2 = coords
+        left, right = sorted([x1, x2])
+        top, bottom = sorted([y1, y2])
+        if right - left < 0.01 or bottom - top < 0.01:
+            return None
+        return [left * width, top * height, right * width, bottom * height]
+
+    def _crop_with_padding(
+        self,
+        image: Image.Image,
+        bbox: list[float],
+        padding_ratio: float,
+    ) -> tuple[Image.Image, list[int]]:
         width, height = image.size
         x1, y1, x2, y2 = bbox
-        padding_ratio = float(os.getenv("IMAGE_WORKER_CROP_PADDING", "0.12"))
         pad = max(x2 - x1, y2 - y1) * padding_ratio
         left = max(0, int(x1 - pad))
         top = max(0, int(y1 - pad))
@@ -213,23 +341,45 @@ class ModelRegistry:
         bottom = min(height, int(y2 + pad))
         return image.crop((left, top, right, bottom)), [left, top, right, bottom]
 
-    def _square_pad(self, image: Image.Image) -> Image.Image:
+    def _square_pad(self, image: Image.Image, color: tuple[int, int, int]) -> Image.Image:
         target = max(image.size)
-        background = Image.new("RGB", (target, target), (245, 245, 245))
+        background = Image.new("RGB", (target, target), color)
         offset = ((target - image.width) // 2, (target - image.height) // 2)
         background.paste(image, offset)
         return background
 
-    def _original_subject(self, image: Image.Image, reason: str) -> SubjectCrop:
+    def _original_subject(
+        self,
+        image: Image.Image,
+        reason: str,
+        pad_color: tuple[int, int, int],
+        metadata: dict[str, Any],
+    ) -> SubjectCrop:
         return SubjectCrop(
-            image=self._square_pad(image),
+            image=self._square_pad(image, pad_color),
             strategy="original_image_fallback_v1",
             used_original=True,
             confidence=0.0,
             bbox_px=None,
             bbox_norm=None,
-            metadata={"fallbackReason": reason},
+            metadata={**metadata, "fallbackReason": reason},
         )
+
+    def _bounded_float(self, value: float | None, default: float, minimum: float, maximum: float) -> float:
+        if value is None:
+            return default
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return default
+        return min(maximum, max(minimum, parsed))
+
+    def _bounded_int(self, value: int, minimum: int, maximum: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return minimum
+        return min(maximum, max(minimum, parsed))
 
 
 registry = ModelRegistry()
@@ -244,7 +394,7 @@ def health() -> dict[str, Any]:
 @app.post("/v1/images/extract-subject", response_model=ExtractSubjectResponse)
 def extract_subject(payload: ImagePayload) -> ExtractSubjectResponse:
     image = load_image(payload)
-    subject = registry.detect_subject(image)
+    subject = registry.detect_subject(image, payload.debugOptions)
     encoded = encode_jpeg_base64(subject.image)
     width, height = image.size
     return ExtractSubjectResponse(
@@ -269,7 +419,11 @@ def extract_subject(payload: ImagePayload) -> ExtractSubjectResponse:
 @app.post("/v1/images/embed", response_model=EmbeddingResponse)
 def embed(payload: ImagePayload) -> EmbeddingResponse:
     if payload.imageUrl or payload.imageBase64 or payload.localImagePath:
-        return registry.embed_image(load_image(payload))
+        image = load_image(payload)
+        text = payload.textHint or payload.text
+        if text and text.strip():
+            return registry.embed_image_with_text(image, text.strip())
+        return registry.embed_image(image)
     text = payload.text or payload.textHint
     if text and text.strip():
         return registry.embed_text(text.strip())
