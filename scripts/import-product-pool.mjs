@@ -50,9 +50,31 @@ if (args.wait) {
   if (!batchId) {
     throw new Error('Import response did not include data.batchId.');
   }
-  const batch = await waitForImportBatch(batchId);
-  assertBatchExpectations(batch);
-  console.log(JSON.stringify({ productImportBatch: batch }, null, 2));
+  try {
+    const batch = await waitForImportBatch(batchId);
+    assertBatchExpectations(batch);
+    console.log(JSON.stringify({ productImportBatch: batch }, null, 2));
+  } catch (error) {
+    if (args.continueOnWaitTimeout && isWaitTimeoutError(error)) {
+      console.warn(
+        JSON.stringify({
+          status: 'wait_timeout_continue',
+          batchId,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } else if (args.warnOnExpectationFailure && isBatchExpectationError(error)) {
+      console.warn(
+        JSON.stringify({
+          status: 'batch_expectation_warning',
+          batchId,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } else {
+      throw error;
+    }
+  }
 }
 
 try {
@@ -186,6 +208,16 @@ async function waitForImportBatch(batchId) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         continue;
       }
+      if (isTransientPollError(error)) {
+        const waitError = new Error(
+          `Stopped polling import batch ${batchId} after ${transientPollErrors} transient poll error(s): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        waitError.code = 'IMPORT_BATCH_WAIT_TIMEOUT';
+        waitError.cause = error;
+        throw waitError;
+      }
       throw error;
     }
 
@@ -206,7 +238,9 @@ async function waitForImportBatch(batchId) {
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 
-  throw new Error(`Timed out waiting for import batch ${batchId}.`);
+  const error = new Error(`Timed out waiting for import batch ${batchId}.`);
+  error.code = 'IMPORT_BATCH_WAIT_TIMEOUT';
+  throw error;
 }
 
 async function readJsonResponse(response) {
@@ -242,6 +276,14 @@ function isTransientPollError(error) {
   return /Bad Gateway|Service Unavailable|Gateway Timeout|ECONNRESET|ETIMEDOUT|fetch failed/i.test(message);
 }
 
+function isWaitTimeoutError(error) {
+  return error?.code === 'IMPORT_BATCH_WAIT_TIMEOUT';
+}
+
+function isBatchExpectationError(error) {
+  return error?.code === 'IMPORT_BATCH_EXPECTATION_FAILED';
+}
+
 function truncateText(value, maxLength) {
   const text = String(value ?? '');
   return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
@@ -261,6 +303,8 @@ function parseArgs(argv) {
     else if (token === '--wait-interval-ms') parsed.waitIntervalMs = argv[++index];
     else if (token === '--wait-transient-errors') parsed.waitTransientErrors = argv[++index];
     else if (token === '--expect-embeddings-per-product') parsed.expectEmbeddingsPerProduct = argv[++index];
+    else if (token === '--continue-on-wait-timeout') parsed.continueOnWaitTimeout = true;
+    else if (token === '--warn-on-expectation-failure') parsed.warnOnExpectationFailure = true;
     else if (token === '--fail-on-import-errors') parsed.failOnImportErrors = true;
     else if (token === '--dry-run') parsed.dryRun = true;
     else if (!parsed.file) parsed.file = token;
@@ -277,6 +321,7 @@ Usage:
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --fail-on-import-errors --expect-embeddings-per-product 2
+  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --continue-on-wait-timeout --warn-on-expectation-failure
 `);
 }
 
@@ -370,9 +415,11 @@ function assertBatchExpectations(batch) {
   const embeddingCount = numberField(batch.embeddingCount);
   const expectedEmbeddingCount = productCount * expectedEmbeddingsPerProduct;
   if (embeddingCount < expectedEmbeddingCount) {
-    throw new Error(
+    const error = new Error(
       `Import batch ${batch.batchId ?? batch.id ?? ''} produced ${embeddingCount} embedding(s) for ${productCount} product(s); expected at least ${expectedEmbeddingCount}.`,
     );
+    error.code = 'IMPORT_BATCH_EXPECTATION_FAILED';
+    throw error;
   }
 
   console.log(
