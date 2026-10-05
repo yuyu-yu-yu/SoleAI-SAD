@@ -78,7 +78,7 @@ interface DebugControls {
 }
 
 const tokenStorageKey = 'shopping-assistant-adapt-debugger-token';
-const defaultDetectionClasses = [
+const standardDetectionClasses = [
   'shoe',
   'sneaker',
   'boot',
@@ -121,7 +121,23 @@ const defaultDetectionClasses = [
   'product',
   'object',
   'container',
-].join(',');
+];
+const tightDetectionClasses = standardDetectionClasses.filter(
+  (item) => !['product', 'object', 'container'].includes(item),
+);
+const apparelDetectionClasses = [
+  'clothing',
+  'jacket',
+  'coat',
+  'shirt',
+  't-shirt',
+  'pants',
+  'dress',
+  'uniform',
+];
+const defaultDetectionClasses = tightDetectionClasses.join(',');
+const defaultOutputSize = 480;
+const defaultJpegQuality = 88;
 
 export function renderAdaptDebugger(root: HTMLElement) {
   root.className = 'adapt-debugger-page';
@@ -542,6 +558,8 @@ async function postDebugRequest(
         cropPadding: Number(controls.padding.value),
         squarePadColor: hexToRgb(controls.padColor.value),
         manualBboxNorm: readManualBox(controls) ?? undefined,
+        outputSize: defaultOutputSize,
+        jpegQuality: defaultJpegQuality,
       },
     }),
   });

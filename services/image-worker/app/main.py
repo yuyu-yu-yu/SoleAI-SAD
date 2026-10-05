@@ -23,6 +23,8 @@ class ExtractSubjectOptions(BaseModel):
     cropPadding: float | None = None
     squarePadColor: list[int] | None = None
     manualBboxNorm: list[float] | None = None
+    outputSize: int | None = None
+    jpegQuality: int | None = None
 
 
 class ImagePayload(BaseModel):
@@ -117,18 +119,22 @@ class ModelRegistry:
         detection_conf = self._det_conf(options)
         crop_padding = self._crop_padding(options)
         pad_color = self._square_pad_color(options)
+        output_size = self._output_size(options)
+        jpeg_quality = self._jpeg_quality(options)
         option_metadata = {
             "detectionModel": os.getenv("IMAGE_WORKER_DETECTION_MODEL", "yolov8s-world.pt"),
             "classes": classes,
             "detectionConf": detection_conf,
             "cropPadding": crop_padding,
             "squarePadColor": list(pad_color),
+            "outputSize": output_size,
+            "jpegQuality": jpeg_quality,
         }
         manual_bbox = self._manual_bbox_px(options, width, height)
         if manual_bbox:
             crop, bbox_px = self._crop_with_padding(original, manual_bbox, crop_padding)
             return SubjectCrop(
-                image=self._square_pad(crop, pad_color),
+                image=self._standardize_output(self._square_pad(crop, pad_color), output_size),
                 strategy="manual_bbox_crop_v1",
                 used_original=False,
                 confidence=1.0,
@@ -166,7 +172,7 @@ class ModelRegistry:
                 _, confidence, bbox = max(boxes, key=lambda item: item[0])
                 crop, bbox_px = self._crop_with_padding(original, bbox, crop_padding)
                 return SubjectCrop(
-                    image=self._square_pad(crop, pad_color),
+                    image=self._standardize_output(self._square_pad(crop, pad_color), output_size),
                     strategy="yolo_world_bbox_crop_v1",
                     used_original=False,
                     confidence=float(confidence),
@@ -307,6 +313,25 @@ class ModelRegistry:
             return default
         return tuple(self._bounded_int(value, 0, 255) for value in options.squarePadColor)
 
+    def _output_size(self, options: ExtractSubjectOptions | None = None) -> int:
+        return self._bounded_int(
+            options.outputSize if options else None,
+            int(os.getenv("IMAGE_WORKER_OUTPUT_SIZE", "480")),
+            0,
+            1024,
+        )
+
+    def _jpeg_quality(self, options: ExtractSubjectOptions | None = None) -> int:
+        return self._bounded_int(
+            options.jpegQuality if options else None,
+            int(os.getenv("IMAGE_WORKER_JPEG_QUALITY", "88")),
+            50,
+            100,
+        )
+
+    def jpeg_quality(self, options: ExtractSubjectOptions | None = None) -> int:
+        return self._jpeg_quality(options)
+
     def _manual_bbox_px(
         self,
         options: ExtractSubjectOptions | None,
@@ -348,6 +373,11 @@ class ModelRegistry:
         background.paste(image, offset)
         return background
 
+    def _standardize_output(self, image: Image.Image, output_size: int) -> Image.Image:
+        if output_size <= 0:
+            return image
+        return image.resize((output_size, output_size), Image.Resampling.LANCZOS)
+
     def _original_subject(
         self,
         image: Image.Image,
@@ -355,8 +385,9 @@ class ModelRegistry:
         pad_color: tuple[int, int, int],
         metadata: dict[str, Any],
     ) -> SubjectCrop:
+        output_size = int(metadata.get("outputSize") or self._output_size(None))
         return SubjectCrop(
-            image=self._square_pad(image, pad_color),
+            image=self._standardize_output(self._square_pad(image, pad_color), output_size),
             strategy="original_image_fallback_v1",
             used_original=True,
             confidence=0.0,
@@ -395,7 +426,7 @@ def health() -> dict[str, Any]:
 def extract_subject(payload: ImagePayload) -> ExtractSubjectResponse:
     image = load_image(payload)
     subject = registry.detect_subject(image, payload.debugOptions)
-    encoded = encode_jpeg_base64(subject.image)
+    encoded = encode_jpeg_base64(subject.image, registry.jpeg_quality(payload.debugOptions))
     width, height = image.size
     return ExtractSubjectResponse(
         strategy=subject.strategy,
@@ -467,9 +498,9 @@ def decode_base64_image(value: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(value))).convert("RGB")
 
 
-def encode_jpeg_base64(image: Image.Image) -> str:
+def encode_jpeg_base64(image: Image.Image, quality: int = 88) -> str:
     buffer = io.BytesIO()
-    image.convert("RGB").save(buffer, format="JPEG", quality=92, optimize=True)
+    image.convert("RGB").save(buffer, format="JPEG", quality=quality, optimize=True)
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 

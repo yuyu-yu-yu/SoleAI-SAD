@@ -68,7 +68,10 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
     });
 
     if (!response.ok) {
-      throw new InternalServerErrorException(`EMBEDDING_PROVIDER_REQUEST_FAILED_${response.status}`);
+      const body = await response.text().catch(() => '');
+      throw new InternalServerErrorException(
+        `EMBEDDING_PROVIDER_REQUEST_FAILED_${response.status}: ${this.truncateErrorBody(body)}`,
+      );
     }
 
     const payload = (await response.json()) as Record<string, unknown>;
@@ -119,5 +122,10 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
       throw new InternalServerErrorException('EMBEDDING_PROVIDER_EMPTY_VECTOR');
     }
     return vector;
+  }
+
+  private truncateErrorBody(value: string) {
+    const compact = value.replace(/\s+/g, ' ').trim();
+    return compact.length > 500 ? `${compact.slice(0, 500)}...` : compact;
   }
 }

@@ -28,6 +28,8 @@ export interface ExtractSubjectDebugOptions {
   cropPadding?: number | null;
   squarePadColor?: number[] | null;
   manualBboxNorm?: number[] | null;
+  outputSize?: number | null;
+  jpegQuality?: number | null;
 }
 
 @Injectable()
