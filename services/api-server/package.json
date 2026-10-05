@@ -5,12 +5,14 @@
   "description": "NestJS API server for the intelligent shopping assistant MVP.",
   "scripts": {
     "build": "nest build",
-    "start": "node ../../scripts/with-root-env.mjs node dist/main.js",
+    "start": "node ../../scripts/with-root-env.mjs node dist/src/main.js",
     "start:dev": "node ../../scripts/with-root-env.mjs nest start --watch",
     "db:init": "node ../../scripts/with-root-env.mjs prisma db execute --file prisma/migrations/000001_init/migration.sql --schema prisma/schema.prisma && node ../../scripts/with-root-env.mjs node prisma/patch-sqlite-schema.mjs",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
-    "prisma:studio": "prisma studio"
+    "prisma:studio": "prisma studio",
+    "smoke:cache": "ts-node scripts/cache-smoke.ts",
+    "smoke:conversation": "ts-node scripts/conversation-routing-smoke.ts"
   },
   "dependencies": {
     "@nestjs/cli": "^11.0.10",

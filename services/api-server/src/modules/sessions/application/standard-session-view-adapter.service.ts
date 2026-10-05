@@ -99,7 +99,8 @@ export class StandardSessionViewAdapterService implements SessionViewAdapter {
       candidateSummary: candidateSnapshot
         ? {
             candidateSnapshotId: candidateSnapshot.id,
-            candidateCount: candidateSnapshot.items.length,
+            candidateCount:
+              candidateSnapshot._count?.items ?? candidateSnapshot.items.length,
           }
         : null,
     };

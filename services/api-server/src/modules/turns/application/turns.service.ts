@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
@@ -68,6 +69,7 @@ export class TurnsService {
     @Inject(SEARCH_QUERY_EMBEDDING_ADAPTER)
     private readonly searchQueryEmbeddingAdapter: SearchQueryEmbeddingAdapter,
     private readonly userMemoryExtraction: UserMemoryExtractionService,
+    private readonly config: ConfigService,
   ) {}
 
   async createTurn(sessionId: string, dto: CreateTurnDto) {
@@ -243,6 +245,17 @@ export class TurnsService {
       queryEmbedding: queryEmbedding.length > 0 ? queryEmbedding : undefined,
     });
     const { candidates, fallback } = searchResult;
+    const assistantMessage = this.buildPostSearchAssistantMessage({
+      message: dto.message,
+      parsedTurn,
+      candidates,
+      fallback,
+      effectiveFilter: filterMerge.effectiveFilter,
+    });
+    const finalParsedTurn = {
+      ...parsedTurn,
+      assistantMessage,
+    };
     const candidateSnapshotId = createId('cand_snap');
     let preprocessSnapshotId = latestPreprocess?.id ?? null;
 
@@ -281,7 +294,7 @@ export class TurnsService {
           turnIndex: nextTurnIndex,
           message: dto.message,
           parsedFilterJson: toJsonString({
-            ...parsedTurn,
+            ...finalParsedTurn,
             effectiveFilter: filterMerge.effectiveFilter,
           }),
         },
@@ -314,7 +327,7 @@ export class TurnsService {
               this.candidateItemAdapter.toCandidateItemData({
                 item,
                 rank: index + 1,
-                pageIndex: 0,
+                pageIndex: Math.floor(index / this.initialReturnLimit()),
               }),
             ),
           },
@@ -327,7 +340,7 @@ export class TurnsService {
           sessionId,
           turnIndex: nextTurnIndex,
           role: 'assistant',
-          content: parsedTurn.assistantMessage,
+          content: assistantMessage,
           metadataJson: toJsonString({
             intent: parsedTurn.intent,
             confidence: parsedTurn.confidence,
@@ -368,7 +381,10 @@ export class TurnsService {
         candidateSnapshotId,
         preprocessSnapshotId,
         filter: filterMerge.rawJson,
-        offset: candidates.length,
+        offset: this.initialConsumedOffset(candidates.length),
+        limit: this.initialReturnLimit(),
+        totalCandidates: candidates.length,
+        fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
         sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
       });
     }
@@ -398,9 +414,9 @@ export class TurnsService {
         turnId,
         turnIndex: nextTurnIndex,
         message: dto.message,
-        parsedFilter: parsedTurn,
+        parsedFilter: finalParsedTurn,
       },
-      assistantMessage: parsedTurn.assistantMessage,
+      assistantMessage,
       effectiveFilter: filterMerge.effectiveFilter,
       conversationState: {
         promptVersion: context.prompt.version,
@@ -457,9 +473,13 @@ export class TurnsService {
     profile?: ProductProfileResult | null;
     assetId?: string;
     queryEmbedding?: number[];
+    limit?: number;
   }): Promise<SearchResult> {
     try {
-      const candidates = await this.searchProvider.searchShoes(input);
+      const candidates = await this.searchProvider.searchShoes({
+        ...input,
+        limit: input.limit ?? this.searchPrefetchLimit(),
+      });
       if (candidates.length > 0) {
         return { candidates, fallback: null };
       }
@@ -479,10 +499,48 @@ export class TurnsService {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
+  private toStringArray(value: unknown) {
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (item): item is string => typeof item === 'string' && item.length > 0,
+    );
+  }
+
+  private initialReturnLimit() {
+    const configured = this.config.get<number>('search.initialReturnLimit') ?? 30;
+    return this.normalizePositiveLimit(configured, 30);
+  }
+
+  private searchPrefetchLimit() {
+    const configured = this.config.get<number>('search.prefetchLimit') ?? 120;
+    return this.normalizePositiveLimit(configured, 120);
+  }
+
+  private initialConsumedOffset(candidateCount: number) {
+    return Math.min(this.initialReturnLimit(), candidateCount);
+  }
+
+  private searchMoreFallbackAllowed(queryEmbedding?: number[] | null) {
+    return Boolean(
+      this.searchProvider.searchMoreShoes &&
+        queryEmbedding &&
+        queryEmbedding.length > 0,
+    );
+  }
+
+  private normalizePositiveLimit(value: unknown, fallback: number) {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    return Math.floor(parsed);
+  }
+
   private forceProductSearchTurn(
     message: string,
     parsedTurn: ConversationTurnParseResult,
   ): ConversationTurnParseResult {
+    if (this.isAdviceFirstQuestion(message)) {
+      return parsedTurn;
+    }
     const localPatch = this.buildLocalFilterPatch(message);
     const hasLocalPatch = Object.keys(localPatch).length > 0;
     if (parsedTurn.intent === 'refine_filter' || parsedTurn.intent === 'reset_filter') {
@@ -557,9 +615,20 @@ export class TurnsService {
   }
 
   private isProductSearchRequest(message: string) {
+    if (this.isAdviceFirstQuestion(message)) return false;
     return /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐一双|推荐.*鞋|买一双|只看|仅看|筛选).*(?:鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士|淘宝|天猫|京东|得物|拼多多)|(?:男鞋|女鞋|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoes)|(?:Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士).*(?:预算|以内|以下|有货|现货|只看|鞋)/i.test(
       message,
     );
+  }
+
+  private isAdviceFirstQuestion(message: string) {
+    const normalized = message.trim();
+    const advicePattern =
+      /有什么适合|适合.*吗|穿什么|怎么选|推荐哪类|哪种.*适合|通勤|上班|上课|约会|日常穿|日常.*鞋|穿搭|跑步.*怎么|篮球.*怎么|休闲.*怎么/i;
+    const directSearchPattern =
+      /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|只看|仅看|筛选|预算|价位|不超过|低于|少于|最多|最高|以内|以下|\d{2,5}\s*(元|块|rmb|RMB|¥)/i;
+
+    return advicePattern.test(normalized) && !directSearchPattern.test(normalized);
   }
 
   private isExplicitFilterRequest(message: string) {
@@ -593,6 +662,115 @@ export class TurnsService {
     if (filterPatch.sortRule === 'delivery_asc') parts.push('按送达速度优先');
     if (parts.length > 0) return `好的，已为您${parts.join('，')}筛选。`;
     return modelMessage?.trim() || '收到，我会按这条要求继续收拢商品池。';
+  }
+
+  private buildPostSearchAssistantMessage(input: {
+    message: string;
+    parsedTurn: ConversationTurnParseResult;
+    candidates: CandidateSeed[];
+    fallback: SearchResult['fallback'];
+    effectiveFilter: Record<string, unknown>;
+  }): string {
+    if (input.fallback || input.candidates.length === 0) {
+      return '已按你的要求更新筛选，但当前条件下暂时没有找到合适商品。你可以放宽预算、平台或颜色条件试试。';
+    }
+
+    if (input.parsedTurn.intent === 'reset_filter') {
+      return `好的，已为您重置筛选，当前找到 ${input.candidates.length} 个结果。`;
+    }
+
+    if (this.isDirectProductSearchRequest(input.message)) {
+      const subject = this.buildSearchSubject(input.message, input.effectiveFilter);
+      return `好的，已为您搜索 ${subject}，找到 ${input.candidates.length} 个结果。你可以继续说“只看500元以下”“只看黑色”“按价格从低到高”。`;
+    }
+
+    const updateMessage = this.buildRefineResultMessage(
+      input.parsedTurn.filterPatch ?? {},
+      input.effectiveFilter,
+      input.candidates.length,
+    );
+    return updateMessage
+      ?? `好的，已为您更新商品，当前保留 ${input.candidates.length} 个结果。`;
+  }
+
+  private isDirectProductSearchRequest(message: string): boolean {
+    if (this.isAdviceFirstQuestion(message)) return false;
+    return /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|买一双|推荐一双/i.test(
+      message,
+    ) && /鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|亚瑟士/i.test(
+      message,
+    );
+  }
+
+  private buildRefineResultMessage(
+    filterPatch: Record<string, unknown>,
+    effectiveFilter: Record<string, unknown>,
+    candidateCount: number,
+  ): string | null {
+    const sortRule = this.toString(filterPatch.sortRule);
+    if (sortRule === 'price_asc') {
+      return '好的，已为您按价格从低到高重新排序。';
+    }
+    if (sortRule === 'price_desc') {
+      return '好的，已为您按价格从高到低重新排序。';
+    }
+
+    const parts: string[] = [];
+    const priceMax = this.toString(filterPatch.priceMax ?? effectiveFilter.priceMax);
+    if (priceMax) {
+      parts.push(`当前保留 ${candidateCount} 个 ${priceMax}元以下的结果`);
+    }
+    const platforms = this.toStringArray(
+      filterPatch.platformsInclude ?? effectiveFilter.platformsInclude,
+    );
+    if (platforms.length > 0) {
+      parts.push(`只看${platforms.map((platform) => this.displayPlatform(platform)).join('、')}平台的结果`);
+    }
+    const color = this.toString(filterPatch.color ?? effectiveFilter.color);
+    if (color) parts.push(`只看${this.displayColor(color)}的结果`);
+    const brand = this.toString(filterPatch.brand ?? effectiveFilter.brand);
+    if (brand) parts.push(`只看 ${brand} 相关鞋款`);
+    if (filterPatch.stockOnly === true || effectiveFilter.stockOnly === true) {
+      parts.push('只看有货的结果');
+    }
+
+    if (parts.length === 0) return null;
+    return `好的，已为您更新商品，${parts.join('，')}。`;
+  }
+
+  private buildSearchSubject(message: string, filter: Record<string, unknown>) {
+    const brand = this.extractBrand(message) ?? this.toString(filter.brand);
+    if (brand) return `${brand} 相关鞋款`;
+    if (/篮球鞋|basketball/i.test(message)) return '篮球鞋';
+    if (/跑鞋|跑步|running/i.test(message)) return '跑步鞋';
+    if (/板鞋|skate/i.test(message)) return '板鞋';
+    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return '休闲通勤鞋';
+    if (/鞋|shoe|sneaker/i.test(message)) return '相关鞋款';
+    return '相关商品';
+  }
+
+  private displayPlatform(platform: string) {
+    const normalized = platform.trim().toLowerCase();
+    if (normalized === 'taobao') return '淘宝';
+    if (normalized === 'tmall') return '天猫';
+    if (normalized === 'jd') return '京东';
+    if (normalized === 'dewu') return '得物';
+    if (normalized === 'pdd') return '拼多多';
+    if (normalized === 'douyin') return '抖音';
+    return platform;
+  }
+
+  private displayColor(color: string) {
+    const normalized = color.trim().toLowerCase();
+    if (normalized === 'black_white') return '黑白色';
+    if (normalized === 'white') return '白色';
+    if (normalized === 'black') return '黑色';
+    if (normalized === 'gray' || normalized === 'grey') return '灰色';
+    if (normalized === 'blue') return '蓝色';
+    if (normalized === 'red') return '红色';
+    if (normalized === 'green') return '绿色';
+    if (normalized === 'brown') return '棕色';
+    return color;
   }
 
   private buildTurnSearchProfile(

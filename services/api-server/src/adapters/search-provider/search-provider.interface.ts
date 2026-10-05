@@ -52,6 +52,7 @@ export interface SearchProvider {
     queryImageUrl?: string | null;
     assetId?: string;
     embeddingKind?: 'visual' | 'multimodal';
+    limit?: number;
   }): Promise<CandidateSeed[]>;
   searchFastAnnShoes?(input: FastAnnSearchInput): Promise<CandidateSeed[]>;
   searchMoreShoes?(input: SearchMoreInput): Promise<CandidateSeed[]>;

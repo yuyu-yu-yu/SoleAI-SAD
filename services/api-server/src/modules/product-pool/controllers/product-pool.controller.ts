@@ -101,6 +101,29 @@ export class ProductPoolController {
     return ok(await this.productPoolService.retryImportBatch(batchId));
   }
 
+  @Get('batches/:batchId/quality')
+  async getImportBatchQuality(
+    @Headers('x-maintenance-token') maintenanceToken: string | undefined,
+    @Param('batchId') batchId: string,
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
+    return ok(await this.productPoolService.getImportBatchQuality(batchId));
+  }
+
+  @Post('batches/:batchId/rollback')
+  async rollbackImportBatch(
+    @Headers('x-maintenance-token') maintenanceToken: string | undefined,
+    @Param('batchId') batchId: string,
+    @Body() body: { dryRun?: boolean },
+  ) {
+    this.assertMaintenanceToken(maintenanceToken);
+    return ok(
+      await this.productPoolService.rollbackImportBatch(batchId, {
+        dryRun: body?.dryRun === true,
+      }),
+    );
+  }
+
   @Post('ann/diagnose')
   async diagnoseAnn(
     @Headers('x-maintenance-token') maintenanceToken: string | undefined,

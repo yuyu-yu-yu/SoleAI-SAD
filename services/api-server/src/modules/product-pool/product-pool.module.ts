@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { CacheModule } from '../../cache/cache.module';
 import { AssetsModule } from '../assets/assets.module';
 import { ProductProfileModule } from '../product-profile/product-profile.module';
 import { ProductPoolController } from './controllers/product-pool.controller';
@@ -22,6 +23,8 @@ import { LocalImageWorkerClientService } from './application/local-image-worker-
 import { LocalImageWorkerHealthService } from './application/local-image-worker-health.service';
 import { NoopImageEmbeddingPreprocessorService } from './application/noop-image-embedding-preprocessor.service';
 import { PRODUCT_BATCH_VIEW_ADAPTER } from './application/product-batch-view-adapter.interface';
+import { PRODUCT_BATCH_QUALITY_ADAPTER } from './application/product-batch-quality-adapter.interface';
+import { PRODUCT_IMPORT_CHANGE_ADAPTER } from './application/product-import-change-adapter.interface';
 import { PRODUCT_IMAGE_EMBEDDING_ADAPTER } from './application/product-image-embedding-adapter.interface';
 import { PRODUCT_IMPORT_ADAPTER } from './application/product-import-adapter.interface';
 import { PRODUCT_MODEL_TAGGING_ADAPTER } from './application/product-model-tagging-adapter.interface';
@@ -38,6 +41,8 @@ import { StandardCandidateVisualVerificationAdapterService } from './application
 import { StandardProductImageContentAdapterService } from './application/standard-product-image-content-adapter.service';
 import { StandardProductImportBatchStateAdapterService } from './application/standard-product-import-batch-state-adapter.service';
 import { StandardProductBatchViewAdapterService } from './application/standard-product-batch-view-adapter.service';
+import { StandardProductBatchQualityAdapterService } from './application/standard-product-batch-quality-adapter.service';
+import { StandardProductImportChangeAdapterService } from './application/standard-product-import-change-adapter.service';
 import { StandardProductImportAdapterService } from './application/standard-product-import-adapter.service';
 import { StandardProductImageEmbeddingAdapterService } from './application/standard-product-image-embedding-adapter.service';
 import { StandardProductModelTaggingAdapterService } from './application/standard-product-model-tagging-adapter.service';
@@ -52,7 +57,7 @@ import { StandardProductViewAdapterService } from './application/standard-produc
 import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengine-doubao-embedding-provider.service';
 
 @Module({
-  imports: [AssetsModule, ProductProfileModule],
+  imports: [CacheModule, AssetsModule, ProductProfileModule],
   controllers: [ProductPoolController],
   providers: [
     ProductPoolService,
@@ -67,6 +72,8 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
     StandardProductImageContentAdapterService,
     StandardProductImportBatchStateAdapterService,
     StandardProductBatchViewAdapterService,
+    StandardProductBatchQualityAdapterService,
+    StandardProductImportChangeAdapterService,
     StandardProductImageEmbeddingAdapterService,
     StandardProductModelTaggingAdapterService,
     StandardProductPersistenceAdapterService,
@@ -85,6 +92,14 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
     {
       provide: PRODUCT_BATCH_VIEW_ADAPTER,
       useExisting: StandardProductBatchViewAdapterService,
+    },
+    {
+      provide: PRODUCT_BATCH_QUALITY_ADAPTER,
+      useExisting: StandardProductBatchQualityAdapterService,
+    },
+    {
+      provide: PRODUCT_IMPORT_CHANGE_ADAPTER,
+      useExisting: StandardProductImportChangeAdapterService,
     },
     {
       provide: PRODUCT_IMAGE_EMBEDDING_ADAPTER,
@@ -153,7 +168,10 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
         localGpuProvider: LocalGpuEmbeddingProviderService,
       ): EmbeddingProvider => {
         const provider = config.get<string>('embedding.provider') ?? 'hash';
-        if (provider === 'local_gpu_worker') return localGpuProvider;
+        const localWorkerEnabled = config.get<boolean>('embedding.localWorkerEnabled') === true;
+        if (provider === 'local_gpu_worker') {
+          return localWorkerEnabled ? localGpuProvider : doubaoProvider;
+        }
         const allowMockProviders = config.get<boolean>('runtime.allowMockProviders') === true;
         if (provider === 'volcengine_doubao_vision') return doubaoProvider;
         if (provider === 'hash' && allowMockProviders) return hashProvider;
@@ -176,7 +194,10 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
         localGpuPreprocessor: LocalGpuImagePreprocessorService,
       ): ImageEmbeddingPreprocessor => {
         const preprocessor = config.get<string>('embedding.imagePreprocessor') ?? 'none';
-        if (preprocessor === 'local_gpu_worker') return localGpuPreprocessor;
+        const localWorkerEnabled = config.get<boolean>('embedding.localWorkerEnabled') === true;
+        if (preprocessor === 'local_gpu_worker') {
+          return localWorkerEnabled ? localGpuPreprocessor : noopPreprocessor;
+        }
         if (preprocessor === 'none') return noopPreprocessor;
         throw new Error(`UNSUPPORTED_IMAGE_EMBEDDING_PREPROCESSOR:${preprocessor}`);
       },
@@ -194,9 +215,11 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
     EMBEDDING_PROVIDER,
     IMAGE_EMBEDDING_PREPROCESSOR,
     PRODUCT_BATCH_VIEW_ADAPTER,
+    PRODUCT_BATCH_QUALITY_ADAPTER,
     PRODUCT_IMAGE_CONTENT_ADAPTER,
     PRODUCT_IMAGE_EMBEDDING_ADAPTER,
     PRODUCT_IMPORT_BATCH_STATE_ADAPTER,
+    PRODUCT_IMPORT_CHANGE_ADAPTER,
     PRODUCT_IMPORT_ADAPTER,
     PRODUCT_MODEL_TAGGING_ADAPTER,
     PRODUCT_PERSISTENCE_ADAPTER,

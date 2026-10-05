@@ -13,6 +13,9 @@ import {
 } from '../../../adapters/search-provider/search-provider.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
+import { CACHE_STORE } from '../../../cache/cache.constants';
+import { stableHash } from '../../../cache/cache-key.util';
+import { CacheStore } from '../../../cache/interfaces/cache-store.interface';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { ANN_SEARCH_PORT, AnnSearchPort, AnnSearchResult } from './ann-search-port.interface';
 import {
@@ -65,6 +68,9 @@ interface PriceStats {
   max: number;
 }
 
+const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
+const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
+
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
   constructor(
@@ -81,6 +87,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
     private readonly visualVerificationAdapter: CandidateVisualVerificationAdapter,
     @Inject(OBJECT_STORAGE_ADAPTER)
     private readonly storage: StorageAdapter,
+    @Inject(CACHE_STORE)
+    private readonly cache: CacheStore,
     private readonly config: ConfigService,
   ) {}
 
@@ -92,20 +100,51 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryImageUrl?: string | null;
     assetId?: string;
     embeddingKind?: 'visual' | 'multimodal';
+    limit?: number;
   }): Promise<CandidateSeed[]> {
-    return this.searchInternal({
+    const searchInput = {
       ...input,
       excludeProductKeys: [],
-      limit: this.globalCandidateLimit(),
-    });
+      limit: input.limit ?? this.globalCandidateLimit(),
+    };
+    if (this.shouldBypassSearchResultCache(input)) {
+      return this.searchInternal(searchInput);
+    }
+    return this.withCandidateCache(
+      this.searchResultsCacheKey('search:shoes', {
+        keywords: input.keywords,
+        filters: input.filters ?? {},
+        profile: input.profile ?? null,
+        embeddingKind:
+          input.embeddingKind ??
+          (input.queryImageUrl ? this.annEmbeddingKind() : 'multimodal'),
+        queryEmbedding: input.queryEmbedding,
+        excludeProductKeys: [],
+        limit: this.normalizeResultLimit(searchInput.limit),
+      }),
+      () => this.searchInternal(searchInput),
+    );
   }
 
   async searchFastAnnShoes(input: FastAnnSearchInput): Promise<CandidateSeed[]> {
-    return this.searchAnnOnly({
+    const searchInput = {
       ...input,
       excludeProductKeys: input.excludeProductKeys ?? [],
       limit: input.limit ?? this.globalCandidateLimit(),
-    });
+    };
+    return this.withCandidateCache(
+      this.searchResultsCacheKey('search:fast-ann-shoes', {
+        keywords: input.keywords,
+        filters: input.filters ?? {},
+        profile: input.profile ?? null,
+        embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
+        queryEmbedding: input.queryEmbedding,
+        excludeProductKeys: searchInput.excludeProductKeys,
+        limit: this.normalizeResultLimit(searchInput.limit),
+        category: input.category ?? null,
+      }),
+      () => this.searchAnnOnly(searchInput),
+    );
   }
 
   async searchMoreShoes(input: SearchMoreInput): Promise<CandidateSeed[]> {
@@ -723,6 +762,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return this.config.get<number>('search.globalCandidateLimit') ?? 30;
   }
 
+  private prefetchLimit() {
+    return this.config.get<number>('search.prefetchLimit') ?? 120;
+  }
+
   private visualVerifyMaxCandidates(resultLimit = this.globalCandidateLimit()) {
     const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? 3;
     return Math.max(0, Math.min(resultLimit, configured));
@@ -746,7 +789,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
           ? Number(value)
           : this.globalCandidateLimit();
     if (!Number.isFinite(parsed) || parsed <= 0) return this.globalCandidateLimit();
-    return Math.max(1, Math.min(100, Math.floor(parsed)));
+    return Math.max(1, Math.min(this.maxResultLimit(), Math.floor(parsed)));
+  }
+
+  private maxResultLimit() {
+    return Math.max(100, this.prefetchLimit());
   }
 
   private visualVerifyConcurrency() {
@@ -818,5 +865,76 @@ export class LocalProductSearchProviderService implements SearchProvider {
     if (value < 0) return 0;
     if (value > 1) return 1;
     return value;
+  }
+
+  private shouldBypassSearchResultCache(input: {
+    queryEmbedding?: number[];
+    queryImageUrl?: string | null;
+  }) {
+    return Boolean(
+      input.queryImageUrl &&
+        (!input.queryEmbedding || input.queryEmbedding.length === 0),
+    );
+  }
+
+  private searchResultsCacheKey(
+    namespace: 'search:shoes' | 'search:fast-ann-shoes',
+    input: {
+      keywords: string[];
+      filters: Record<string, unknown>;
+      profile: ProductProfileResult | null;
+      embeddingKind: 'visual' | 'multimodal';
+      queryEmbedding?: number[];
+      excludeProductKeys: string[];
+      limit: number;
+      category?: string | null;
+    },
+  ) {
+    return `${namespace}:${stableHash({
+      keywords: input.keywords.map((keyword) => keyword.trim()),
+      filters: input.filters,
+      profile: input.profile,
+      embeddingKind: input.embeddingKind,
+      queryEmbeddingHash: input.queryEmbedding
+        ? stableHash(input.queryEmbedding)
+        : null,
+      excludeProductKeys: [...new Set(input.excludeProductKeys)].sort(),
+      limit: input.limit,
+      category: input.category ?? null,
+    })}`;
+  }
+
+  private async withCandidateCache(
+    key: string,
+    buildCandidates: () => Promise<CandidateSeed[]>,
+  ) {
+    const cached = await this.safeGet<CandidateSeed[]>(key);
+    if (cached !== null) return cached;
+
+    const candidates = await buildCandidates();
+    await this.safeSet(
+      key,
+      candidates,
+      candidates.length === 0
+        ? EMPTY_SEARCH_RESULTS_TTL_SECONDS
+        : SEARCH_RESULTS_TTL_SECONDS,
+    );
+    return candidates;
+  }
+
+  private async safeGet<T>(key: string): Promise<T | null> {
+    try {
+      return await this.cache.get<T>(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private async safeSet<T>(key: string, value: T, ttlSeconds: number) {
+    try {
+      await this.cache.set(key, value, ttlSeconds);
+    } catch {
+      // Cache is an acceleration layer; searches must continue without it.
+    }
   }
 }

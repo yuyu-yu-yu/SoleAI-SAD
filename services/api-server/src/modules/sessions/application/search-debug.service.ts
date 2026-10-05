@@ -168,11 +168,24 @@ export class SearchDebugService {
             timeline,
             startedAt,
             'category_model',
-            '轻量类别识别模型',
-            () => this.productProfileAdapter.classifyProductCategory({
-              imageUrl: event.queryImageUrl,
-              categoryHint,
-            }),
+            event.localCategory
+              ? '预处理类别提示'
+              : '远端类别识别模型',
+            () => event.localCategory
+              ? Promise.resolve({
+                  category: event.localCategory.category,
+                  confidence: event.localCategory.confidence,
+                  raw: {
+                    provider: 'image_preprocessor',
+                    source: event.preprocess.strategy,
+                    detectedClass: event.localCategory.detectedClass,
+                    preprocess: event.preprocess,
+                  },
+                })
+              : this.productProfileAdapter.classifyProductCategory({
+                  imageUrl: event.queryImageUrl,
+                  categoryHint,
+                }),
           );
           if (input.runDetailed !== false) {
             detailedPromise = this.measureTask(
@@ -309,6 +322,8 @@ export class SearchDebugService {
       images: {
         originalImageUrl,
         cropImageUrl,
+        localSubjectDetectionImageUrl:
+          preprocess.localSubjectDetectionImageUrl,
         selectedBox: input.box,
         preprocessSnapshot: preprocess.formatted,
       },

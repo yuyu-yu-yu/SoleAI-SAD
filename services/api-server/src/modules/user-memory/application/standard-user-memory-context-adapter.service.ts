@@ -39,6 +39,9 @@ export class StandardUserMemoryContextAdapterService implements UserMemoryContex
     let shoeSize: string | null = null;
     let maxDeliveryDays: number | null = null;
     let responseStyle: string | null = null;
+    let explicitShoppingGender: 'male' | 'female' | null = null;
+    let preferredGenderForProducts: 'male' | 'female' | null = null;
+    let profileGender: 'male' | 'female' | null = null;
 
     for (const block of blocks) {
       const payload = block.payload;
@@ -50,6 +53,15 @@ export class StandardUserMemoryContextAdapterService implements UserMemoryContex
       if (!shoeSize) shoeSize = this.toNonEmptyString(payload.shoeSize);
       if (typeof payload.maxDeliveryDays === 'number') maxDeliveryDays = payload.maxDeliveryDays;
       if (!responseStyle && typeof payload.responseStyle === 'string') responseStyle = payload.responseStyle;
+      if (!explicitShoppingGender) {
+        explicitShoppingGender = this.normalizeGender(payload.shoppingGender);
+      }
+      if (!preferredGenderForProducts) {
+        preferredGenderForProducts = this.normalizeGender(payload.preferredGenderForProducts);
+      }
+      if (!profileGender) {
+        profileGender = this.normalizeGender(payload.gender);
+      }
     }
 
     return {
@@ -61,6 +73,7 @@ export class StandardUserMemoryContextAdapterService implements UserMemoryContex
       trustedStores: [...trustedStores],
       maxDeliveryDays,
       responseStyle,
+      shoppingGender: explicitShoppingGender ?? preferredGenderForProducts ?? profileGender,
     };
   }
 
@@ -77,6 +90,14 @@ export class StandardUserMemoryContextAdapterService implements UserMemoryContex
     if (typeof value === 'number' && Number.isFinite(value)) {
       return String(value);
     }
+    return null;
+  }
+
+  private normalizeGender(value: unknown): 'male' | 'female' | null {
+    const text = this.toNonEmptyString(value)?.toLowerCase();
+    if (!text) return null;
+    if (/女|female|women|woman|girl/.test(text)) return 'female';
+    if (/男|male|men|man|boy/.test(text)) return 'male';
     return null;
   }
 }

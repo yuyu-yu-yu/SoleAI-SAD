@@ -1,10 +1,6 @@
-import {
-  BadRequestException,
-  Inject,
-  Injectable,
-  InternalServerErrorException,
-  NotFoundException,
-} from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { CandidateItem } from '@prisma/client';
 import {
   SEARCH_PROVIDER,
   SearchProvider,
@@ -42,6 +38,7 @@ export class CandidatesService {
     private readonly candidateSearchContextAdapter: CandidateSearchContextAdapter,
     @Inject(CANDIDATE_VIEW_ADAPTER)
     private readonly candidateViewAdapter: CandidateViewAdapter,
+    private readonly config: ConfigService,
   ) {}
 
   async getCurrentCandidates(sessionId: string) {
@@ -51,7 +48,13 @@ export class CandidatesService {
     const snapshot = await this.prisma.candidateSnapshot.findFirst({
       where: { sessionId },
       orderBy: { createdAt: 'desc' },
-      include: { items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] } },
+      include: {
+        _count: { select: { items: true } },
+        items: {
+          orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
+          take: this.initialReturnLimit(),
+        },
+      },
     });
     if (!snapshot) throw new NotFoundException('CANDIDATE_SNAPSHOT_NOT_FOUND');
 
@@ -84,74 +87,112 @@ export class CandidatesService {
   async getMoreCandidates(sessionId: string, dto: MoreCandidatesDto) {
     const limit = this.candidateCursorAdapter.normalizeLimit(dto.limit);
     const context = await this.buildMoreContext(sessionId, dto.cursor, limit);
-    if (context.cursor.exhausted) {
+    const previousOffset = Math.max(0, context.cursor.offset);
+    if (
+      context.cursor.exhausted &&
+      previousOffset >= context.snapshot.items.length
+    ) {
       return {
         candidateSnapshotId: context.snapshot.id,
         cursor: this.candidateCursorAdapter.buildCursorView(
           context.cursor,
-          context.cursor.offset,
-          context.cursor.offset,
+          previousOffset,
+          previousOffset,
         ),
         items: [],
       };
     }
-    if (!this.searchProvider.searchMoreShoes) {
-      throw new InternalServerErrorException('SEARCH_PROVIDER_DOES_NOT_SUPPORT_MORE_CANDIDATES');
-    }
 
-    const moreCandidates = await this.searchProvider.searchMoreShoes({
-      keywords: context.keywords,
-      filters: context.filterRaw,
-      profile: context.profile,
-      queryEmbedding: context.queryEmbedding,
-      queryImageUrl: null,
-      excludeProductKeys: context.excludeProductKeys,
+    const snapshotPageItems = this.sliceSnapshotPage(
+      context.snapshot.items,
+      previousOffset,
       limit,
-    });
-    const startRank = context.snapshot.items.length + 1;
-    const pageIndex = Math.floor(context.snapshot.items.length / Math.max(context.cursor.limit, 1));
-    const createData = moreCandidates.map((item, index) =>
-      this.candidateItemAdapter.toCandidateItemCreateManyData({
-        snapshotId: context.snapshot.id,
-        item,
-        rank: startRank + index,
-        pageIndex,
-      }),
     );
+    const requestedFallbackCount = limit - snapshotPageItems.length;
+    let fallbackAttempted = false;
+    let fallbackReturnedCount = 0;
+    let appendedItems: CandidateItem[] = [];
 
-    if (createData.length > 0) {
-      await this.prisma.candidateItem.createMany({ data: createData });
+    if (
+      requestedFallbackCount > 0 &&
+      context.fallbackSearchAllowed &&
+      !context.cursor.exhausted &&
+      this.searchProvider.searchMoreShoes
+    ) {
+      fallbackAttempted = true;
+      const moreCandidates = await this.searchProvider.searchMoreShoes({
+        keywords: context.keywords,
+        filters: context.filterRaw,
+        profile: context.profile,
+        queryEmbedding: context.queryEmbedding,
+        queryImageUrl: null,
+        excludeProductKeys: context.excludeProductKeys,
+        limit: requestedFallbackCount,
+      });
+      fallbackReturnedCount = moreCandidates.length;
+      const startRank = context.snapshot.items.length + 1;
+      const createData = moreCandidates.map((item, index) =>
+        this.candidateItemAdapter.toCandidateItemCreateManyData({
+          snapshotId: context.snapshot.id,
+          item,
+          rank: startRank + index,
+          pageIndex: Math.floor((startRank + index - 1) / limit),
+        }),
+      );
+
+      if (createData.length > 0) {
+        await this.prisma.candidateItem.createMany({ data: createData });
+      }
+
+      appendedItems =
+        createData.length > 0
+          ? await this.prisma.candidateItem.findMany({
+              where: {
+                snapshotId: context.snapshot.id,
+                rank: {
+                  gte: startRank,
+                  lt: startRank + createData.length,
+                },
+              },
+              orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
+            })
+          : [];
     }
 
-    const newOffset = context.snapshot.items.length + createData.length;
+    const allItems = [...context.snapshot.items, ...appendedItems];
+    const returnedItems = [...snapshotPageItems, ...appendedItems].slice(0, limit);
+    const newOffset = previousOffset + returnedItems.length;
+    const exhausted = this.isCursorExhaustedAfterPage({
+      cursorWasExhausted: context.cursor.exhausted,
+      fallbackSearchAllowed: context.fallbackSearchAllowed,
+      fallbackAttempted,
+      fallbackRequestedCount: requestedFallbackCount,
+      fallbackReturnedCount,
+      newOffset,
+      totalCandidateCount: allItems.length,
+    });
     const cursor = await this.candidateCursorAdapter.updateAfterAppend({
       cursor: context.cursor,
       requestedLimit: limit,
-      returnedCount: createData.length,
+      returnedCount: returnedItems.length,
       newOffset,
+      exhausted,
     });
-
-    const appendedItems = await this.prisma.candidateItem.findMany({
-      where: {
-        snapshotId: context.snapshot.id,
-        rank: {
-          gte: startRank,
-          lt: startRank + createData.length,
-        },
-      },
-      orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
-    });
-    const allItems = [...context.snapshot.items, ...appendedItems];
+    const returnedFromRank = returnedItems.length > 0 ? previousOffset + 1 : newOffset;
 
     return {
       candidateSnapshotId: context.snapshot.id,
       cursor: this.candidateCursorAdapter.buildCursorView(
         cursor,
-        createData.length > 0 ? startRank : newOffset,
+        returnedFromRank,
         newOffset,
       ),
-      items: appendedItems.map((item, index) =>
-        this.candidateViewAdapter.buildCandidateView(item, allItems, startRank + index),
+      items: returnedItems.map((item, index) =>
+        this.candidateViewAdapter.buildCandidateView(
+          item,
+          allItems,
+          item.rank ?? previousOffset + index + 1,
+        ),
       ),
     };
   }
@@ -164,8 +205,16 @@ export class CandidatesService {
     offset: number;
     limit?: number;
     sortRule?: string | null;
+    totalCandidates?: number;
+    fallbackSearchAllowed?: boolean;
   }) {
-    return this.candidateCursorAdapter.createForSnapshot(input);
+    const totalCandidates = input.totalCandidates ?? input.offset;
+    return this.candidateCursorAdapter.createForSnapshot({
+      ...input,
+      exhausted:
+        input.offset >= totalCandidates &&
+        input.fallbackSearchAllowed !== true,
+    });
   }
 
   async getCandidateDetail(candidateItemId: string) {
@@ -208,26 +257,27 @@ export class CandidatesService {
     const snapshot = session.candidateSnapshots[0];
     if (!snapshot) throw new NotFoundException('CANDIDATE_SNAPSHOT_NOT_FOUND');
 
-    const preprocess = session.queryImagePreprocessSnapshots[0];
-    if (!preprocess || preprocess.status !== 'ready') {
-      throw new BadRequestException('QUERY_IMAGE_PREPROCESS_NOT_READY');
-    }
-
+    const preprocess = session.queryImagePreprocessSnapshots[0] ?? null;
     const queryEmbedding =
-      this.candidateSearchContextAdapter.toQueryEmbedding(preprocess);
-    if (queryEmbedding.length === 0) {
-      throw new BadRequestException('QUERY_EMBEDDING_VECTOR_NOT_AVAILABLE');
-    }
+      preprocess && preprocess.status === 'ready'
+        ? this.candidateSearchContextAdapter.toQueryEmbedding(preprocess)
+        : [];
 
     const activeFilter = session.filterSnapshots[0] ?? null;
     const filterRaw = this.candidateSearchContextAdapter.toFilterRaw(activeFilter);
+    const fallbackSearchAllowed = Boolean(
+      this.searchProvider.searchMoreShoes &&
+        preprocess &&
+        preprocess.status === 'ready' &&
+        queryEmbedding.length > 0,
+    );
     const usableCursor = await this.candidateCursorAdapter.resolveForSnapshot({
       cursorId,
       sessionId,
       candidateSnapshotId: snapshot.id,
-      preprocessSnapshotId: preprocess.id,
+      preprocessSnapshotId: preprocess?.id ?? null,
       filter: filterRaw,
-      offset: snapshot.items.length,
+      offset: Math.min(this.initialReturnLimit(), snapshot.items.length),
       limit,
       sortRule: this.toString(filterRaw.sortRule),
     });
@@ -247,7 +297,42 @@ export class CandidatesService {
       filterRaw,
       queryEmbedding,
       excludeProductKeys: this.candidateItemAdapter.extractReturnedProductKeys(snapshot.items),
+      fallbackSearchAllowed,
     };
+  }
+
+  private sliceSnapshotPage(
+    items: CandidateItem[],
+    consumedOffset: number,
+    limit: number,
+  ) {
+    return [...items]
+      .sort((left, right) => (left.rank ?? 0) - (right.rank ?? 0))
+      .slice(consumedOffset, consumedOffset + limit);
+  }
+
+  private isCursorExhaustedAfterPage(input: {
+    cursorWasExhausted: boolean;
+    fallbackSearchAllowed: boolean;
+    fallbackAttempted: boolean;
+    fallbackRequestedCount: number;
+    fallbackReturnedCount: number;
+    newOffset: number;
+    totalCandidateCount: number;
+  }) {
+    if (input.newOffset < input.totalCandidateCount) return false;
+    if (input.fallbackAttempted) {
+      return input.fallbackReturnedCount < input.fallbackRequestedCount;
+    }
+    if (input.cursorWasExhausted) return true;
+    return !input.fallbackSearchAllowed;
+  }
+
+  private initialReturnLimit() {
+    const configured = this.config.get<number>('search.initialReturnLimit') ?? 30;
+    const parsed = Number(configured);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 30;
+    return Math.floor(parsed);
   }
 
   private toString(value: unknown) {

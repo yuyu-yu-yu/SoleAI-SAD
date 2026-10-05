@@ -1,0 +1,355 @@
+import * as assert from 'node:assert/strict';
+import {
+  ConversationTurnParseInput,
+  ConversationTurnParseResult,
+} from '../src/adapters/model/model-adapter.interface';
+import { CandidateSeed } from '../src/adapters/search-provider/search-provider.interface';
+import { SessionsService } from '../src/modules/sessions/application/sessions.service';
+import { StandardSearchQueryEmbeddingAdapterService } from '../src/modules/product-pool/application/standard-search-query-embedding-adapter.service';
+import { StandardConversationIntentAdapterService } from '../src/modules/turns/application/standard-conversation-intent-adapter.service';
+import { TurnsService } from '../src/modules/turns/application/turns.service';
+import { StandardUserMemoryContextAdapterService } from '../src/modules/user-memory/application/standard-user-memory-context-adapter.service';
+
+type SessionsInternals = {
+  shouldStartProductSearch(message: string): boolean;
+};
+
+type TurnsInternals = {
+  buildPostSearchAssistantMessage(input: {
+    message: string;
+    parsedTurn: ConversationTurnParseResult;
+    candidates: CandidateSeed[];
+    fallback: unknown;
+    effectiveFilter: Record<string, unknown>;
+  }): string;
+};
+
+const baseParsedTurn: ConversationTurnParseResult = {
+  intent: 'general_chat',
+  filterPatch: {},
+  filterRemove: [],
+  shouldResetPreviousFilters: false,
+  assistantMessage: '我在。你可以问我哪双更值得买。',
+  confidence: 0.5,
+  raw: {},
+};
+
+function makeInput(
+  message: string,
+  patch: Partial<ConversationTurnParseInput> = {},
+): ConversationTurnParseInput {
+  return {
+    sessionId: 'sess_smoke',
+    turnIndex: 1,
+    latestUserMessage: message,
+    productProfile: null,
+    effectiveFilter: { sortRule: 'price_asc' },
+    userMemoryContext: null,
+    conversationSummary: null,
+    recentMessages: [],
+    candidateSummary: [],
+    prompt: { version: 'smoke', systemPrompt: '' },
+    outputSchema: { version: 'smoke', schema: {} },
+    profileSchema: { version: 'smoke', schema: {} },
+    ...patch,
+  };
+}
+
+function makeCandidate(title = 'Nike 通勤跑鞋'): CandidateSeed {
+  return {
+    title,
+    platformName: '京东',
+    amount: '499',
+    currency: 'CNY',
+    shopName: '官方旗舰店',
+    shopType: 'flagship',
+    stockStatus: 'in_stock',
+    coverImageUrl: 'https://example.test/shoe.jpg',
+    productUrl: 'https://example.test/shoe',
+    matchSummary: {},
+    normalizedAttributes: {},
+    rawPayload: {},
+    recommendationReason: [],
+    productPoolKey: 'nike-commute',
+  };
+}
+
+async function main() {
+  const unavailableEmbeddingProvider = {
+    embedText: async () => {
+      throw new Error('EMBEDDING_PROVIDER_UNAVAILABLE');
+    },
+  };
+  const queryEmbeddingAdapter = new StandardSearchQueryEmbeddingAdapterService(
+    unavailableEmbeddingProvider as never,
+    null as never,
+    { get: () => 'multimodal' } as never,
+  );
+  const degradedQueryEmbedding = await queryEmbeddingAdapter.buildQueryEmbedding({
+    keywords: ['nike', '通勤鞋'],
+    profile: {
+      category: 'shoe',
+      brand: 'Nike',
+      modelLine: null,
+      colorFamily: null,
+      colorway: null,
+      shoeType: null,
+      size: null,
+      color: null,
+      styleTags: [],
+      sceneTags: ['commute'],
+      keywords: ['nike', '通勤鞋'],
+      confidence: 0.8,
+      raw: {},
+    },
+    queryImageUrl: null,
+  });
+  assert.deepEqual(degradedQueryEmbedding, []);
+
+  const sessions = new (SessionsService as never as new (...args: unknown[]) => SessionsInternals)(
+    ...new Array(17).fill(null),
+  );
+
+  assert.equal(sessions.shouldStartProductSearch('我想买一双nike鞋'), true);
+  assert.equal(sessions.shouldStartProductSearch('有什么适合通勤穿的鞋吗'), false);
+  assert.equal(sessions.shouldStartProductSearch('有没有500以内的通勤鞋'), true);
+  assert.equal(sessions.shouldStartProductSearch('今天好累啊，不想写代码了'), false);
+
+  const badAdviceModel = {
+    parseConversationTurn: async () => ({
+      ...baseParsedTurn,
+      intent: 'shopping_advice',
+      assistantMessage: '我在。你可以问我哪双更值得买、为什么推荐。',
+    }),
+  };
+  const adviceAdapter = new StandardConversationIntentAdapterService(
+    badAdviceModel as never,
+  );
+  const advice = await adviceAdapter.parseTurn(
+    makeInput('有什么适合通勤穿的鞋吗'),
+  );
+  assert.equal(advice.intent, 'shopping_advice');
+  assert.deepEqual(advice.filterPatch, {});
+  assert.match(advice.assistantMessage, /通勤/);
+  assert.match(advice.assistantMessage, /推荐/);
+  assert.match(advice.assistantMessage, /搜索/);
+  assert.doesNotMatch(advice.assistantMessage, /我在|你可以问我哪双更值得买|男生通勤/);
+
+  const maleAdvice = await adviceAdapter.parseTurn(
+    makeInput('有什么适合通勤穿的鞋吗', {
+      userMemoryContext: { derived: { shoppingGender: 'male' } },
+    }),
+  );
+  assert.match(maleAdvice.assistantMessage, /男生通勤/);
+
+  const throwingModel = {
+    parseConversationTurn: async () => {
+      throw new Error('MODEL_DOWN');
+    },
+  };
+  const fallbackAdapter = new StandardConversationIntentAdapterService(
+    throwingModel as never,
+  );
+  const directSearch = await fallbackAdapter.parseTurn(
+    makeInput('我想买一双nike鞋'),
+  );
+  assert.equal(directSearch.intent, 'refine_filter');
+  assert.equal(directSearch.filterPatch.brand, 'Nike');
+
+  const priceFilter = await fallbackAdapter.parseTurn(
+    makeInput('只看500元以下的'),
+  );
+  assert.equal(priceFilter.intent, 'refine_filter');
+  assert.equal(priceFilter.filterPatch.priceMax, '500');
+
+  const platformFilter = await fallbackAdapter.parseTurn(makeInput('只看京东'));
+  assert.equal(platformFilter.intent, 'refine_filter');
+  assert.deepEqual(platformFilter.filterPatch.platformsInclude, ['jd']);
+
+  const sortFilter = await fallbackAdapter.parseTurn(makeInput('按价格从低到高'));
+  assert.equal(sortFilter.intent, 'refine_filter');
+  assert.equal(sortFilter.filterPatch.sortRule, 'price_asc');
+
+  const chat = await fallbackAdapter.parseTurn(
+    makeInput('今天好累啊，不想写代码了'),
+  );
+  assert.equal(chat.intent, 'general_chat');
+  assert.deepEqual(chat.filterPatch, {});
+  assert.doesNotMatch(chat.assistantMessage, /我在|你可以问我|能力|功能/);
+
+  const compareWithoutCandidates = await fallbackAdapter.parseTurn(
+    makeInput('这两个哪个更好'),
+  );
+  assert.equal(compareWithoutCandidates.intent, 'compare_candidates');
+  assert.deepEqual(compareWithoutCandidates.filterPatch, {});
+  assert.match(compareWithoutCandidates.assistantMessage, /还没有足够的候选商品/);
+  assert.doesNotMatch(compareWithoutCandidates.assistantMessage, /我在|你可以问我|能力|功能/);
+
+  const explainWithoutCandidates = await fallbackAdapter.parseTurn(
+    makeInput('为什么推荐这个'),
+  );
+  assert.equal(explainWithoutCandidates.intent, 'explain_result');
+  assert.deepEqual(explainWithoutCandidates.filterPatch, {});
+  assert.match(explainWithoutCandidates.assistantMessage, /还没有可解释的候选商品结果/);
+  assert.doesNotMatch(explainWithoutCandidates.assistantMessage, /我在|你可以问我|能力|功能/);
+
+  const blankGeneralChatModel = {
+    parseConversationTurn: async () => ({
+      ...baseParsedTurn,
+      intent: 'general_chat',
+      assistantMessage: '',
+    }),
+  };
+  const blankGeneralChatAdapter = new StandardConversationIntentAdapterService(
+    blankGeneralChatModel as never,
+  );
+  const blankGeneralChat = await blankGeneralChatAdapter.parseTurn(
+    makeInput('随便聊聊'),
+  );
+  assert.equal(blankGeneralChat.intent, 'general_chat');
+  assert.doesNotMatch(blankGeneralChat.assistantMessage, /我在|你可以问我|能力|功能/);
+
+  const badNonFilterModel = {
+    parseConversationTurn: async (input: ConversationTurnParseInput) => ({
+      ...baseParsedTurn,
+      intent: input.latestUserMessage.includes('为什么')
+        ? 'explain_result' as const
+        : 'compare_candidates' as const,
+      assistantMessage: '我在。你可以问我商品选择、筛选条件或功能。',
+    }),
+  };
+  const guardedNonFilterAdapter = new StandardConversationIntentAdapterService(
+    badNonFilterModel as never,
+  );
+  const guardedCompare = await guardedNonFilterAdapter.parseTurn(
+    makeInput('这两个哪个更好'),
+  );
+  assert.equal(guardedCompare.intent, 'compare_candidates');
+  assert.match(guardedCompare.assistantMessage, /还没有足够的候选商品/);
+  assert.doesNotMatch(guardedCompare.assistantMessage, /我在|你可以问我|能力|功能/);
+
+  const guardedExplain = await guardedNonFilterAdapter.parseTurn(
+    makeInput('为什么推荐这个'),
+  );
+  assert.equal(guardedExplain.intent, 'explain_result');
+  assert.match(guardedExplain.assistantMessage, /还没有可解释的候选商品结果/);
+  assert.doesNotMatch(guardedExplain.assistantMessage, /我在|你可以问我|能力|功能/);
+
+  const turns = new (TurnsService as never as new (...args: unknown[]) => TurnsInternals)(
+    ...new Array(12).fill(null),
+  );
+  const candidates = [makeCandidate(), makeCandidate('Nike 黑色板鞋')];
+  const postSearch = turns.buildPostSearchAssistantMessage({
+    message: '我想买一双 Nike 鞋',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { brand: 'Nike' },
+    },
+    candidates,
+    fallback: null,
+    effectiveFilter: { brand: 'Nike', sortRule: 'price_asc' },
+  });
+  assert.match(postSearch, /已为您搜索 Nike 相关鞋款/);
+  assert.match(postSearch, /找到 2 个结果/);
+
+  const postPriceFilter = turns.buildPostSearchAssistantMessage({
+    message: '只看500元以下的',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { priceMax: '500' },
+    },
+    candidates: [makeCandidate()],
+    fallback: null,
+    effectiveFilter: { priceMax: '500', sortRule: 'price_asc' },
+  });
+  assert.match(postPriceFilter, /已为您更新商品/);
+  assert.match(postPriceFilter, /500元以下/);
+  assert.doesNotMatch(postPriceFilter, /重新排序/);
+
+  const postPlatformFilter = turns.buildPostSearchAssistantMessage({
+    message: '只看京东',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { platformsInclude: ['jd'] },
+    },
+    candidates: [makeCandidate()],
+    fallback: null,
+    effectiveFilter: { platformsInclude: ['jd'], sortRule: 'price_asc' },
+  });
+  assert.match(postPlatformFilter, /京东平台/);
+
+  const postSortFilter = turns.buildPostSearchAssistantMessage({
+    message: '按价格从低到高',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { sortRule: 'price_asc' },
+    },
+    candidates: [makeCandidate()],
+    fallback: null,
+    effectiveFilter: { sortRule: 'price_asc' },
+  });
+  assert.match(postSortFilter, /按价格从低到高重新排序/);
+
+  const noResult = turns.buildPostSearchAssistantMessage({
+    message: '只看500元以下的',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { priceMax: '500' },
+    },
+    candidates: [],
+    fallback: { reason: 'NO_CANDIDATES_AFTER_FILTER' },
+    effectiveFilter: { priceMax: '500' },
+  });
+  assert.match(noResult, /暂时没有找到合适商品/);
+  assert.doesNotMatch(noResult, /图片识别失败/);
+
+  const memoryAdapter = new StandardUserMemoryContextAdapterService();
+  const preferredGenderContext = memoryAdapter.toContext({
+    userId: 'user_smoke',
+    category: 'shoe',
+    blocks: [
+      {
+        id: 'block_1',
+        blockType: 'profile',
+        scope: 'global',
+        payloadJson: JSON.stringify({
+          gender: 'female',
+          preferredGenderForProducts: '男',
+        }),
+        sensitivity: 'normal',
+        schemaVersion: 'v1',
+      } as never,
+    ],
+  });
+  assert.equal(preferredGenderContext.derived.shoppingGender, 'male');
+
+  const explicitGenderContext = memoryAdapter.toContext({
+    userId: 'user_smoke',
+    category: 'shoe',
+    blocks: [
+      {
+        id: 'block_2',
+        blockType: 'profile',
+        scope: 'global',
+        payloadJson: JSON.stringify({
+          shoppingGender: 'female',
+          preferredGenderForProducts: 'male',
+          gender: 'male',
+        }),
+        sensitivity: 'normal',
+        schemaVersion: 'v1',
+      } as never,
+    ],
+  });
+  assert.equal(explicitGenderContext.derived.shoppingGender, 'female');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
