@@ -1248,25 +1248,25 @@ export class ProductPoolService implements OnApplicationBootstrap {
         })
       : null;
     const imageContent = await this.loadImageContent(item);
+    if (!imageContent) {
+      throw new BadRequestException('PRODUCT_IMPORT_IMAGE_LOAD_FAILED');
+    }
     const productId = existingProduct?.id ?? createId('product');
-    const storedImage = imageContent
-      ? await this.storage.putImage({
-          assetId: createId('product_asset'),
-          assetGroupId: batchId,
-          variantType: 'demo_asset',
-          content: imageContent.buffer,
-          contentType: imageContent.contentType,
-          originalFilename: imageContent.filename,
-          objectKeyPrefix: 'products',
-        })
-      : null;
-    const signedImageUrl = storedImage
-      ? (await this.storage.getSignedReadUrl?.({
-          bucketGroup: storedImage.bucketGroup,
-          objectKey: storedImage.objectKey,
-          expiresSeconds: 900,
-        })) ?? null
-      : null;
+    const storedImage = await this.storage.putImage({
+      assetId: createId('product_asset'),
+      assetGroupId: batchId,
+      variantType: 'demo_asset',
+      content: imageContent.buffer,
+      contentType: imageContent.contentType,
+      originalFilename: imageContent.filename,
+      objectKeyPrefix: 'products',
+    });
+    const signedImageUrl =
+      (await this.storage.getSignedReadUrl?.({
+        bucketGroup: storedImage.bucketGroup,
+        objectKey: storedImage.objectKey,
+        expiresSeconds: 900,
+      })) ?? null;
 
     const sourceTag =
       this.productSourceTagAdapter.buildTagFromSourceAttributes(item);

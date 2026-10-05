@@ -15,6 +15,10 @@ export default () => ({
     process.env.PRODUCT_DATA_PROVIDER ??
     process.env.SEARCH_PROVIDER ??
     'local_product_pool',
+  productImport: {
+    imageTargetSize: Number(process.env.PRODUCT_IMPORT_IMAGE_TARGET_SIZE ?? 480),
+    imageJpegQuality: Number(process.env.PRODUCT_IMPORT_IMAGE_JPEG_QUALITY ?? 88),
+  },
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? 'official',
     enabledPlatforms: process.env.MARKETPLACE_ENABLED_PLATFORMS ?? 'taobao,douyin,pdd,dewu,jd',
