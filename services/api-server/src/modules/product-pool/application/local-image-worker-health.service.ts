@@ -10,6 +10,9 @@ export class LocalImageWorkerHealthService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    const localWorkerEnabled = this.config.get<boolean>('embedding.localWorkerEnabled') === true;
+    if (!localWorkerEnabled) return;
+
     const provider = this.config.get<string>('embedding.provider');
     const preprocessor = this.config.get<string>('embedding.imagePreprocessor');
     if (provider !== 'local_gpu_worker' && preprocessor !== 'local_gpu_worker') return;

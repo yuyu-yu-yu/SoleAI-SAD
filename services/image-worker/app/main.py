@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import os
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -68,7 +69,7 @@ class SubjectCrop:
 class ModelRegistry:
     def __init__(self) -> None:
         self.device = self._resolve_device()
-        self.detector = None
+        self.detectors: dict[str, Any] = {}
         self.embedding_model = None
         self.embedding_preprocess = None
         self.embedding_tokenizer = None
@@ -85,7 +86,8 @@ class ModelRegistry:
             "cudaAvailable": torch.cuda.is_available(),
             "device": str(self.device),
             "gpuName": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
-            "detectionModelLoaded": self.detector is not None,
+            "detectionModelLoaded": bool(self.detectors),
+            "detectionModelsLoaded": sorted(self.detectors.keys()),
             "embeddingModelLoaded": self.embedding_model is not None,
             "embeddingModel": self.model_name_for_api(),
             "embeddingDimension": int(os.getenv("IMAGE_WORKER_EMBEDDING_DIMENSION", "512")),
@@ -94,23 +96,59 @@ class ModelRegistry:
     def model_name_for_api(self) -> str:
         return f"open_clip:{self.embedding_model_name}:{self.embedding_pretrained}"
 
-    def detect_subject(self, image: Image.Image) -> SubjectCrop:
-        detector = self._detector()
+    def warmup_detector(self) -> None:
+        self._detector("query")
+
+    def detect_subject(self, image: Image.Image, role: str | None = None) -> SubjectCrop:
+        detector = self._detector(role)
         original = ImageOps.exif_transpose(image).convert("RGB")
         width, height = original.size
         try:
-            results = detector.predict(original, verbose=False, conf=self._det_conf(), device=str(self.device))
+            results = detector.predict(
+                original,
+                verbose=False,
+                conf=self._det_conf(role),
+                device=str(self.device),
+            )
             boxes = []
             if results and getattr(results[0], "boxes", None) is not None:
                 result_boxes = results[0].boxes
                 xyxy = result_boxes.xyxy.detach().cpu().tolist()
                 confs = result_boxes.conf.detach().cpu().tolist()
-                for bbox, conf in zip(xyxy, confs):
+                class_ids = result_boxes.cls.detach().cpu().tolist()
+                names = getattr(results[0], "names", {})
+                for bbox, conf, class_id in zip(xyxy, confs, class_ids):
                     x1, y1, x2, y2 = [float(v) for v in bbox]
                     area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-                    boxes.append((conf * max(area, 1.0), conf, [x1, y1, x2, y2]))
+                    class_index = int(class_id)
+                    selected_class = (
+                        names.get(class_index)
+                        if isinstance(names, dict)
+                        else names[class_index]
+                    )
+                    boxes.append(
+                        (
+                            conf * max(area, 1.0),
+                            conf,
+                            [x1, y1, x2, y2],
+                            class_index,
+                            str(selected_class),
+                        )
+                    )
             if boxes:
-                _, confidence, bbox = max(boxes, key=lambda item: item[0])
+                ranked_boxes = sorted(boxes, key=lambda item: item[0], reverse=True)
+                _, confidence, bbox, class_index, selected_class = ranked_boxes[0]
+                same_class_min_confidence = max(
+                    self._det_conf(role),
+                    float(confidence) * 0.35,
+                )
+                same_class_boxes = [
+                    item[2]
+                    for item in ranked_boxes
+                    if item[4] == selected_class
+                    and float(item[1]) >= same_class_min_confidence
+                ]
+                bbox = self._union_bboxes(same_class_boxes or [bbox])
                 crop, bbox_px = self._crop_with_padding(original, bbox)
                 return SubjectCrop(
                     image=self._square_pad(crop),
@@ -126,7 +164,19 @@ class ModelRegistry:
                     ],
                     metadata={
                         "detectionModel": os.getenv("IMAGE_WORKER_DETECTION_MODEL", "yolov8s-world.pt"),
-                        "classes": self._det_classes(),
+                        "classes": self._det_classes(role),
+                        "selectedClass": selected_class,
+                        "selectedClassIndex": class_index,
+                        "combinedDetectionCount": len(same_class_boxes) or 1,
+                        "detections": [
+                            {
+                                "class": item[4],
+                                "classIndex": item[3],
+                                "confidence": round(float(item[1]), 6),
+                                "bboxPx": [round(float(value), 2) for value in item[2]],
+                            }
+                            for item in ranked_boxes[:5]
+                        ],
                     },
                 )
         except Exception as exc:  # fallback is explicit and observable
@@ -168,14 +218,17 @@ class ModelRegistry:
             return torch.device("cuda" if torch.cuda.is_available() else "cpu")
         return torch.device(configured)
 
-    def _detector(self):
-        if self.detector is None:
+    def _detector(self, role: str | None):
+        detector_key = "query" if role == "query" else "product"
+        detector = self.detectors.get(detector_key)
+        if detector is None:
             from ultralytics import YOLOWorld
 
             model_name = os.getenv("IMAGE_WORKER_DETECTION_MODEL", "yolov8s-world.pt")
-            self.detector = YOLOWorld(model_name)
-            self.detector.set_classes(self._det_classes())
-        return self.detector
+            detector = YOLOWorld(model_name)
+            detector.set_classes(self._det_classes(role))
+            self.detectors[detector_key] = detector
+        return detector
 
     def _embedding(self):
         if self.embedding_model is None:
@@ -192,14 +245,22 @@ class ModelRegistry:
             self.embedding_tokenizer = open_clip.get_tokenizer(self.embedding_model_name)
         return self.embedding_model, self.embedding_preprocess, self.embedding_tokenizer
 
-    def _det_classes(self) -> list[str]:
-        raw = os.getenv(
-            "IMAGE_WORKER_DETECTION_CLASSES",
-            "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device",
-        )
+    def _det_classes(self, role: str | None) -> list[str]:
+        if role == "query":
+            raw = os.getenv(
+                "IMAGE_WORKER_QUERY_DETECTION_CLASSES",
+                "shoe,camera,headphones,smartwatch,mobile phone,laptop,tablet,keyboard,computer mouse,electronics",
+            )
+        else:
+            raw = os.getenv(
+                "IMAGE_WORKER_DETECTION_CLASSES",
+                "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device",
+            )
         return [item.strip() for item in raw.split(",") if item.strip()]
 
-    def _det_conf(self) -> float:
+    def _det_conf(self, role: str | None) -> float:
+        if role == "query":
+            return float(os.getenv("IMAGE_WORKER_QUERY_DETECTION_CONF", "0.02"))
         return float(os.getenv("IMAGE_WORKER_DETECTION_CONF", "0.08"))
 
     def _crop_with_padding(self, image: Image.Image, bbox: list[float]) -> tuple[Image.Image, list[int]]:
@@ -212,6 +273,14 @@ class ModelRegistry:
         right = min(width, int(x2 + pad))
         bottom = min(height, int(y2 + pad))
         return image.crop((left, top, right, bottom)), [left, top, right, bottom]
+
+    def _union_bboxes(self, boxes: list[list[float]]) -> list[float]:
+        return [
+            min(box[0] for box in boxes),
+            min(box[1] for box in boxes),
+            max(box[2] for box in boxes),
+            max(box[3] for box in boxes),
+        ]
 
     def _square_pad(self, image: Image.Image) -> Image.Image:
         target = max(image.size)
@@ -233,7 +302,20 @@ class ModelRegistry:
 
 
 registry = ModelRegistry()
-app = FastAPI(title="Shopping Assistant Local Image Worker", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if os.getenv("IMAGE_WORKER_WARMUP_DETECTOR", "true").lower() == "true":
+        registry.warmup_detector()
+    yield
+
+
+app = FastAPI(
+    title="Shopping Assistant Local Image Worker",
+    version="0.1.0",
+    lifespan=lifespan,
+)
 
 
 @app.get("/v1/health")
@@ -244,7 +326,7 @@ def health() -> dict[str, Any]:
 @app.post("/v1/images/extract-subject", response_model=ExtractSubjectResponse)
 def extract_subject(payload: ImagePayload) -> ExtractSubjectResponse:
     image = load_image(payload)
-    subject = registry.detect_subject(image)
+    subject = registry.detect_subject(image, payload.role)
     encoded = encode_jpeg_base64(subject.image)
     width, height = image.size
     return ExtractSubjectResponse(
