@@ -3,6 +3,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import sharp from 'sharp';
 
 const args = parseArgs(process.argv.slice(2));
 
@@ -18,6 +19,10 @@ const baseUrl = trimTrailingSlash(args.baseUrl ?? process.env.API_BASE_URL ?? 'h
 const rawPayload = JSON.parse(await readFile(inputPath, 'utf8'));
 const normalizedPayload = normalizePayload(rawPayload);
 
+if (args.standardizeImages) {
+  await standardizePayloadImages(normalizedPayload);
+}
+
 if (args.out) {
   const outPath = path.resolve(args.out);
   await writeFile(outPath, `${JSON.stringify(normalizedPayload, null, 2)}\n`, 'utf8');
@@ -31,6 +36,12 @@ console.log(
       baseUrl,
       batchSource: normalizedPayload.batchSource,
       itemCount: normalizedPayload.items.length,
+      imageStandardization: args.standardizeImages
+        ? {
+            targetSize: numberArg(args.imageTargetSize, 360),
+            jpegQuality: numberArg(args.imageJpegQuality, 88),
+          }
+        : null,
       mode: args.dryRun ? 'dry-run' : 'post',
     },
     null,
@@ -159,6 +170,95 @@ function normalizeProductPoolV2Product(product, index, payload) {
   }
 
   return item;
+}
+
+async function standardizePayloadImages(payload) {
+  const targetSize = numberArg(args.imageTargetSize, 360);
+  const jpegQuality = numberArg(args.imageJpegQuality, 88);
+  const concurrency = numberArg(args.imageStandardizeConcurrency, 4);
+  let standardizedCount = 0;
+  let skippedCount = 0;
+
+  await mapLimit(payload.items, concurrency, async (item, index) => {
+    const imageContent = await readItemImageContent(item);
+    if (!imageContent) {
+      skippedCount += 1;
+      throw new Error(`Image standardization failed: item ${index} has no readable image.`);
+    }
+
+    const buffer = await standardizeImageBuffer(imageContent.buffer, targetSize, jpegQuality);
+    item.imageDataBase64 = buffer.toString('base64');
+    item.imageContentType = 'image/jpeg';
+    standardizedCount += 1;
+  });
+
+  console.log(
+    JSON.stringify({
+      imageStandardization: {
+        targetSize,
+        jpegQuality,
+        concurrency,
+        standardizedCount,
+        skippedCount,
+      },
+    }),
+  );
+}
+
+async function readItemImageContent(item) {
+  if (item.imageDataBase64) {
+    return { buffer: Buffer.from(item.imageDataBase64, 'base64') };
+  }
+  if (item.imageUrl) {
+    return { buffer: await fetchImageBuffer(item.imageUrl) };
+  }
+  return null;
+}
+
+async function fetchImageBuffer(url) {
+  const timeoutMs = numberArg(args.imageFetchTimeoutMs, 30000);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    return Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    throw new Error(
+      `Image fetch failed: ${url}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function standardizeImageBuffer(buffer, targetSize, jpegQuality) {
+  const background = { r: 245, g: 245, b: 245, alpha: 1 };
+  return sharp(buffer, { failOn: 'none' })
+    .rotate()
+    .resize({
+      width: targetSize,
+      height: targetSize,
+      fit: 'contain',
+      background,
+    })
+    .flatten({ background })
+    .jpeg({ quality: jpegQuality })
+    .toBuffer();
+}
+
+async function mapLimit(items, limit, mapper) {
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      await mapper(items[index], index);
+    }
+  });
+  await Promise.all(workers);
 }
 
 async function postJson(url, body) {
@@ -305,6 +405,12 @@ function parseArgs(argv) {
     else if (token === '--expect-embeddings-per-product') parsed.expectEmbeddingsPerProduct = argv[++index];
     else if (token === '--continue-on-wait-timeout') parsed.continueOnWaitTimeout = true;
     else if (token === '--warn-on-expectation-failure') parsed.warnOnExpectationFailure = true;
+    else if (token === '--standardize-images') parsed.standardizeImages = true;
+    else if (token === '--no-standardize-images') parsed.standardizeImages = false;
+    else if (token === '--image-target-size') parsed.imageTargetSize = argv[++index];
+    else if (token === '--image-jpeg-quality') parsed.imageJpegQuality = argv[++index];
+    else if (token === '--image-standardize-concurrency') parsed.imageStandardizeConcurrency = argv[++index];
+    else if (token === '--image-fetch-timeout-ms') parsed.imageFetchTimeoutMs = argv[++index];
     else if (token === '--fail-on-import-errors') parsed.failOnImportErrors = true;
     else if (token === '--dry-run') parsed.dryRun = true;
     else if (!parsed.file) parsed.file = token;
@@ -322,6 +428,7 @@ Usage:
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --fail-on-import-errors --expect-embeddings-per-product 2
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --continue-on-wait-timeout --warn-on-expectation-failure
+  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --standardize-images --image-target-size 360
 `);
 }
 
