@@ -63,7 +63,7 @@ export default () => ({
     provider: process.env.EMBEDDING_PROVIDER ?? 'volcengine_doubao_vision',
     imagePreprocessor: process.env.IMAGE_EMBEDDING_PREPROCESSOR ?? 'none',
     productEmbeddingKinds: parseCsv(
-      process.env.PRODUCT_EMBEDDING_KINDS ?? 'visual,multimodal',
+      process.env.PRODUCT_EMBEDDING_KINDS ?? 'visual',
     ),
     annEmbeddingKind: process.env.ANN_EMBEDDING_KIND ?? 'visual',
     queryEmbeddingKind: process.env.QUERY_EMBEDDING_KIND ?? 'visual',

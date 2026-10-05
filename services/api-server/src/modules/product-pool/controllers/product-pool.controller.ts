@@ -288,6 +288,8 @@ export class ProductPoolController {
       detectionConf: this.clampNumber(input.detectionConf, 0, 1),
       cropPadding: this.clampNumber(input.cropPadding, 0, 1),
       squarePadColor: squarePadColor?.length === 3 ? squarePadColor : undefined,
+      outputSize: this.clampInteger(input.outputSize, 0, 1024) ?? 480,
+      jpegQuality: this.clampInteger(input.jpegQuality, 50, 100) ?? 88,
       manualBboxNorm:
         manualBboxNorm?.length === 4 && manualBboxNorm.every((item) => item !== undefined)
           ? (manualBboxNorm as number[])
