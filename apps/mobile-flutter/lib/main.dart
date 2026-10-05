@@ -13,8 +13,10 @@ import 'package:image_picker/image_picker.dart';
 import 'core/api/api_client.dart';
 import 'core/images/recognition_image_compressor.dart';
 import 'core/local/local_json_store.dart';
+import 'core/services/latest_screenshot_service.dart';
 import 'core/services/product_app_jump_service.dart';
 import 'core/widgets/product_app_jump_button.dart';
+import 'features/capture/latest_screenshot_detector.dart';
 
 const apiBaseUrl = String.fromEnvironment(
   'API_BASE_URL',
@@ -30,6 +32,22 @@ final requirementSubmitter = RequirementSubmitter(
   backendEnabled: backendEnabled,
 );
 
+Future<RecognitionImageSelection?> openProductSubjectSelection(
+  BuildContext context,
+  File imageFile, {
+  Duration transitionDuration = const Duration(milliseconds: 280),
+}) {
+  return Navigator.of(context).push<RecognitionImageSelection>(
+    PageRouteBuilder<RecognitionImageSelection>(
+      transitionDuration: transitionDuration,
+      pageBuilder: (_, animation, __) => FadeTransition(
+        opacity: animation,
+        child: ProductSubjectSelectionPage(imageFile: imageFile),
+      ),
+    ),
+  );
+}
+
 class RequirementSubmitter {
   RequirementSubmitter({
     required this.apiBaseUrl,
@@ -39,22 +57,70 @@ class RequirementSubmitter {
   final String apiBaseUrl;
   final bool backendEnabled;
   final ShoppingApiClient _api;
+  String? _lastFailureMessage;
+
+  String get lastFailureMessage => _lastFailureMessage ?? '暂时无法连接服务，请稍后重试。';
+
+  void _clearFailure() {
+    _lastFailureMessage = null;
+  }
+
+  void _recordBackendDisabled() {
+    _lastFailureMessage = '当前是本地 UI 预览模式，重新使用云端参数启动后即可继续对话。';
+  }
+
+  void _recordFailure(Object error) {
+    if (error is ShoppingApiException) {
+      if (error.code == 'SESSION_NOT_FOUND') {
+        _lastFailureMessage = '这条历史会话已失效，请新建对话后继续。';
+        return;
+      }
+      if (error.code.startsWith('AUTH_')) {
+        _lastFailureMessage = '登录状态已失效，正在等待重新连接。';
+        return;
+      }
+      if (error.code == 'MODEL_PROVIDER_REQUEST_FAILED') {
+        _lastFailureMessage = '后端模型服务暂时失败，本次图片搜索没有完成。';
+        return;
+      }
+      _lastFailureMessage = '服务暂时无法处理这条消息，请稍后重试。';
+      return;
+    }
+    if (error is TimeoutException) {
+      _lastFailureMessage = '服务响应超时，请稍后重试。';
+      return;
+    }
+    if (error is SocketException) {
+      _lastFailureMessage = '当前网络不可用，请检查网络后重试。';
+      return;
+    }
+    _lastFailureMessage = '暂时无法连接服务，请稍后重试。';
+  }
 
   Future<List<DemoCandidate>?> submitInitialRequirement(String text) async {
     debugPrint('submit initial requirement to $apiBaseUrl: $text');
-    if (!backendEnabled) return null;
+    if (!backendEnabled) {
+      _recordBackendDisabled();
+      return null;
+    }
+    _clearFailure();
     try {
       final candidates = await _api.searchShoesByText(text);
       return _toDemoCandidates(candidates);
     } catch (error) {
       debugPrint('text search request failed: $error');
+      _recordFailure(error);
       return null;
     }
   }
 
   Future<RemoteSessionDraft?> createSessionFromText(String text) async {
     debugPrint('create text session at $apiBaseUrl: $text');
-    if (!backendEnabled) return null;
+    if (!backendEnabled) {
+      _recordBackendDisabled();
+      return null;
+    }
+    _clearFailure();
     try {
       final session = await _api.createTextSession(message: text);
       if (session.sessionId.isEmpty) return null;
@@ -70,6 +136,7 @@ class RequirementSubmitter {
       );
     } catch (error) {
       debugPrint('text session request failed: $error');
+      _recordFailure(error);
       return null;
     }
   }
@@ -79,7 +146,11 @@ class RequirementSubmitter {
     required ImageSource source,
     RecognitionImageSelection? selection,
   }) async {
-    if (!backendEnabled) return null;
+    if (!backendEnabled) {
+      _recordBackendDisabled();
+      return null;
+    }
+    _clearFailure();
     try {
       final asset = await _api.uploadImage(
         imageFile: imageFile,
@@ -106,6 +177,7 @@ class RequirementSubmitter {
       );
     } catch (error) {
       debugPrint('image session request failed: $error');
+      _recordFailure(error);
       return null;
     }
   }
@@ -178,7 +250,11 @@ class RequirementSubmitter {
     required String text,
   }) async {
     debugPrint('submit session turn $sessionId to $apiBaseUrl: $text');
-    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) {
+      _recordBackendDisabled();
+      return null;
+    }
+    _clearFailure();
     try {
       final turn = await _api.submitTurn(
         sessionId: sessionId,
@@ -195,6 +271,7 @@ class RequirementSubmitter {
       );
     } catch (error) {
       debugPrint('turn request failed: $error');
+      _recordFailure(error);
       return null;
     }
   }
@@ -644,16 +721,24 @@ class SoftConversationMessage {
     required this.role,
     required this.text,
     required this.createdAt,
+    this.resultCandidates = const <DemoCandidate>[],
+    this.resultSessionId,
   });
 
   final SoftMessageRole role;
   final String text;
   final DateTime createdAt;
+  final List<DemoCandidate> resultCandidates;
+  final String? resultSessionId;
 
   Map<String, dynamic> toJson() => {
         'role': role.name,
         'text': text,
         'createdAt': createdAt.toIso8601String(),
+        if (resultCandidates.isNotEmpty)
+          'resultCandidates':
+              resultCandidates.map((candidate) => candidate.toJson()).toList(),
+        if (resultSessionId != null) 'resultSessionId': resultSessionId,
       };
 
   factory SoftConversationMessage.fromJson(Map<String, dynamic> json) {
@@ -665,6 +750,10 @@ class SoftConversationMessage {
       text: json['text']?.toString() ?? '',
       createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
           DateTime.now(),
+      resultCandidates: _jsonList(json['resultCandidates'])
+          .map((item) => DemoCandidate.fromJson(_softMap(item)))
+          .toList(growable: false),
+      resultSessionId: json['resultSessionId']?.toString(),
     );
   }
 }
@@ -809,17 +898,18 @@ class _SoftHomePageState extends State<SoftHomePage> {
   final _conversationStore = const LocalJsonStore(
     'soft_home_conversations_v1.json',
   );
+  late final LatestScreenshotDetector _latestScreenshotDetector;
   Future<void> _lastConversationPersist = Future<void>.value();
   bool _isPicking = false;
   bool _isListening = false;
-  bool _isLocating = false;
   bool _showSourceMenu = false;
   bool _homeHasConversation = false;
   bool _homeWaitingForRemote = false;
-  String _cityLabel = '定位';
+  final String _cityLabel = '定位';
   String _lastHomePrompt = '';
   String? _homeRemoteSessionId;
   String? _activeThreadId;
+  LatestScreenshot? _suggestedScreenshot;
   List<DemoCandidate> _homeCandidates = const [];
   final List<SoftConversationMessage> _homeMessages = [];
   final List<SoftConversationThread> _conversationThreads = [];
@@ -827,12 +917,16 @@ class _SoftHomePageState extends State<SoftHomePage> {
   @override
   void initState() {
     super.initState();
+    _latestScreenshotDetector = LatestScreenshotDetector(
+      onDetected: _handleLatestScreenshotDetected,
+    );
     unawaited(_restoreConversationState());
-    unawaited(_loadCurrentCity(silent: true));
+    unawaited(_latestScreenshotDetector.start());
   }
 
   @override
   void dispose() {
+    _latestScreenshotDetector.dispose();
     _promptController.dispose();
     _promptFocusNode.dispose();
     super.dispose();
@@ -1025,12 +1119,18 @@ class _SoftHomePageState extends State<SoftHomePage> {
       }
       final assistantMessage = remote?.assistantMessage?.trim();
       if (assistantMessage != null && assistantMessage.isNotEmpty) {
-        _replaceOrAppendLastAssistantMessage(assistantMessage);
+        _replaceOrAppendLastAssistantMessage(
+          assistantMessage,
+          resultCandidates: remoteCandidates,
+          resultSessionId: remote?.sessionId,
+        );
       } else if (remote != null &&
           remote.stateChangingTurn &&
           remoteCandidates.isNotEmpty) {
         _replaceOrAppendLastAssistantMessage(
           '已为您找到 ${remoteCandidates.length} 个候选商品。',
+          resultCandidates: remoteCandidates,
+          resultSessionId: remote.sessionId,
         );
       } else if (remote != null && remote.stateChangingTurn) {
         _replaceOrAppendLastAssistantMessage(
@@ -1038,7 +1138,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
         );
       } else if (remote == null) {
         _replaceOrAppendLastAssistantMessage(
-          '暂时没有拿到后端结果，请检查服务连接后重试。',
+          requirementSubmitter.lastFailureMessage,
         );
       }
       if (remote != null &&
@@ -1048,7 +1148,9 @@ class _SoftHomePageState extends State<SoftHomePage> {
       }
       _saveCurrentThread();
     });
-    if (shouldOpenResults && mounted) await _openHomeResults();
+    if (shouldOpenResults && mounted) {
+      await _openHomeResults(remoteCandidates, remote.sessionId);
+    }
   }
 
   Future<void> _applyHomeRemoteTurn(
@@ -1074,6 +1176,10 @@ class _SoftHomePageState extends State<SoftHomePage> {
                 ? '没有找到符合这次条件的商品，我先保留当前候选结果。'
                 : assistantMessage,
             createdAt: DateTime.now(),
+            resultCandidates: noUpdatedCandidates
+                ? const <DemoCandidate>[]
+                : remoteCandidates,
+            resultSessionId: _homeRemoteSessionId,
           ),
         );
       } else if (remote != null &&
@@ -1084,6 +1190,8 @@ class _SoftHomePageState extends State<SoftHomePage> {
             role: SoftMessageRole.assistant,
             text: '已按您的新要求更新为 ${remoteCandidates.length} 个候选商品。',
             createdAt: DateTime.now(),
+            resultCandidates: remoteCandidates,
+            resultSessionId: _homeRemoteSessionId,
           ),
         );
       } else if (noUpdatedCandidates) {
@@ -1098,7 +1206,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
         _homeMessages.add(
           SoftConversationMessage(
             role: SoftMessageRole.assistant,
-            text: '暂时没有拿到后端结果，请检查服务连接后重试。',
+            text: requirementSubmitter.lastFailureMessage,
             createdAt: DateTime.now(),
           ),
         );
@@ -1110,16 +1218,24 @@ class _SoftHomePageState extends State<SoftHomePage> {
       }
       _saveCurrentThread();
     });
-    if (shouldOpenResults && mounted) await _openHomeResults();
+    if (shouldOpenResults && mounted) {
+      await _openHomeResults(remoteCandidates, _homeRemoteSessionId);
+    }
   }
 
-  void _replaceOrAppendLastAssistantMessage(String text) {
+  void _replaceOrAppendLastAssistantMessage(
+    String text, {
+    List<DemoCandidate> resultCandidates = const <DemoCandidate>[],
+    String? resultSessionId,
+  }) {
     if (_homeMessages.isNotEmpty &&
         _homeMessages.last.role == SoftMessageRole.assistant) {
       _homeMessages[_homeMessages.length - 1] = SoftConversationMessage(
         role: SoftMessageRole.assistant,
         text: text,
         createdAt: DateTime.now(),
+        resultCandidates: resultCandidates,
+        resultSessionId: resultSessionId,
       );
       return;
     }
@@ -1128,16 +1244,24 @@ class _SoftHomePageState extends State<SoftHomePage> {
         role: SoftMessageRole.assistant,
         text: text,
         createdAt: DateTime.now(),
+        resultCandidates: resultCandidates,
+        resultSessionId: resultSessionId,
       ),
     );
   }
 
-  Future<void> _openHomeResults() async {
+  Future<void> _openHomeResults(
+    List<DemoCandidate>? candidates,
+    String? sessionId,
+  ) async {
+    final targetCandidates =
+        candidates?.isNotEmpty == true ? candidates! : _homeCandidates;
+    final targetSessionId = sessionId ?? _homeRemoteSessionId;
     await _openConversation(
       FigmaResultsPage(
         initialPrompt: _lastHomePrompt,
-        remoteSessionId: _homeRemoteSessionId,
-        remoteCandidates: _homeCandidates,
+        remoteSessionId: targetSessionId,
+        remoteCandidates: targetCandidates,
         onConversationUpdate: _applyResultConversationUpdate,
       ),
     );
@@ -1165,7 +1289,12 @@ class _SoftHomePageState extends State<SoftHomePage> {
         );
       }
       if (assistantText != null && assistantText.isNotEmpty) {
-        _replaceOrAppendLastAssistantMessage(assistantText);
+        _replaceOrAppendLastAssistantMessage(
+          assistantText,
+          resultCandidates:
+              update.stateChangingTurn ? update.candidates : const [],
+          resultSessionId: update.sessionId ?? _homeRemoteSessionId,
+        );
       }
       if (update.stateChangingTurn && update.candidates.isNotEmpty) {
         _homeCandidates = update.candidates;
@@ -1217,6 +1346,49 @@ class _SoftHomePageState extends State<SoftHomePage> {
     await _pickImage(source);
   }
 
+  Future<bool> _handleLatestScreenshotDetected(
+    LatestScreenshot screenshot,
+  ) async {
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (_isPicking || _homeWaitingForRemote) return false;
+    final file = File(screenshot.cachePath);
+    if (!await file.exists()) return false;
+    setState(() {
+      _suggestedScreenshot = screenshot;
+      _showSourceMenu = false;
+    });
+    return true;
+  }
+
+  Future<void> _dismissSuggestedScreenshot() async {
+    final screenshot = _suggestedScreenshot;
+    if (screenshot == null) return;
+    await _latestScreenshotDetector.suppress(screenshot);
+    if (!mounted) return;
+    setState(() => _suggestedScreenshot = null);
+  }
+
+  Future<void> _searchSuggestedScreenshot() async {
+    final screenshot = _suggestedScreenshot;
+    if (screenshot == null || _isPicking) return;
+    await _latestScreenshotDetector.suppress(screenshot);
+    if (!mounted) return;
+    setState(() {
+      _suggestedScreenshot = null;
+      _isPicking = true;
+    });
+    try {
+      await _startImageSearchFromFile(
+        File(screenshot.cachePath),
+        source: ImageSource.gallery,
+      );
+    } finally {
+      if (mounted) setState(() => _isPicking = false);
+    }
+  }
+
   Future<void> _pickImage(ImageSource source) async {
     if (_isPicking) return;
     setState(() => _isPicking = true);
@@ -1228,70 +1400,72 @@ class _SoftHomePageState extends State<SoftHomePage> {
       );
       if (!mounted || picked == null) return;
 
-      final selection =
-          await Navigator.of(context).push<RecognitionImageSelection>(
-        PageRouteBuilder<RecognitionImageSelection>(
-          transitionDuration: const Duration(milliseconds: 260),
-          pageBuilder: (_, animation, __) => FadeTransition(
-            opacity: animation,
-            child: ProductSubjectSelectionPage(imageFile: File(picked.path)),
-          ),
-        ),
-      );
-      if (!mounted || selection == null) return;
-
-      final compressedImage = await RecognitionImageCompressor.compress(
-        File(picked.path),
-      );
-      debugPrint(
-        'recognition image ${compressedImage.originalBytes} -> '
-        '${compressedImage.compressedBytes} bytes, '
-        'edge=${compressedImage.targetLongEdge}, '
-        'quality=${compressedImage.quality}, '
-        'fallback=${compressedImage.usedFallback}',
-      );
-
-      final imageFile = compressedImage.file;
-      final prompt = _promptController.text.trim();
-      final pendingRemoteSession = requirementSubmitter.createSessionFromImage(
-        imageFile: imageFile,
-        source: source,
-        selection: selection,
-      );
-      _promptController.clear();
-      if (!mounted) return;
-      setState(() {
-        _homeHasConversation = true;
-        _homeWaitingForRemote = true;
-        _lastHomePrompt = prompt.isEmpty ? '图片商品搜索' : prompt;
-        _homeMessages.add(
-          SoftConversationMessage(
-            role: SoftMessageRole.user,
-            text: prompt.isEmpty ? '我上传了一张图片，帮我找同款或相似商品。' : prompt,
-            createdAt: DateTime.now(),
-          ),
-        );
-        _homeMessages.add(
-          SoftConversationMessage(
-            role: SoftMessageRole.assistant,
-            text: '正在识别图片并检索候选商品。',
-            createdAt: DateTime.now(),
-          ),
-        );
-        _saveCurrentThread();
-      });
-
-      await _openConversation(
-        FigmaResultsPage(
-          imageFile: imageFile,
-          initialPrompt: prompt,
-          pendingRemoteSession: pendingRemoteSession,
-          onConversationUpdate: _applyResultConversationUpdate,
-        ),
-      );
+      await _startImageSearchFromFile(File(picked.path), source: source);
     } finally {
       if (mounted) setState(() => _isPicking = false);
     }
+  }
+
+  Future<void> _startImageSearchFromFile(
+    File sourceFile, {
+    required ImageSource source,
+  }) async {
+    final selection = await openProductSubjectSelection(
+      context,
+      sourceFile,
+      transitionDuration: const Duration(milliseconds: 260),
+    );
+    if (!mounted || selection == null) return;
+
+    final compressedImage = await RecognitionImageCompressor.compress(
+      sourceFile,
+    );
+    debugPrint(
+      'recognition image ${compressedImage.originalBytes} -> '
+      '${compressedImage.compressedBytes} bytes, '
+      'edge=${compressedImage.targetLongEdge}, '
+      'quality=${compressedImage.quality}, '
+      'fallback=${compressedImage.usedFallback}',
+    );
+
+    final imageFile = compressedImage.file;
+    final prompt = _promptController.text.trim();
+    final pendingRemoteSession = requirementSubmitter.createSessionFromImage(
+      imageFile: imageFile,
+      source: source,
+      selection: selection,
+    );
+    _promptController.clear();
+    if (!mounted) return;
+    setState(() {
+      _homeHasConversation = true;
+      _homeWaitingForRemote = true;
+      _lastHomePrompt = prompt.isEmpty ? '图片商品搜索' : prompt;
+      _homeMessages.add(
+        SoftConversationMessage(
+          role: SoftMessageRole.user,
+          text: prompt.isEmpty ? '我上传了一张图片，帮我找同款或相似商品。' : prompt,
+          createdAt: DateTime.now(),
+        ),
+      );
+      _homeMessages.add(
+        SoftConversationMessage(
+          role: SoftMessageRole.assistant,
+          text: '正在识别图片并检索候选商品。',
+          createdAt: DateTime.now(),
+        ),
+      );
+      _saveCurrentThread();
+    });
+
+    await _openConversation(
+      FigmaResultsPage(
+        imageFile: imageFile,
+        initialPrompt: prompt,
+        pendingRemoteSession: pendingRemoteSession,
+        onConversationUpdate: _applyResultConversationUpdate,
+      ),
+    );
   }
 
   Future<void> _openConversation(Widget page) async {
@@ -1305,30 +1479,6 @@ class _SoftHomePageState extends State<SoftHomePage> {
         ),
       ),
     );
-  }
-
-  Future<void> _loadCurrentCity({bool silent = false}) async {
-    if (_isLocating) return;
-    setState(() => _isLocating = true);
-    try {
-      final city = await locationChannel.invokeMethod<String>('currentCity');
-      if (!mounted) return;
-      final normalized = city?.trim();
-      setState(() {
-        _cityLabel =
-            normalized == null || normalized.isEmpty ? '未知城市' : normalized;
-      });
-    } on PlatformException catch (error) {
-      if (!mounted) return;
-      setState(() => _cityLabel = '定位');
-      if (!silent) _showMessage(error.message ?? '暂时无法获取定位。');
-    } on MissingPluginException {
-      if (!mounted) return;
-      setState(() => _cityLabel = '定位');
-      if (!silent) _showMessage('当前平台暂不支持定位。');
-    } finally {
-      if (mounted) setState(() => _isLocating = false);
-    }
   }
 
   void _showMessage(String message) {
@@ -1440,7 +1590,150 @@ class _SoftHomePageState extends State<SoftHomePage> {
                 onFile: () => _selectImageSource(ImageSource.gallery),
               ),
             ),
+          if (_suggestedScreenshot != null)
+            Positioned(
+              left: 18,
+              right: 18,
+              bottom: (_homeHasConversation ? 96 : 112) +
+                  MediaQuery.of(context).padding.bottom,
+              child: LatestScreenshotPromptCard(
+                screenshot: _suggestedScreenshot!,
+                isBusy: _isPicking,
+                onSearch: _searchSuggestedScreenshot,
+                onDismiss: _dismissSuggestedScreenshot,
+              ),
+            ),
         ],
+      ),
+    );
+  }
+}
+
+class LatestScreenshotPromptCard extends StatelessWidget {
+  const LatestScreenshotPromptCard({
+    required this.screenshot,
+    required this.isBusy,
+    required this.onSearch,
+    required this.onDismiss,
+    super.key,
+  });
+
+  final LatestScreenshot screenshot;
+  final bool isBusy;
+  final VoidCallback onSearch;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: const Color(0xFFE7E7E7)),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 22,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Image.file(
+                  File(screenshot.cachePath),
+                  width: 74,
+                  height: 74,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const SizedBox(
+                    width: 74,
+                    height: 74,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(color: Color(0xFFF1F1F1)),
+                      child: Icon(Icons.image_not_supported_outlined),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '猜你想搜这张图？',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _SoftCommerceTheme.ink,
+                              fontSize: 17,
+                              height: 1.18,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          onPressed: isBusy ? null : onDismiss,
+                          tooltip: '关闭',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      '检测到你刚刚截了一张图，可以直接用它搜索相似商品。',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _SoftCommerceTheme.muted,
+                        fontSize: 13,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: isBusy ? null : onSearch,
+                            icon: const Icon(Icons.search_rounded, size: 18),
+                            label: const Text('立即搜索'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: isBusy ? null : onDismiss,
+                          child: const Text('不是这张'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1692,7 +1985,7 @@ class FigmaSourceOption extends StatelessWidget {
   }
 }
 
-class FigmaHomeChatState extends StatelessWidget {
+class FigmaHomeChatState extends StatefulWidget {
   const FigmaHomeChatState({
     required this.messages,
     required this.candidates,
@@ -1720,7 +2013,59 @@ class FigmaHomeChatState extends StatelessWidget {
   final VoidCallback onSubmit;
   final VoidCallback onVoicePressed;
   final VoidCallback onCameraPressed;
-  final VoidCallback onOpenResults;
+  final void Function(List<DemoCandidate> candidates, String? sessionId)
+      onOpenResults;
+
+  @override
+  State<FigmaHomeChatState> createState() => _FigmaHomeChatStateState();
+}
+
+class _FigmaHomeChatStateState extends State<FigmaHomeChatState> {
+  final ScrollController _scrollController = ScrollController();
+
+  String get _activeTask {
+    for (final message in widget.messages) {
+      if (message.role == SoftMessageRole.user &&
+          message.text.trim().isNotEmpty) {
+        final text = message.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+        return text.length <= 18 ? text : '${text.substring(0, 18)}...';
+      }
+    }
+    return '新的购物需求';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleScrollToLatest();
+  }
+
+  @override
+  void didUpdateWidget(covariant FigmaHomeChatState oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.messages.length != widget.messages.length ||
+        oldWidget.candidates.length != widget.candidates.length ||
+        oldWidget.isLoading != widget.isLoading) {
+      _scheduleScrollToLatest();
+    }
+  }
+
+  void _scheduleScrollToLatest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      _scrollController.animateTo(
+        _scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1729,53 +2074,45 @@ class FigmaHomeChatState extends StatelessWidget {
       children: [
         const Positioned.fill(
           child: DecoratedBox(
-            decoration: BoxDecoration(color: Color(0xFFF6F6F4)),
+            decoration: BoxDecoration(color: Color(0xFFFAFAF8)),
           ),
         ),
         Column(
           children: [
-            FigmaChatHeader(onMenuPressed: onMenuPressed),
+            FigmaChatHeader(
+              subtitle: widget.isLoading ? '正在处理您的需求' : '正在为您寻找 $_activeTask',
+              isOnline: backendEnabled,
+              isLoading: widget.isLoading,
+              onMenuPressed: widget.onMenuPressed,
+            ),
             Expanded(
               child: ListView(
-                padding: EdgeInsets.fromLTRB(24, 8, 0, 200 + bottomPadding),
+                controller: _scrollController,
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.fromLTRB(22, 26, 22, 148 + bottomPadding),
                 children: [
-                  for (final message in messages) ...[
-                    FigmaChatBubble(message: message),
-                    if (message.role == SoftMessageRole.user)
-                      const Align(
-                        alignment: Alignment.centerRight,
-                        child: Padding(
-                          padding: EdgeInsets.only(top: 8, right: 24),
-                          child: Text(
-                            '14:20',
-                            style: TextStyle(
-                              color: Color(0xFF6E6E6E),
-                              fontSize: 10,
-                              height: 1.4,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ),
+                  for (final message in widget.messages) ...[
+                    FigmaChatBubble(
+                      message: message,
+                      onOpenResults: widget.onOpenResults,
+                    ),
                     SizedBox(
-                      height: message.role == SoftMessageRole.user ? 24 : 16,
+                      height: message.role == SoftMessageRole.user ? 26 : 22,
                     ),
                   ],
-                  if (candidates.isNotEmpty) ...[
+                  if (widget.isLoading) ...[
+                    const FigmaChatLoadingRow(),
+                    const SizedBox(height: 22),
+                  ],
+                  if (widget.candidates.isNotEmpty &&
+                      !widget.messages.any((message) =>
+                          message.resultCandidates.isNotEmpty)) ...[
                     FigmaChatSummaryCard(
-                      candidateCount: candidates.length,
-                      onOpenResults: onOpenResults,
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8, left: 8),
-                      child: Text(
-                        '14:21',
-                        style: TextStyle(
-                          color: Color(0xFF6E6E6E),
-                          fontSize: 10,
-                          height: 1.4,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      candidates: widget.candidates,
+                      onOpenResults: () => widget.onOpenResults(
+                        widget.candidates,
+                        null,
                       ),
                     ),
                   ],
@@ -1789,27 +2126,21 @@ class FigmaHomeChatState extends StatelessWidget {
           right: 0,
           bottom: 0,
           child: Container(
-            padding: EdgeInsets.fromLTRB(24, 8, 24, 32 + bottomPadding),
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.bottomCenter,
-                end: Alignment.topCenter,
-                colors: [
-                  Color(0xFFF6F6F4),
-                  Color(0xFFF6F6F4),
-                  Color(0x00F6F6F4),
-                ],
-                stops: [0, 0.88, 1],
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 14 + bottomPadding),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFAFAF8).withValues(alpha: 0.97),
+              border: const Border(
+                top: BorderSide(color: Color(0xFFEAEAE7)),
               ),
             ),
             child: FigmaChatBottomComposer(
-              controller: controller,
-              focusNode: focusNode,
-              isListening: isListening,
-              isPicking: isPicking,
-              onSubmit: onSubmit,
-              onVoicePressed: onVoicePressed,
-              onCameraPressed: onCameraPressed,
+              controller: widget.controller,
+              focusNode: widget.focusNode,
+              isListening: widget.isListening,
+              isPicking: widget.isPicking,
+              onSubmit: widget.onSubmit,
+              onVoicePressed: widget.onVoicePressed,
+              onCameraPressed: widget.onCameraPressed,
             ),
           ),
         ),
@@ -1819,8 +2150,17 @@ class FigmaHomeChatState extends StatelessWidget {
 }
 
 class FigmaChatHeader extends StatelessWidget {
-  const FigmaChatHeader({required this.onMenuPressed, super.key});
+  const FigmaChatHeader({
+    required this.subtitle,
+    required this.isOnline,
+    required this.isLoading,
+    required this.onMenuPressed,
+    super.key,
+  });
 
+  final String subtitle;
+  final bool isOnline;
+  final bool isLoading;
   final VoidCallback onMenuPressed;
 
   @override
@@ -1830,9 +2170,9 @@ class FigmaChatHeader extends StatelessWidget {
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
         child: Container(
-          height: topPadding + 72,
-          padding: EdgeInsets.fromLTRB(24, topPadding + 16, 24, 16),
-          color: const Color(0xFFF6F6F4).withValues(alpha: 0.80),
+          height: topPadding + 82,
+          padding: EdgeInsets.fromLTRB(22, topPadding + 14, 22, 12),
+          color: const Color(0xFFFAFAF8).withValues(alpha: 0.94),
           child: Row(
             children: [
               Material(
@@ -1843,37 +2183,81 @@ class FigmaChatHeader extends StatelessWidget {
                   customBorder: const CircleBorder(),
                   onTap: onMenuPressed,
                   child: const SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Icon(Icons.menu_rounded, size: 26),
+                    width: 42,
+                    height: 42,
+                    child: Icon(Icons.menu_rounded, size: 25),
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
-              const Text(
-                'SoleAI',
-                style: TextStyle(
-                  color: _SoftCommerceTheme.ink,
-                  fontSize: 24,
-                  height: 32 / 24,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0,
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'SoleAI',
+                      style: TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 22,
+                        height: 26 / 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF7A7A76),
+                        fontSize: 11,
+                        height: 15 / 11,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: 0,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const Spacer(),
               Container(
-                width: 40,
-                height: 40,
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF6F6F4),
-                  shape: BoxShape.circle,
-                  border:
-                      Border.all(color: _SoftCommerceTheme.surface, width: 2),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.08),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
+                  color: _SoftCommerceTheme.surface,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: const Color(0xFFE8E8E5)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: isLoading
+                            ? const Color(0xFFE0AA42)
+                            : isOnline
+                                ? const Color(0xFF55C79A)
+                                : const Color(0xFFB8B8B3),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      isLoading
+                          ? '处理中'
+                          : isOnline
+                              ? '在线'
+                              : '预览',
+                      style: const TextStyle(
+                        color: Color(0xFF5E5E5A),
+                        fontSize: 11,
+                        height: 14 / 11,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -1887,150 +2271,294 @@ class FigmaChatHeader extends StatelessWidget {
 }
 
 class FigmaChatBubble extends StatelessWidget {
-  const FigmaChatBubble({required this.message, super.key});
+  const FigmaChatBubble({
+    required this.message,
+    required this.onOpenResults,
+    super.key,
+  });
 
   final SoftConversationMessage message;
+  final void Function(List<DemoCandidate> candidates, String? sessionId)
+      onOpenResults;
 
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == SoftMessageRole.user;
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: EdgeInsets.only(right: isUser ? 24 : 0),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * (isUser ? 0.78 : 0.88),
-        ),
-        padding: const EdgeInsets.fromLTRB(
-          20,
-          16,
-          20,
-          16,
-        ),
-        decoration: BoxDecoration(
-          color: _SoftCommerceTheme.surface,
-          borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(isUser ? 24 : 0),
-            topRight: Radius.circular(isUser ? 0 : 24),
-            bottomLeft: const Radius.circular(24),
-            bottomRight: const Radius.circular(24),
+    if (isUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * 0.72,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isUser ? 0.04 : 0.06),
-              blurRadius: isUser ? 8 : 24,
-              offset: Offset(0, isUser ? 2 : 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          decoration: BoxDecoration(
+            color: const Color(0xFFEFEFEC),
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(18),
+              topRight: Radius.circular(5),
+              bottomLeft: Radius.circular(18),
+              bottomRight: Radius.circular(18),
+            ),
+            border: Border.all(color: const Color(0xFFE6E6E2)),
+          ),
+          child: Text(
+            message.text,
+            style: const TextStyle(
+              color: _SoftCommerceTheme.ink,
+              fontSize: 14,
+              height: 20 / 14,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 0,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SoleAssistantMark(size: 28),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  message.text,
+                  style: const TextStyle(
+                    color: _SoftCommerceTheme.ink,
+                    fontSize: 15,
+                    height: 24 / 15,
+                    fontWeight: FontWeight.w400,
+                    letterSpacing: 0,
+                  ),
+                ),
+              ),
             ),
           ],
-          border: Border.all(
-            color: isUser ? const Color(0xFFE6E6E6) : Colors.transparent,
-          ),
         ),
-        child: Text(
-          message.text,
-          style: const TextStyle(
-            color: _SoftCommerceTheme.ink,
-            fontSize: 15,
-            height: 1.6,
-            fontWeight: FontWeight.w400,
-            letterSpacing: 0,
+        if (message.resultCandidates.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          FigmaChatSummaryCard(
+            candidates: message.resultCandidates,
+            onOpenResults: () => onOpenResults(
+                message.resultCandidates, message.resultSessionId),
           ),
+        ],
+      ],
+    );
+  }
+}
+
+class SoleAssistantMark extends StatelessWidget {
+  const SoleAssistantMark({required this.size, super.key});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(
+        color: _SoftCommerceTheme.ink,
+        shape: BoxShape.circle,
+      ),
+      child: Text(
+        'S',
+        style: TextStyle(
+          color: _SoftCommerceTheme.surface,
+          fontSize: size * 0.46,
+          height: 1,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0,
         ),
       ),
     );
   }
 }
 
+class FigmaChatLoadingRow extends StatelessWidget {
+  const FigmaChatLoadingRow({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        SoleAssistantMark(size: 28),
+        SizedBox(width: 12),
+        SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: _SoftCommerceTheme.ink,
+          ),
+        ),
+        SizedBox(width: 9),
+        Text(
+          '正在整理结果',
+          style: TextStyle(
+            color: Color(0xFF777773),
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class FigmaChatSummaryCard extends StatelessWidget {
   const FigmaChatSummaryCard({
-    required this.candidateCount,
+    required this.candidates,
     required this.onOpenResults,
     super.key,
   });
 
-  final int? candidateCount;
+  final List<DemoCandidate> candidates;
   final VoidCallback onOpenResults;
 
   @override
   Widget build(BuildContext context) {
+    final lowestPrice = candidates
+        .map((candidate) => candidate.amount)
+        .reduce((value, amount) => min(value, amount));
+    final previewItems = candidates.take(3).toList(growable: false);
     return Container(
-      margin: const EdgeInsets.only(right: 24),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(12, 12, 10, 12),
       decoration: BoxDecoration(
-        color: _SoftCommerceTheme.surface.withValues(alpha: 0.60),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-        border: Border.all(
-          color: _SoftCommerceTheme.surface.withValues(alpha: 0.80),
-        ),
+        color: _SoftCommerceTheme.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE7E7E3)),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '智能匹配结果',
-                  style: TextStyle(
-                    color: Color(0xFF7F7F7F),
-                    fontSize: 12,
-                    height: 16 / 12,
-                    fontWeight: FontWeight.w500,
-                  ),
+      child: SizedBox(
+        height: 52,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            for (final candidate in previewItems) ...[
+              FigmaChatProductThumb(candidate: candidate),
+              const SizedBox(width: 5),
+            ],
+            if (candidates.length > previewItems.length)
+              Container(
+                width: 38,
+                height: 48,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0F0ED),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(height: 5),
-                Text(
-                  candidateCount == null
-                      ? '正在为您查找候选商品'
-                      : '已为您找到 $candidateCount 个候选商品',
-                  style: const TextStyle(
-                    color: _SoftCommerceTheme.ink,
-                    fontSize: 15,
-                    height: 22 / 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          Material(
-            color: candidateCount == null || candidateCount == 0
-                ? const Color(0xFFE2E2E2)
-                : _SoftCommerceTheme.ink,
-            borderRadius: BorderRadius.circular(999),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: candidateCount == null || candidateCount == 0
-                  ? null
-                  : onOpenResults,
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                 child: Text(
-                  candidateCount == null ? '查找中' : '查看商品',
-                  style: TextStyle(
-                    color: candidateCount == null || candidateCount == 0
-                        ? const Color(0xFF8A8A8A)
-                        : _SoftCommerceTheme.surface,
-                    fontSize: 13,
-                    height: 18 / 13,
+                  '+${candidates.length - previewItems.length}',
+                  style: const TextStyle(
+                    color: Color(0xFF4A4A47),
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
+            Container(
+              width: 1,
+              height: 40,
+              margin: const EdgeInsets.symmetric(horizontal: 9),
+              color: const Color(0xFFE5E5E1),
             ),
-          ),
-        ],
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${candidates.length} 件候选',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _SoftCommerceTheme.ink,
+                      fontSize: 12,
+                      height: 16 / 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '最低 ¥${lowestPrice.toStringAsFixed(0)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFF777773),
+                      fontSize: 11,
+                      height: 14 / 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Material(
+              color: _SoftCommerceTheme.ink,
+              borderRadius: BorderRadius.circular(999),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: onOpenResults,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+                  child: Text(
+                    '打开结果',
+                    style: TextStyle(
+                      color: _SoftCommerceTheme.surface,
+                      fontSize: 11,
+                      height: 14 / 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class FigmaChatProductThumb extends StatelessWidget {
+  const FigmaChatProductThumb({required this.candidate, super.key});
+
+  final DemoCandidate candidate;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = _stableNetworkImageUrl(candidate.imageUrl);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        width: 38,
+        height: 48,
+        color: const Color(0xFFF0F0ED),
+        child: url == null
+            ? const Icon(
+                Icons.shopping_bag_outlined,
+                color: Color(0xFF8C8C87),
+                size: 20,
+              )
+            : Image.network(
+                url,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const Icon(
+                  Icons.shopping_bag_outlined,
+                  color: Color(0xFF8C8C87),
+                  size: 20,
+                ),
+              ),
       ),
     );
   }
@@ -2227,98 +2755,111 @@ class FigmaChatBottomComposer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Container(
-          height: 60,
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: _SoftCommerceTheme.surface,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: const Color(0xFFE8E8E8)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
-                blurRadius: 24,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: IconButton(
-                  icon: Icon(
-                    isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
-                  ),
-                  iconSize: 24,
-                  color: const Color(0xFF5F5F5F),
-                  onPressed: onVoicePressed,
-                ),
-              ),
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: IconButton(
-                  icon: Icon(
-                    isPicking
-                        ? Icons.hourglass_top_rounded
-                        : Icons.camera_alt_outlined,
-                  ),
-                  iconSize: 24,
-                  color: const Color(0xFF5F5F5F),
-                  onPressed: onCameraPressed,
-                ),
-              ),
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  focusNode: focusNode,
-                  maxLines: 1,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => onSubmit(),
-                  decoration: const InputDecoration(
-                    border: InputBorder.none,
-                    hintText: '向助手提问或描述您的需求',
-                    hintStyle: TextStyle(
-                      color: Color(0xFFAAAAAA),
-                      fontSize: 15,
-                      height: 22 / 15,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                  style: const TextStyle(
-                    color: _SoftCommerceTheme.ink,
-                    fontSize: 15,
-                    height: 22 / 15,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ),
-              Material(
-                color: _SoftCommerceTheme.ink,
-                shape: const CircleBorder(),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onSubmit,
-                  child: const SizedBox(
-                    width: 48,
-                    height: 48,
-                    child: Icon(
-                      Icons.arrow_upward_rounded,
-                      color: _SoftCommerceTheme.surface,
-                      size: 30,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 62, maxHeight: 108),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+        decoration: BoxDecoration(
+          color: _SoftCommerceTheme.surface,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: const Color(0xFFE3E3DF)),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.07),
+              blurRadius: 22,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
-      ],
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 42,
+              height: 46,
+              child: IconButton(
+                tooltip: '拍照搜索',
+                icon: Icon(
+                  isPicking
+                      ? Icons.hourglass_top_rounded
+                      : Icons.camera_alt_outlined,
+                ),
+                iconSize: 22,
+                color: const Color(0xFF595955),
+                onPressed: onCameraPressed,
+              ),
+            ),
+            SizedBox(
+              width: 42,
+              height: 46,
+              child: IconButton(
+                tooltip: '语音输入',
+                icon: Icon(
+                  isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                ),
+                iconSize: 22,
+                color: const Color(0xFF595955),
+                onPressed: onVoicePressed,
+              ),
+            ),
+            Container(
+              width: 1,
+              height: 24,
+              margin: const EdgeInsets.only(right: 10),
+              color: const Color(0xFFE2E2DE),
+            ),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                minLines: 1,
+                maxLines: 3,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  contentPadding: EdgeInsets.symmetric(vertical: 11),
+                  hintText: '描述想找的商品',
+                  hintStyle: TextStyle(
+                    color: Color(0xFFA4A49F),
+                    fontSize: 14,
+                    height: 20 / 14,
+                    fontWeight: FontWeight.w400,
+                    letterSpacing: 0,
+                  ),
+                ),
+                style: const TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 14,
+                  height: 20 / 14,
+                  fontWeight: FontWeight.w400,
+                  letterSpacing: 0,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Material(
+              color: _SoftCommerceTheme.ink,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onSubmit,
+                child: const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Icon(
+                    Icons.arrow_upward_rounded,
+                    color: _SoftCommerceTheme.surface,
+                    size: 27,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -2416,7 +2957,13 @@ class FigmaResultConversationUpdate {
   final bool stateChangingTurn;
 }
 
-enum FigmaResultSearchStage { searching, reshuffling, complete, loadingMore }
+enum FigmaResultSearchStage {
+  searching,
+  reshuffling,
+  dealing,
+  complete,
+  loadingMore,
+}
 
 class _FigmaResultsPageState extends State<FigmaResultsPage> {
   final _picker = ImagePicker();
@@ -2425,7 +2972,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   late List<DemoCandidate> _candidates;
   List<DemoCandidate> _displayedCandidates = const [];
   final Set<String> _revealedCandidateIds = <String>{};
-  String _activePlatform = '全部平台';
+  final Map<String, GlobalKey> _candidateKeys = <String, GlobalKey>{};
   String _sessionId = 'LOCAL-FIGMA-RESULTS';
   String? _nextCursor;
   bool _hasMoreCandidates = true;
@@ -2440,7 +2987,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   ui.Image? _activeDetailFrontSnapshot;
   FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
   String _statusPlatform = '';
-  SoftBackendSuggestionDraft? _backendSuggestion;
+  String? _remoteFailureMessage;
   int _searchRunId = 0;
   int _gridVersion = 0;
 
@@ -2459,9 +3006,8 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     _loadPendingRemoteSession();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_runCandidateReveal(_candidates, isMore: false));
-      if (!_sessionId.startsWith('LOCAL-')) {
-        unawaited(_loadBackendSuggestions());
+      if (_candidates.isNotEmpty || !_waitingForRemote) {
+        unawaited(_runCandidateReveal(_candidates, isMore: false));
       }
     });
   }
@@ -2481,9 +3027,10 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     final remote = await pending;
     final remoteCandidates = remote?.candidates ?? const <DemoCandidate>[];
     if (remote == null) {
+      final failureMessage = requirementSubmitter.lastFailureMessage;
       widget.onConversationUpdate?.call(
-        const FigmaResultConversationUpdate(
-          assistantMessage: '图片识别或商品检索没有返回结果，请检查后端连接后重试。',
+        FigmaResultConversationUpdate(
+          assistantMessage: failureMessage,
         ),
       );
     } else {
@@ -2502,21 +3049,30 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _waitingForRemote = false;
       if (remote != null) {
+        _remoteFailureMessage = null;
         _sessionId = remote.sessionId;
         _nextCursor = remote.nextCursor;
         _hasMoreCandidates = remote.hasMore;
         if (remoteCandidates.isNotEmpty) _candidates = remoteCandidates;
       } else {
+        _remoteFailureMessage = requirementSubmitter.lastFailureMessage;
         _hasMoreCandidates = false;
+        _searchStage = FigmaResultSearchStage.complete;
       }
     });
     if (remoteCandidates.isNotEmpty) {
       unawaited(_runCandidateReveal(remoteCandidates, isMore: false));
     }
     if (remote == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(requirementSubmitter.lastFailureMessage),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
       return;
     }
-    unawaited(_loadBackendSuggestions());
   }
 
   void _onScroll() {
@@ -2528,6 +3084,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   Future<void> _loadMoreCandidates() async {
     if (_loadingMoreCandidates ||
         _waitingForRemote ||
+        _searchStage != FigmaResultSearchStage.complete ||
         !_hasMoreCandidates ||
         _sessionId.startsWith('LOCAL-')) {
       return;
@@ -2605,12 +3162,12 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     });
     if (page != null && page.candidates.isNotEmpty) {
       await _runCandidateReveal(page.candidates, isMore: false);
-      unawaited(_loadBackendSuggestions());
     } else {
       setState(() => _searchStage = FigmaResultSearchStage.complete);
     }
   }
 
+  // ignore: unused_element
   Future<void> _refineCandidates() async {
     if (_refiningCandidates ||
         _waitingForRemote ||
@@ -2686,7 +3243,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     });
     if (result.candidates.isNotEmpty) {
       await _runCandidateReveal(result.candidates, isMore: false);
-      unawaited(_loadBackendSuggestions());
     } else {
       setState(() => _searchStage = FigmaResultSearchStage.complete);
     }
@@ -2711,55 +3267,51 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _searchStage = isMore
           ? FigmaResultSearchStage.loadingMore
-          : FigmaResultSearchStage.searching;
+          : FigmaResultSearchStage.dealing;
       _statusPlatform = '';
       if (!isMore) {
-        _displayedCandidates = const [];
+        _candidateKeys.clear();
+        _displayedCandidates = incoming;
         _revealedCandidateIds.clear();
       }
     });
 
-    final platformOrder = _platformOrder(incoming);
-    for (final platform in platformOrder) {
+    await Future<void>.delayed(isMore
+        ? const Duration(milliseconds: 120)
+        : const Duration(milliseconds: 220));
+
+    final revealItems = isMore
+        ? incoming
+            .where((candidate) =>
+                !_revealedCandidateIds.contains(candidate.candidateItemId))
+            .toList(growable: false)
+        : incoming;
+    for (final candidate in revealItems) {
       if (!mounted || runId != _searchRunId) return;
-      setState(() => _statusPlatform = platform);
-      final platformItems = incoming
-          .where((candidate) =>
-              platformDisplayName(candidate.platform) == platform)
-          .toList(growable: false);
-      await Future<void>.delayed(const Duration(milliseconds: 260));
-      if (!mounted || runId != _searchRunId) return;
-      setState(() {
-        final existingIds = _displayedCandidates
-            .map((candidate) => candidate.candidateItemId)
-            .toSet();
-        final newItems = [
-          for (final candidate in platformItems)
-            if (existingIds.add(candidate.candidateItemId)) candidate,
-        ];
-        if (newItems.isNotEmpty) {
-          _displayedCandidates = [..._displayedCandidates, ...newItems];
-        }
-      });
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      for (final candidate in platformItems) {
-        await Future<void>.delayed(const Duration(milliseconds: 140));
-        if (!mounted || runId != _searchRunId) return;
+      setState(() => _statusPlatform = platformDisplayName(candidate.platform));
+      if (isMore &&
+          !_displayedCandidates.any(
+            (item) => item.candidateItemId == candidate.candidateItemId,
+          )) {
         setState(() {
-          _revealedCandidateIds.add(candidate.candidateItemId);
+          _displayedCandidates = [..._displayedCandidates, candidate];
         });
       }
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      if (!mounted || runId != _searchRunId) return;
+      setState(() {
+        _revealedCandidateIds.add(candidate.candidateItemId);
+      });
+      unawaited(_scrollCandidateToCenter(candidate.candidateItemId));
+      await Future<void>.delayed(const Duration(milliseconds: 260));
     }
 
-    await Future<void>.delayed(const Duration(milliseconds: 220));
-    if (!mounted || runId != _searchRunId) return;
-    setState(() {
-      _searchStage = FigmaResultSearchStage.reshuffling;
-      _statusPlatform = '';
-      _gridVersion += 1;
-    });
+    if (!isMore) {
+      await Future<void>.delayed(const Duration(milliseconds: 360));
+      if (!mounted || runId != _searchRunId) return;
+      await _scrollResultsToTop();
+    }
 
-    await Future<void>.delayed(const Duration(milliseconds: 520));
     if (!mounted || runId != _searchRunId) return;
     setState(() {
       _displayedCandidates = _rankCandidates(_displayedCandidates);
@@ -2770,13 +3322,50 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     });
   }
 
-  List<String> _platformOrder(List<DemoCandidate> candidates) {
-    final seen = <String>{};
-    return [
-      for (final candidate in candidates)
-        if (seen.add(platformDisplayName(candidate.platform)))
-          platformDisplayName(candidate.platform),
-    ];
+  Future<void> _scrollCandidateToCenter(String candidateId) async {
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    final context = _candidateKeys[candidateId]?.currentContext;
+    if (context == null || !context.mounted) return;
+    await Scrollable.ensureVisible(
+      context,
+      duration: const Duration(milliseconds: 360),
+      curve: Curves.easeOutCubic,
+      alignment: 0.45,
+    );
+  }
+
+  Future<void> _scrollResultsToTop() async {
+    if (!_scrollController.hasClients) return;
+    await _scrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 520),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _collectCardsForShuffle() {
+    if (_displayedCandidates.isEmpty) return;
+    setState(() {
+      _searchStage = FigmaResultSearchStage.reshuffling;
+      _statusPlatform = '';
+      _revealedCandidateIds.clear();
+      _gridVersion += 1;
+    });
+  }
+
+  void _restoreDisplayedCardsAfterNoChange() {
+    if (_displayedCandidates.isEmpty) return;
+    setState(() {
+      _revealedCandidateIds
+        ..clear()
+        ..addAll(
+          _displayedCandidates.map((candidate) => candidate.candidateItemId),
+        );
+      _searchStage = FigmaResultSearchStage.complete;
+      _statusPlatform = '';
+      _gridVersion += 1;
+    });
   }
 
   List<DemoCandidate> _rankCandidates(List<DemoCandidate> candidates) {
@@ -2791,24 +3380,17 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     return ranked;
   }
 
-  List<String> get _platforms {
-    final names = <String>{'全部平台'};
-    for (final candidate in _candidates) {
-      names.add(platformDisplayName(candidate.platform));
-    }
-    names.addAll(['淘宝', '天猫', '京东', '得物']);
-    return names.toList(growable: false);
-  }
+  List<DemoCandidate> get _visibleCandidates => _displayedCandidates;
 
-  List<DemoCandidate> get _visibleCandidates {
-    if (_activePlatform == '全部平台') return _displayedCandidates;
-    return _displayedCandidates
-        .where((candidate) =>
-            platformDisplayName(candidate.platform) == _activePlatform)
-        .toList(growable: false);
-  }
+  bool get _showLoadingBackCards =>
+      (_waitingForRemote || _searchStage == FigmaResultSearchStage.searching) &&
+      _displayedCandidates.isEmpty;
 
   String get _resultStatusTitle {
+    if (_waitingForRemote && _displayedCandidates.isEmpty) return '正在搜索商品';
+    if (_remoteFailureMessage != null && _displayedCandidates.isEmpty) {
+      return '图片搜索失败';
+    }
     if (_refiningCandidates) return '正在进行更精准匹配';
     return switch (_searchStage) {
       FigmaResultSearchStage.searching =>
@@ -2816,6 +3398,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       FigmaResultSearchStage.loadingMore =>
         _statusPlatform.isEmpty ? '正在搜索更多商品' : '正在搜索更多商品 · $_statusPlatform',
       FigmaResultSearchStage.reshuffling => '正在按您的要求重新排序',
+      FigmaResultSearchStage.dealing => '正在发回最新商品卡片',
       FigmaResultSearchStage.complete =>
         '已为您搜索到 ${_displayedCandidates.length} 件商品',
     };
@@ -2824,9 +3407,13 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   bool get _resultStatusBusy => _searchStage != FigmaResultSearchStage.complete;
 
   Future<void> _submitPrompt() async {
+    if (_waitingForRemote || _refiningCandidates || _loadingMoreCandidates) {
+      return;
+    }
     final prompt = _promptController.text.trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
+    _collectCardsForShuffle();
     widget.onConversationUpdate?.call(
       FigmaResultConversationUpdate(
         userMessage: prompt,
@@ -2840,7 +3427,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       text: prompt,
     );
     if (remote == null) {
-      const failureMessage = '暂时没有拿到后端结果，请检查服务连接后重试。';
+      final failureMessage = requirementSubmitter.lastFailureMessage;
       widget.onConversationUpdate?.call(
         FigmaResultConversationUpdate(
           assistantMessage: failureMessage,
@@ -2853,11 +3440,12 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _waitingForRemote = false;
         _promptController.clear();
       });
+      _restoreDisplayedCardsAfterNoChange();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(failureMessage),
           behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 3),
+          duration: const Duration(seconds: 3),
         ),
       );
       return;
@@ -2896,7 +3484,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       );
     }
     if (!remote.stateChangingTurn) {
-      unawaited(_loadBackendSuggestions());
+      _restoreDisplayedCardsAfterNoChange();
       return;
     }
     setState(() {
@@ -2906,25 +3494,9 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     });
     if (remote.candidates.isNotEmpty) {
       unawaited(_runCandidateReveal(remote.candidates, isMore: false));
+    } else {
+      _restoreDisplayedCardsAfterNoChange();
     }
-    unawaited(_loadBackendSuggestions());
-  }
-
-  Future<void> _loadBackendSuggestions() async {
-    if (_sessionId.startsWith('LOCAL-')) return;
-    final suggestions =
-        await requirementSubmitter.fetchSessionSuggestions(_sessionId);
-    if (!mounted || suggestions == null) return;
-    setState(() => _backendSuggestion = suggestions);
-  }
-
-  Future<void> _submitSuggestion(SoftSuggestionAction action) async {
-    final prompt = action.prompt.trim();
-    if (prompt.isEmpty) return;
-    _promptController.text = prompt;
-    _promptController.selection =
-        TextSelection.collapsed(offset: _promptController.text.length);
-    await _submitPrompt();
   }
 
   Future<void> _startVoiceInput() async {
@@ -2969,20 +3541,16 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       );
       if (!mounted || picked == null) return;
 
-      final selection =
-          await Navigator.of(context).push<RecognitionImageSelection>(
-        PageRouteBuilder<RecognitionImageSelection>(
-          transitionDuration: const Duration(milliseconds: 260),
-          pageBuilder: (_, animation, __) => FadeTransition(
-            opacity: animation,
-            child: ProductSubjectSelectionPage(imageFile: File(picked.path)),
-          ),
-        ),
+      final sourceFile = File(picked.path);
+      final selection = await openProductSubjectSelection(
+        context,
+        sourceFile,
+        transitionDuration: const Duration(milliseconds: 260),
       );
       if (!mounted || selection == null) return;
 
       final compressedImage = await RecognitionImageCompressor.compress(
-        File(picked.path),
+        sourceFile,
       );
       final imageFile = compressedImage.file;
       final pendingRemoteSession = requirementSubmitter.createSessionFromImage(
@@ -3052,6 +3620,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         ? heroHeight - 24
         : MediaQuery.of(context).padding.top + 16;
     final candidates = _visibleCandidates;
+    final gridItemCount = _showLoadingBackCards ? 6 : candidates.length;
     return Scaffold(
       backgroundColor: _SoftCommerceTheme.canvas,
       body: Stack(
@@ -3100,34 +3669,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           isBusy: _resultStatusBusy,
                         ),
                       ),
-                      if (widget.imageFile != null &&
-                          !_sessionId.startsWith('LOCAL-'))
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 12, 24, 2),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: FigmaPreciseMatchButton(
-                              isRunning: _refiningCandidates,
-                              isDisabled:
-                                  _waitingForRemote || _refiningCandidates,
-                              onTap: _refineCandidates,
-                            ),
-                          ),
-                        ),
-                      FigmaResultPlatformChips(
-                        platforms: _platforms,
-                        activePlatform: _activePlatform,
-                        onChanged: (platform) {
-                          setState(() => _activePlatform = platform);
-                        },
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 4, 0, 26),
-                        child: FigmaResultRecommendationRail(
-                          suggestion: _backendSuggestion,
-                          onSelected: _submitSuggestion,
-                        ),
-                      ),
+                      const SizedBox(height: 22),
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 420),
                         switchInCurve: Curves.easeOutCubic,
@@ -3137,7 +3679,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
                           padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
-                          itemCount: candidates.length,
+                          itemCount: gridItemCount,
                           gridDelegate:
                               const SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: 2,
@@ -3146,26 +3688,35 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                             childAspectRatio: 163 / 296,
                           ),
                           itemBuilder: (context, index) {
+                            if (_showLoadingBackCards) {
+                              return const FigmaResultProductCardBack();
+                            }
                             final candidate = candidates[index];
                             final isActive =
                                 _activeDetailCandidate?.candidateItemId ==
                                     candidate.candidateItemId;
                             final isRevealed = _revealedCandidateIds
                                 .contains(candidate.candidateItemId);
-                            return Opacity(
-                              opacity: isActive ? 0 : 1,
-                              child: FigmaResultRevealCard(
-                                key: ValueKey(candidate.candidateItemId),
-                                candidate: candidate,
-                                isRevealed: isRevealed,
-                                onTap: isRevealed
-                                    ? (originRect, frontSnapshot) =>
-                                        _openCandidate(
-                                          candidate,
-                                          originRect,
-                                          frontSnapshot,
-                                        )
-                                    : null,
+                            final candidateKey = _candidateKeys.putIfAbsent(
+                              candidate.candidateItemId,
+                              GlobalKey.new,
+                            );
+                            return KeyedSubtree(
+                              key: candidateKey,
+                              child: Opacity(
+                                opacity: isActive ? 0 : 1,
+                                child: FigmaResultRevealCard(
+                                  candidate: candidate,
+                                  isRevealed: isRevealed,
+                                  onTap: isRevealed && !isActive
+                                      ? (originRect, frontSnapshot) =>
+                                          _openCandidate(
+                                            candidate,
+                                            originRect,
+                                            frontSnapshot,
+                                          )
+                                      : null,
+                                ),
                               ),
                             );
                           },
@@ -3178,9 +3729,12 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           child: Text(
                             _resultStatusBusy
                                 ? _resultStatusTitle
-                                : !_hasMoreCandidates
-                                    ? '暂无更多匹配'
-                                    : '已经展示 ${_displayedCandidates.length} 件商品，下拉查看更多',
+                                : _remoteFailureMessage != null &&
+                                        _displayedCandidates.isEmpty
+                                    ? _remoteFailureMessage!
+                                    : !_hasMoreCandidates
+                                        ? '暂无更多匹配'
+                                        : '已经展示 ${_displayedCandidates.length} 件商品，下拉查看更多',
                             style: const TextStyle(
                               color: Color(0xFFA0A0A0),
                               fontSize: 13,
@@ -3213,6 +3767,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
               controller: _promptController,
               isListening: _isListening,
               isPicking: _isPicking,
+              isSubmitting: _waitingForRemote,
               onSubmit: _submitPrompt,
               onVoicePressed: _startVoiceInput,
               onCameraPressed: _chooseImageSource,
@@ -3771,24 +4326,34 @@ class _FigmaResultRevealCardState extends State<FigmaResultRevealCard>
           final progress =
               const Cubic(0.4, 0, 0.2, 1).transform(_controller.value);
           final angle = pi * (1 - progress);
-          final showFront = progress >= 0.5;
-          final face = showFront
-              ? FigmaResultProductCard(
-                  candidate: widget.candidate,
-                  onTap: widget.onTap == null ? null : _openCard,
-                )
-              : Transform(
+          final frontVisible = progress >= 0.5;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Opacity(
+                opacity: frontVisible ? 0 : 1,
+                child: Transform(
                   alignment: Alignment.center,
-                  transform: Matrix4.rotationY(pi),
+                  transform: Matrix4.identity()
+                    ..setEntry(3, 2, 1 / 1500)
+                    ..rotateY(angle + pi),
                   child: const FigmaResultProductCardBack(),
-                );
-
-          return Transform(
-            alignment: Alignment.center,
-            transform: Matrix4.identity()
-              ..setEntry(3, 2, 1 / 1500)
-              ..rotateY(angle),
-            child: face,
+                ),
+              ),
+              Opacity(
+                opacity: frontVisible ? 1 : 0,
+                child: Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.identity()
+                    ..setEntry(3, 2, 1 / 1500)
+                    ..rotateY(angle),
+                  child: FigmaResultProductCard(
+                    candidate: widget.candidate,
+                    onTap: widget.onTap == null ? null : _openCard,
+                  ),
+                ),
+              ),
+            ],
           );
         },
       ),
@@ -4608,6 +5173,7 @@ class FigmaResultBottomComposer extends StatelessWidget {
     required this.controller,
     required this.isListening,
     required this.isPicking,
+    required this.isSubmitting,
     required this.onSubmit,
     required this.onVoicePressed,
     required this.onCameraPressed,
@@ -4617,6 +5183,7 @@ class FigmaResultBottomComposer extends StatelessWidget {
   final TextEditingController controller;
   final bool isListening;
   final bool isPicking;
+  final bool isSubmitting;
   final VoidCallback onSubmit;
   final VoidCallback onVoicePressed;
   final VoidCallback onCameraPressed;
@@ -4650,6 +5217,7 @@ class FigmaResultBottomComposer extends StatelessWidget {
                 child: TextField(
                   controller: controller,
                   maxLines: 1,
+                  enabled: !isSubmitting,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => onSubmit(),
                   decoration: const InputDecoration(
@@ -4674,7 +5242,7 @@ class FigmaResultBottomComposer extends StatelessWidget {
                 height: 40,
                 child: IconButton(
                   padding: EdgeInsets.zero,
-                  onPressed: onVoicePressed,
+                  onPressed: isSubmitting ? null : onVoicePressed,
                   icon: Icon(
                     isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
                     color: const Color(0xFF5F5F5F),
@@ -4688,7 +5256,7 @@ class FigmaResultBottomComposer extends StatelessWidget {
                 height: 40,
                 child: IconButton(
                   padding: EdgeInsets.zero,
-                  onPressed: onCameraPressed,
+                  onPressed: isSubmitting ? null : onCameraPressed,
                   icon: Icon(
                     isPicking
                         ? Icons.hourglass_top_rounded
@@ -4705,15 +5273,23 @@ class FigmaResultBottomComposer extends StatelessWidget {
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   customBorder: const CircleBorder(),
-                  onTap: onSubmit,
-                  child: const SizedBox(
+                  onTap: isSubmitting ? null : onSubmit,
+                  child: SizedBox(
                     width: 44,
                     height: 44,
-                    child: Icon(
-                      Icons.arrow_forward_rounded,
-                      color: _SoftCommerceTheme.surface,
-                      size: 24,
-                    ),
+                    child: isSubmitting
+                        ? const Padding(
+                            padding: EdgeInsets.all(13),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.4,
+                              color: _SoftCommerceTheme.surface,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.arrow_forward_rounded,
+                            color: _SoftCommerceTheme.surface,
+                            size: 24,
+                          ),
                   ),
                 ),
               ),
@@ -6882,21 +7458,21 @@ class SoftHistoryDrawer extends StatelessWidget {
   Widget build(BuildContext context) {
     final bottomPadding = MediaQuery.of(context).padding.bottom;
     return Drawer(
-      width: min(MediaQuery.sizeOf(context).width * 0.82, 320),
-      backgroundColor: _SoftCommerceTheme.surface,
+      width: min(MediaQuery.sizeOf(context).width * 0.86, 340),
+      backgroundColor: const Color(0xFFFAFAF8),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.horizontal(right: Radius.circular(36)),
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(24)),
       ),
       child: SafeArea(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(24, 24, 24, 18 + bottomPadding),
+          padding: EdgeInsets.fromLTRB(20, 18, 20, 14 + bottomPadding),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  const SoftBrandMark(size: 48),
-                  const SizedBox(width: 16),
+                  const SoftBrandMark(size: 38),
+                  const SizedBox(width: 12),
                   const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -6905,18 +7481,19 @@ class SoftHistoryDrawer extends StatelessWidget {
                           'SoleAI',
                           style: TextStyle(
                             color: _SoftCommerceTheme.ink,
-                            fontSize: 28,
-                            height: 36 / 28,
+                            fontSize: 20,
+                            height: 24 / 20,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 0,
                           ),
                         ),
+                        SizedBox(height: 2),
                         Text(
-                          '比价助手',
+                          '购物对话',
                           style: TextStyle(
-                            color: Color(0xFF7A7A7A),
-                            fontSize: 16,
-                            height: 22 / 16,
+                            color: Color(0xFF7D7D78),
+                            fontSize: 11,
+                            height: 15 / 11,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -6924,18 +7501,18 @@ class SoftHistoryDrawer extends StatelessWidget {
                     ),
                   ),
                   Material(
-                    color: const Color(0xFFF2F2F2),
+                    color: _SoftCommerceTheme.surface,
                     shape: const CircleBorder(),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
                       customBorder: const CircleBorder(),
                       onTap: () => Navigator.of(context).maybePop(),
                       child: const SizedBox(
-                        width: 40,
-                        height: 40,
+                        width: 36,
+                        height: 36,
                         child: Icon(
                           Icons.close_rounded,
-                          size: 28,
+                          size: 22,
                           color: Color(0xFF555555),
                         ),
                       ),
@@ -6943,45 +7520,92 @@ class SoftHistoryDrawer extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 28),
-              SoftPrimaryButton(
-                label: '新对话',
-                icon: Icons.add_rounded,
-                onPressed: onNewChat,
-              ),
-              const SizedBox(height: 28),
-              const Text(
-                '搜索历史',
-                style: TextStyle(
-                  color: Color(0xFFA0A0A0),
-                  fontSize: 16,
-                  height: 22 / 16,
-                  fontWeight: FontWeight.w400,
+              const SizedBox(height: 22),
+              Material(
+                color: _SoftCommerceTheme.surface,
+                borderRadius: BorderRadius.circular(14),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: onNewChat,
+                  child: Container(
+                    height: 50,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFE3E3DF)),
+                    ),
+                    child: const Row(
+                      children: [
+                        SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: _SoftCommerceTheme.ink,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.add_rounded,
+                              color: _SoftCommerceTheme.surface,
+                              size: 19,
+                            ),
+                          ),
+                        ),
+                        SizedBox(width: 11),
+                        Text(
+                          '开始新对话',
+                          style: TextStyle(
+                            color: _SoftCommerceTheme.ink,
+                            fontSize: 14,
+                            height: 18 / 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Spacer(),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          color: Color(0xFF8D8D88),
+                          size: 18,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 24),
+              const Text(
+                '最近对话',
+                style: TextStyle(
+                  color: Color(0xFF8C8C87),
+                  fontSize: 12,
+                  height: 16 / 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
               Expanded(
                 child: ListView(
+                  padding: EdgeInsets.zero,
                   children: _buildHistoryRows(),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.fromLTRB(0, 18, 0, 0),
+                padding: const EdgeInsets.fromLTRB(0, 14, 0, 0),
                 decoration: const BoxDecoration(
-                  color: _SoftCommerceTheme.surface,
                   border: Border(
-                    top: BorderSide(color: Color(0xFFEFEFEF)),
+                    top: BorderSide(color: Color(0xFFE6E6E2)),
                   ),
                 ),
                 child: const Row(
                   children: [
                     CircleAvatar(
-                      radius: 24,
+                      radius: 18,
                       backgroundColor: _SoftCommerceTheme.ink,
                       foregroundColor: _SoftCommerceTheme.surface,
-                      child: Icon(Icons.person_rounded, size: 24),
+                      child: Icon(Icons.person_rounded, size: 18),
                     ),
-                    SizedBox(width: 16),
+                    SizedBox(width: 11),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -6990,8 +7614,8 @@ class SoftHistoryDrawer extends StatelessWidget {
                             'User_8921',
                             style: TextStyle(
                               color: _SoftCommerceTheme.ink,
-                              fontSize: 16,
-                              height: 22 / 16,
+                              fontSize: 13,
+                              height: 17 / 13,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -6999,8 +7623,8 @@ class SoftHistoryDrawer extends StatelessWidget {
                             '免费账户',
                             style: TextStyle(
                               color: Color(0xFFA0A0A0),
-                              fontSize: 13,
-                              height: 18 / 13,
+                              fontSize: 10,
+                              height: 14 / 10,
                               fontWeight: FontWeight.w400,
                             ),
                           ),
@@ -7008,9 +7632,9 @@ class SoftHistoryDrawer extends StatelessWidget {
                       ),
                     ),
                     Icon(
-                      Icons.settings_rounded,
-                      color: Color(0xFFBDBDBD),
-                      size: 30,
+                      Icons.more_horiz_rounded,
+                      color: Color(0xFF969691),
+                      size: 22,
                     ),
                   ],
                 ),
@@ -7038,24 +7662,24 @@ class SoftHistoryDrawer extends StatelessWidget {
     if (older.isNotEmpty) {
       rows.add(
         const Padding(
-          padding: EdgeInsets.fromLTRB(8, 18, 8, 22),
+          padding: EdgeInsets.fromLTRB(4, 14, 4, 16),
           child: Divider(
             height: 1,
             thickness: 1,
-            color: Color(0xFFE0E0E0),
+            color: Color(0xFFE6E6E2),
           ),
         ),
       );
       rows.add(
         const Padding(
-          padding: EdgeInsets.only(left: 8, bottom: 12),
+          padding: EdgeInsets.only(left: 4, bottom: 9),
           child: Text(
             '较早之前',
             style: TextStyle(
-              color: Color(0xFFA0A0A0),
-              fontSize: 16,
-              height: 22 / 16,
-              fontWeight: FontWeight.w400,
+              color: Color(0xFF8C8C87),
+              fontSize: 12,
+              height: 16 / 12,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
@@ -7135,58 +7759,19 @@ class SoftBrandMark extends StatelessWidget {
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(
+        color: _SoftCommerceTheme.ink,
         shape: BoxShape.circle,
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF9F8CFF),
-            Color(0xFF5F8CFF),
-            Color(0xFF52D7E8),
-          ],
-          stops: [0, 0.52, 1],
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF5F8CFF).withValues(alpha: 0.22),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
       ),
-      child: ClipOval(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned(
-              left: size * -0.08,
-              top: size * 0.10,
-              width: size * 0.72,
-              height: size * 0.72,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.24),
-                  borderRadius: BorderRadius.circular(size * 0.20),
-                ),
-              ),
-            ),
-            Center(
-              child: Container(
-                width: size * 0.44,
-                height: size * 0.44,
-                decoration: BoxDecoration(
-                  color: _SoftCommerceTheme.surface.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(size * 0.10),
-                ),
-                child: Icon(
-                  Icons.local_mall_rounded,
-                  color: const Color(0xFF4F79E8),
-                  size: size * 0.28,
-                ),
-              ),
-            ),
-          ],
+      child: Text(
+        'S',
+        style: TextStyle(
+          color: _SoftCommerceTheme.surface,
+          fontSize: size * 0.44,
+          height: 1,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0,
         ),
       ),
     );
@@ -7212,29 +7797,42 @@ class SoftHistoryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.only(bottom: 6),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(12),
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
             decoration: BoxDecoration(
-              color: selected ? const Color(0xFFF0F0F0) : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
+              color: selected ? _SoftCommerceTheme.surface : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              border:
+                  selected ? Border.all(color: const Color(0xFFE2E2DE)) : null,
             ),
             child: Row(
               children: [
-                Icon(
-                  icon,
-                  size: 22,
-                  color: selected
-                      ? _SoftCommerceTheme.ink
-                      : const Color(0xFFC0C0C0),
+                Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? _SoftCommerceTheme.ink
+                        : const Color(0xFFEDEDEA),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 15,
+                    color: selected
+                        ? _SoftCommerceTheme.surface
+                        : const Color(0xFF777773),
+                  ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 11),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -7247,10 +7845,10 @@ class SoftHistoryRow extends StatelessWidget {
                           color: selected
                               ? _SoftCommerceTheme.ink
                               : const Color(0xFF555555),
-                          fontSize: 16,
-                          height: 22 / 16,
+                          fontSize: 13,
+                          height: 18 / 13,
                           fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w400,
+                              selected ? FontWeight.w700 : FontWeight.w500,
                         ),
                       ),
                       if (meta != null) ...[
@@ -7261,8 +7859,8 @@ class SoftHistoryRow extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Color(0xFFA0A0A0),
-                            fontSize: 12,
-                            height: 16 / 12,
+                            fontSize: 10,
+                            height: 14 / 10,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -8673,7 +9271,6 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
       if (!mounted) return;
       setState(() => _tipIndex = (_tipIndex + 1) % _tips.length);
     });
-    unawaited(_loadCurrentCity(silent: true));
   }
 
   @override
