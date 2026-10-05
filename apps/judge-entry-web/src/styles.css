@@ -63,6 +63,18 @@ pre {
   letter-spacing: 0;
 }
 
+.ops-entry-link {
+  margin-left: auto;
+  border: 1px solid #c8d2cc;
+  border-radius: 8px;
+  padding: 10px 13px;
+  background: #ffffff;
+  color: #28463c;
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+}
+
 .eyebrow {
   margin: 0;
   color: #496259;

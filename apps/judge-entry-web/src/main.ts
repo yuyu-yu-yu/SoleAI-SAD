@@ -93,6 +93,7 @@ interface DebugResult {
   images?: {
     originalImageUrl?: string | null;
     cropImageUrl?: string | null;
+    localSubjectDetectionImageUrl?: string | null;
     selectedBox?: SubjectBox;
     preprocessSnapshot?: unknown;
   };
@@ -149,6 +150,7 @@ app.innerHTML = `
         <p class="eyebrow">SoleAI Search Debug</p>
         <h1>图片搜索链路诊断台</h1>
       </div>
+      <a class="ops-entry-link" href="/product-pool.html">商品池运维中心</a>
       <label class="api-field">
         <span>API Base</span>
         <input id="apiBase" value="${escapeHtml(defaultApiBase)}" spellcheck="false" />
@@ -208,8 +210,12 @@ app.innerHTML = `
             <div class="media-slot" id="originalImageSlot"></div>
           </article>
           <article class="media-panel">
-            <h2>主体裁剪标准化</h2>
+            <h2>ANN 实际输入（用户框标准图）</h2>
             <div class="media-slot" id="cropImageSlot"></div>
+          </article>
+          <article class="media-panel">
+            <h2>本地主体检测预览（类别识别）</h2>
+            <div class="media-slot" id="localDetectionImageSlot"></div>
           </article>
         </section>
 
@@ -434,6 +440,10 @@ function renderResult(result: DebugResult) {
 
   renderImageSlot('originalImageSlot', result.images?.originalImageUrl ?? null);
   renderImageSlot('cropImageSlot', result.images?.cropImageUrl ?? null);
+  renderImageSlot(
+    'localDetectionImageSlot',
+    result.images?.localSubjectDetectionImageUrl ?? null,
+  );
   renderJson('categoryJson', result.models?.category ?? null);
   renderJson('profileJson', result.models?.detailedProfile ?? null);
   renderJson('preprocessJson', result.images?.preprocessSnapshot ?? null);
@@ -548,6 +558,7 @@ function renderEmptyResults() {
   renderTimeline([]);
   renderImageSlot('originalImageSlot', null);
   renderImageSlot('cropImageSlot', null);
+  renderImageSlot('localDetectionImageSlot', null);
 }
 
 function summaryItem(label: string, value: string) {
