@@ -16,7 +16,7 @@ export default () => ({
     process.env.SEARCH_PROVIDER ??
     'local_product_pool',
   productImport: {
-    imageTargetSize: Number(process.env.PRODUCT_IMPORT_IMAGE_TARGET_SIZE ?? 480),
+    imageTargetSize: Number(process.env.PRODUCT_IMPORT_IMAGE_TARGET_SIZE ?? 360),
     imageJpegQuality: Number(process.env.PRODUCT_IMPORT_IMAGE_JPEG_QUALITY ?? 88),
   },
   marketplace: {
