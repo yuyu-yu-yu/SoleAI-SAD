@@ -116,6 +116,18 @@ export class StandardProductImportBatchStateAdapterService implements ProductImp
     });
   }
 
+  buildRolledBackRaw(input: {
+    rawJson: string;
+    rolledBackAt: string;
+    result: Record<string, unknown>;
+  }): string {
+    return toJsonString({
+      ...this.parse(input.rawJson),
+      rolledBackAt: input.rolledBackAt,
+      rollback: input.result,
+    });
+  }
+
   private parse(rawJson: string): JsonRecord {
     return fromJson<JsonRecord>(rawJson, {});
   }

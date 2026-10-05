@@ -32,10 +32,16 @@ export class StandardProductBatchViewAdapterService
       | 'totalCount'
       | 'succeededCount'
       | 'failedCount'
+      | 'rawJson'
       | 'createdAt'
     >,
     counts: ProductBatchCounts,
   ): Record<string, unknown> {
+    const raw = fromJson<Record<string, unknown>>(batch.rawJson, {});
+    const progress =
+      raw.progress && typeof raw.progress === 'object'
+        ? (raw.progress as Record<string, unknown>)
+        : {};
     return {
       batchId: batch.id,
       batchSource: batch.batchSource,
@@ -47,6 +53,18 @@ export class StandardProductBatchViewAdapterService
       searchableProductCount: counts.searchableProductCount,
       productsWithEmbeddingCount: counts.productsWithEmbeddingCount,
       embeddingCount: counts.embeddingCount,
+      createdCount: this.numberValue(progress.createdCount),
+      updatedCount: this.numberValue(progress.updatedCount),
+      processedCount: this.numberValue(progress.processedCount),
+      startedAt: this.stringValue(raw.startedAt),
+      completedAt: this.stringValue(raw.completedAt),
+      rolledBackAt: this.stringValue(raw.rolledBackAt),
+      rollback: raw.rollback ?? null,
+      changeCount: counts.changeCount,
+      pendingRollbackChangeCount: counts.pendingRollbackChangeCount,
+      canRollback:
+        counts.pendingRollbackChangeCount > 0 &&
+        !['queued', 'processing', 'rolled_back'].includes(batch.status),
       embeddingCoverage:
         counts.productCount > 0
           ? Number(
@@ -75,5 +93,13 @@ export class StandardProductBatchViewAdapterService
       status: row.status,
       count: row.count,
     }));
+  }
+
+  private numberValue(value: unknown) {
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  }
+
+  private stringValue(value: unknown) {
+    return typeof value === 'string' ? value : null;
   }
 }
