@@ -26,6 +26,11 @@
     "product-pool:normalize:collected": "node scripts/normalize-collected-products.mjs",
     "product-pool:verify-links": "node scripts/verify-product-links.mjs",
     "product-pool:split": "node scripts/split-product-pool-payload.mjs",
+    "product-pool:split:platforms": "node scripts/split-product-pool-by-platform.mjs",
+    "product-pool:split:balanced": "node scripts/split-product-pool-balanced-platforms.mjs",
+    "product-pool:export-cloud-keys": "node scripts/export-cloud-product-pool-keys.mjs",
+    "product-pool:prepare:platforms": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-product-pool-platform-groups.ps1",
+    "product-pool:prepare:balanced": "node scripts/prepare-product-pool-balanced-upload.mjs",
     "octoparse:normalize:taobao": "node scripts/normalize-octoparse-taobao.mjs",
     "octoparse:verify-links": "node scripts/verify-product-links.mjs"
   }
