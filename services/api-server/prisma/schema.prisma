@@ -71,6 +71,7 @@ model QuerySession {
   memoryProposals      UserMemoryProposal[]
   queryImagePreprocessSnapshots QueryImagePreprocessSnapshot[]
   candidatePaginationCursors CandidatePaginationCursor[]
+  cartItems          SessionCartItem[]
 
   @@index([userId])
 }
@@ -243,7 +244,7 @@ model FilterSnapshot {
   color                    String?
   brand                    String?
   platform                 String?
-  sortRule                 String       @default("price_asc")
+  sortRule                 String       @default("relevance_desc")
   rawJson                  String       @default("{}")
   createdAt                DateTime     @default(now())
   session                  QuerySession @relation(fields: [sessionId], references: [id])
@@ -286,10 +287,26 @@ model CandidateItem {
   productPoolKey           String?
   createdAt                DateTime          @default(now())
   snapshot                 CandidateSnapshot @relation(fields: [snapshotId], references: [id])
+  cartItems                SessionCartItem[]
 
   @@index([snapshotId])
   @@index([snapshotId, rank])
   @@index([productPoolKey])
+}
+
+model SessionCartItem {
+  id              String        @id
+  sessionId       String
+  candidateItemId String
+  source          String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  session         QuerySession  @relation(fields: [sessionId], references: [id])
+  candidateItem   CandidateItem @relation(fields: [candidateItemId], references: [id])
+
+  @@unique([sessionId, candidateItemId])
+  @@index([sessionId, createdAt])
+  @@index([candidateItemId])
 }
 
 model CandidatePaginationCursor {

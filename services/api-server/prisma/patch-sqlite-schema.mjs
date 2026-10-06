@@ -9,6 +9,7 @@ try {
   await ensureQueryImagePreprocessPaginationColumns();
   await ensureCandidateItemPaginationColumns();
   await ensureCandidatePaginationCursor();
+  await ensureSessionCartItem();
   await ensureProductImportChange();
   await normalizeProductCategoryScope();
   await ensureIndexes();
@@ -51,6 +52,9 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_sessionId_idx" ON "CandidatePaginationCursor"("sessionId")',
     'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_candidateSnapshotId_idx" ON "CandidatePaginationCursor"("candidateSnapshotId")',
     'CREATE INDEX IF NOT EXISTS "CandidatePaginationCursor_expiresAt_idx" ON "CandidatePaginationCursor"("expiresAt")',
+    'CREATE UNIQUE INDEX IF NOT EXISTS "SessionCartItem_sessionId_candidateItemId_key" ON "SessionCartItem"("sessionId", "candidateItemId")',
+    'CREATE INDEX IF NOT EXISTS "SessionCartItem_sessionId_createdAt_idx" ON "SessionCartItem"("sessionId", "createdAt")',
+    'CREATE INDEX IF NOT EXISTS "SessionCartItem_candidateItemId_idx" ON "SessionCartItem"("candidateItemId")',
     'CREATE INDEX IF NOT EXISTS "ProductImportChange_batchId_createdAt_idx" ON "ProductImportChange"("batchId", "createdAt")',
     'CREATE INDEX IF NOT EXISTS "ProductImportChange_productId_idx" ON "ProductImportChange"("productId")',
   ];
@@ -180,6 +184,22 @@ async function ensureCandidatePaginationCursor() {
       "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT "CandidatePaginationCursor_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
       CONSTRAINT "CandidatePaginationCursor_candidateSnapshotId_fkey" FOREIGN KEY ("candidateSnapshotId") REFERENCES "CandidateSnapshot" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )
+  `);
+}
+
+async function ensureSessionCartItem() {
+  if (await tableExists('SessionCartItem')) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "SessionCartItem" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "candidateItemId" TEXT NOT NULL,
+      "source" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "SessionCartItem_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      CONSTRAINT "SessionCartItem_candidateItemId_fkey" FOREIGN KEY ("candidateItemId") REFERENCES "CandidateItem" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
     )
   `);
 }
