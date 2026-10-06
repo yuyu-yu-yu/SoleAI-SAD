@@ -42,7 +42,7 @@ Filter patch rules:
 - If the user asks "most similar", set sortRule to "relevance_desc".
 
 Reset rules:
-- Set shouldResetPreviousFilters=true only for clear reset language such as "restart", "reset", "clear all", "start over", "look at all platforms again", or Chinese equivalents like "重新", "重置", "清空", "算了", "看所有平台".
+- Set shouldResetPreviousFilters=true only for clear reset language such as "restart", "reset", "clear all", "start over", "look at all platforms again", or Chinese equivalents like "重新开始", "重新来", "重置", "清空", "算了", "看所有平台". Do not reset for "重新排序"; treat it as refine_filter with sortRule.
 - When reset is true, only include new filters explicitly stated in the latest user message.
 
 Output constraints:

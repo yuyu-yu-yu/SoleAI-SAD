@@ -245,7 +245,10 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   }
 
   private isResetRequest(message: string) {
-    return /重新|重置|清空|算了|从头|看所有平台|所有平台|start over|reset|clear/i.test(
+    if (/重新\s*排序|重排|按.*排序|匹配度|相似度|relevance|similarity/i.test(message)) {
+      return false;
+    }
+    return /重新开始|重新来|重置|清空|算了|从头|看所有平台|所有平台|start over|reset|clear/i.test(
       message,
     );
   }
@@ -280,6 +283,9 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     if (priceMax) patch.priceMax = priceMax;
     if (/有货|现货|可拍/i.test(message)) patch.stockOnly = true;
     if (/便宜|低价|价格优先|最低|从低到高/i.test(message)) patch.sortRule = 'price_asc';
+    if (/匹配|匹配度|相似|相似度|最像|相关度|relevance|similarity/i.test(message)) {
+      patch.sortRule = 'relevance_desc';
+    }
     if (/从高到低|最贵|高价优先/i.test(message)) patch.sortRule = 'price_desc';
     if (/好评|评分|评价/i.test(message)) patch.sortRule = 'rating_desc';
     if (/送达|到货|最快/i.test(message)) patch.sortRule = 'delivery_asc';
