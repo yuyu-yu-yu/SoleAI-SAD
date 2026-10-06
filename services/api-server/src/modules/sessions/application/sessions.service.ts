@@ -47,7 +47,10 @@ import {
 } from '../../product-pool/application/search-query-embedding-adapter.interface';
 import { CreateSessionDto } from '../dto/create-session.dto';
 import { CreateTextSessionDto } from '../dto/create-text-session.dto';
-import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
+import {
+  NormalizedSubjectBoxDto,
+  UpdateSubjectSelectionDto,
+} from '../dto/subject-selection.dto';
 import { QueryImagePreprocessService } from './query-image-preprocess.service';
 import {
   SESSION_PRODUCT_PROFILE_ADAPTER,
@@ -111,7 +114,9 @@ export class SessionsService {
 
     const sessionId = createId('sess');
     const category = normalizeProductCategory(dto.categoryHint ?? 'shoe');
-    const initialSubjectSelection = dto.initialSubjectSelection?.box;
+    const hasInitialSubjectSelection = !!dto.initialSubjectSelection?.box;
+    const initialSubjectSelection =
+      dto.initialSubjectSelection?.box ?? this.defaultInitialSubjectSelection();
 
     if (!initialSubjectSelection) {
       const profile = await this.identifyInitialProfileOrPending({
@@ -122,7 +127,7 @@ export class SessionsService {
         ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
         : {};
       const initialFilter: Record<string, unknown> = {
-        sortRule: 'price_asc',
+        sortRule: 'relevance_desc',
         stockOnly: false,
         ...userMemoryFilter,
       };
@@ -163,7 +168,7 @@ export class SessionsService {
               id: createId('filter_snap'),
               turnIndex: 0,
               stockOnly: false,
-              sortRule: 'price_asc',
+              sortRule: 'relevance_desc',
               platform:
                 this.toStringArray(initialFilter.platformsInclude).length === 1
                   ? this.toStringArray(initialFilter.platformsInclude)[0]
@@ -230,7 +235,7 @@ export class SessionsService {
       ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
       : {};
     const initialFilter: Record<string, unknown> = {
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
       ...userMemoryFilter,
     };
@@ -272,7 +277,7 @@ export class SessionsService {
             id: createId('filter_snap'),
             turnIndex: 0,
             stockOnly: false,
-            sortRule: 'price_asc',
+            sortRule: 'relevance_desc',
             platform:
               this.toStringArray(initialFilter.platformsInclude).length === 1
                 ? this.toStringArray(initialFilter.platformsInclude)[0]
@@ -321,7 +326,9 @@ export class SessionsService {
       asset,
       box: initialSubjectSelection,
       selectionSource:
-        dto.initialSubjectSelection?.selectionSource ?? 'user_initial',
+        hasInitialSubjectSelection
+          ? dto.initialSubjectSelection?.selectionSource ?? 'user_initial'
+          : 'auto',
       profile: null,
       onCropReady: (event) => startCropDrivenJobs(event),
     });
@@ -515,7 +522,7 @@ export class SessionsService {
               this.toStringArray(initialFilter.platformsInclude).length === 1
                 ? this.toStringArray(initialFilter.platformsInclude)[0]
                 : this.toString(initialFilter.platform),
-            sortRule: this.toString(initialFilter.sortRule) ?? 'price_asc',
+            sortRule: this.toString(initialFilter.sortRule) ?? 'relevance_desc',
             rawJson: toJsonString(initialFilter),
           },
         },
@@ -838,7 +845,7 @@ export class SessionsService {
     profile: ProductProfileResult;
   }) {
     const initialFilter: Record<string, unknown> = {
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
     };
     const assistantMessage = await this.buildInitialConversationAssistantMessage({
@@ -897,7 +904,7 @@ export class SessionsService {
             id: createId('filter_snap'),
             turnIndex: 0,
             stockOnly: false,
-            sortRule: 'price_asc',
+            sortRule: 'relevance_desc',
             rawJson: toJsonString(initialFilter),
           },
         },
@@ -981,6 +988,17 @@ export class SessionsService {
         source: 'fast_image_session_placeholder',
         detailedProfileStatus: 'pending',
       },
+    };
+  }
+
+  private defaultInitialSubjectSelection(): NormalizedSubjectBoxDto {
+    return {
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      confidence: 0.6,
+      label: 'full_image_fallback',
     };
   }
 
@@ -1479,7 +1497,7 @@ export class SessionsService {
     explicitFilter?: Record<string, unknown>,
   ): Record<string, unknown> {
     return {
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
       ...userMemoryFilter,
       ...this.filterFromText(message),
@@ -1489,6 +1507,8 @@ export class SessionsService {
 
   private filterFromText(message: string): Record<string, unknown> {
     const filter: Record<string, unknown> = {};
+    const brand = this.extractBrand(message);
+    if (brand) filter.brand = brand;
     const priceMax = this.extractPriceMax(message);
     if (priceMax) filter.priceMax = priceMax;
     if (/有货|现货|库存|in\s*stock|available/i.test(message)) filter.stockOnly = true;

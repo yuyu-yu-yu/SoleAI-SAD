@@ -1,12 +1,15 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CandidateItem } from '@prisma/client';
+import { createId } from '../../../common/utils/id';
 import {
   SEARCH_PROVIDER,
   SearchProvider,
 } from '../../../adapters/search-provider/search-provider.interface';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { MoreCandidatesDto } from '../dto/more-candidates.dto';
+import { ShortlistCandidateDto } from '../dto/shortlist-candidate.dto';
+import { TrendOutfitService } from '../../trend-outfit/application/trend-outfit.service';
 import {
   CANDIDATE_CURSOR_ADAPTER,
   CandidateCursorAdapter,
@@ -26,6 +29,8 @@ import {
 
 @Injectable()
 export class CandidatesService {
+  private readonly logger = new Logger(CandidatesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(SEARCH_PROVIDER)
@@ -39,6 +44,7 @@ export class CandidatesService {
     @Inject(CANDIDATE_VIEW_ADAPTER)
     private readonly candidateViewAdapter: CandidateViewAdapter,
     private readonly config: ConfigService,
+    private readonly trendOutfitService: TrendOutfitService,
   ) {}
 
   async getCurrentCandidates(sessionId: string) {
@@ -238,6 +244,135 @@ export class CandidatesService {
     );
   }
 
+  async getSessionCart(sessionId: string) {
+    const session = this.toString(sessionId);
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const exists = await this.prisma.querySession.findUnique({
+      where: { id: session },
+      select: { id: true },
+    });
+    if (!exists) throw new NotFoundException('SESSION_NOT_FOUND');
+
+    const cartItems = await this.prisma.sessionCartItem.findMany({
+      where: { sessionId: session },
+      orderBy: [{ createdAt: 'asc' }],
+      include: {
+        candidateItem: {
+          include: {
+            snapshot: {
+              include: {
+                items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const items = cartItems.map((cartItem, index) =>
+      this.candidateViewAdapter.buildCandidateView(
+        cartItem.candidateItem,
+        cartItem.candidateItem.snapshot.items,
+        cartItem.candidateItem.rank ?? index + 1,
+      ),
+    );
+
+    return {
+      sessionId: session,
+      count: items.length,
+      items,
+    };
+  }
+
+  async shortlistCandidate(
+    sessionId: string,
+    candidateItemId: string,
+    dto: ShortlistCandidateDto = {},
+  ) {
+    const session = this.toString(sessionId);
+    const candidate = this.toString(candidateItemId);
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+    if (!candidate) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
+
+    const item = await this.prisma.candidateItem.findFirst({
+      where: {
+        id: candidate,
+        snapshot: {
+          sessionId: session,
+        },
+      },
+      select: {
+        id: true,
+      },
+    });
+    if (!item) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
+    const source = this.toString(dto.source) ?? 'unknown';
+
+    await this.prisma.sessionCartItem.upsert({
+      where: {
+        sessionId_candidateItemId: {
+          sessionId: session,
+          candidateItemId: candidate,
+        },
+      },
+      update: { source },
+      create: {
+        id: createId('cart_item'),
+        sessionId: session,
+        candidateItemId: candidate,
+        source,
+      },
+    });
+
+    void this.trendOutfitService
+      .prewarmForCandidate({
+        sessionId: session,
+        candidateItemId: candidate,
+        limit: this.normalizeTrendLimit(dto.limit),
+      })
+      .catch((error) => {
+        this.logger.warn(
+          `trend outfit prewarm failed for candidate ${candidate}: ${this.errorMessage(error)}`,
+        );
+      });
+
+    return {
+      sessionId: session,
+      candidateItemId: candidate,
+      selected: true,
+      source,
+      cart: {
+        status: 'stored',
+      },
+      trendOutfitPrewarm: {
+        status: 'queued',
+        cacheTarget: 'trend:recommend',
+      },
+    };
+  }
+
+  async removeFromSessionCart(sessionId: string, candidateItemId: string) {
+    const session = this.toString(sessionId);
+    const candidate = this.toString(candidateItemId);
+    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+    if (!candidate) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
+
+    const deleted = await this.prisma.sessionCartItem.deleteMany({
+      where: {
+        sessionId: session,
+        candidateItemId: candidate,
+      },
+    });
+
+    return {
+      sessionId: session,
+      candidateItemId: candidate,
+      selected: false,
+      removed: deleted.count > 0,
+    };
+  }
+
   private async buildMoreContext(sessionId: string, cursorId: string | undefined, limit: number) {
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
@@ -337,5 +472,15 @@ export class CandidatesService {
 
   private toString(value: unknown) {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  }
+
+  private normalizeTrendLimit(value: unknown) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 4;
+    return Math.min(8, Math.floor(parsed));
+  }
+
+  private errorMessage(error: unknown) {
+    return error instanceof Error ? error.message : String(error);
   }
 }

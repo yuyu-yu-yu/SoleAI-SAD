@@ -29,7 +29,7 @@ export class StandardCandidateSearchContextAdapterService
   ): Record<string, unknown> {
     return filter
       ? fromJson<JsonRecord>(filter.rawJson, {})
-      : { sortRule: 'price_asc', stockOnly: false };
+      : { sortRule: 'relevance_desc', stockOnly: false };
   }
 
   toProfile(snapshot: ProductProfileSnapshot | null): ProductProfileResult | null {
