@@ -38,7 +38,7 @@ console.log(
       itemCount: normalizedPayload.items.length,
       imageStandardization: args.standardizeImages
         ? {
-            targetSize: numberArg(args.imageTargetSize, 360),
+            targetSize: numberArg(args.imageTargetSize, 320),
             jpegQuality: numberArg(args.imageJpegQuality, 88),
           }
         : null,
@@ -173,7 +173,7 @@ function normalizeProductPoolV2Product(product, index, payload) {
 }
 
 async function standardizePayloadImages(payload) {
-  const targetSize = numberArg(args.imageTargetSize, 360);
+  const targetSize = numberArg(args.imageTargetSize, 320);
   const jpegQuality = numberArg(args.imageJpegQuality, 88);
   const concurrency = numberArg(args.imageStandardizeConcurrency, 4);
   let standardizedCount = 0;
@@ -428,7 +428,7 @@ Usage:
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --fail-on-import-errors --expect-embeddings-per-product 2
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --wait --continue-on-wait-timeout --warn-on-expectation-failure
-  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --standardize-images --image-target-size 360
+  node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env --standardize-images --image-target-size 320
 `);
 }
 
