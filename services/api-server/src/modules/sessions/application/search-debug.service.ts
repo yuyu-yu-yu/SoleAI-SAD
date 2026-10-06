@@ -136,9 +136,9 @@ export class SearchDebugService {
               id: createId('filter_snap'),
               turnIndex: 0,
               stockOnly: false,
-              sortRule: 'price_asc',
+              sortRule: 'relevance_desc',
               rawJson: toJsonString({
-                sortRule: 'price_asc',
+                sortRule: 'relevance_desc',
                 stockOnly: false,
                 debug: true,
               }),
@@ -248,7 +248,7 @@ export class SearchDebugService {
                 queryImageUrl,
                 embeddingKind,
                 category: normalizedCategory,
-                filters: { sortRule: 'price_asc', stockOnly: false, categoryScope: normalizedCategory },
+                filters: { sortRule: 'relevance_desc', stockOnly: false, categoryScope: normalizedCategory },
                 limit: resultLimit,
               })
             : this.searchProvider.searchShoes({
@@ -257,7 +257,7 @@ export class SearchDebugService {
                 queryEmbedding: preprocess.queryEmbedding ?? [],
                 queryImageUrl,
                 embeddingKind,
-                filters: { sortRule: 'price_asc', stockOnly: false },
+                filters: { sortRule: 'relevance_desc', stockOnly: false },
               }),
         )
       : [];
@@ -271,7 +271,7 @@ export class SearchDebugService {
               queryEmbedding: preprocess.queryEmbedding ?? [],
               queryImageUrl,
               embeddingKind,
-              filters: { sortRule: 'price_asc', stockOnly: false },
+              filters: { sortRule: 'relevance_desc', stockOnly: false },
             }),
           )
         : this.skipCandidates(

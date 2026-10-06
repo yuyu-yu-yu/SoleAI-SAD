@@ -48,6 +48,19 @@ export default () => ({
     globalCandidateLimit: Number(process.env.SEARCH_GLOBAL_CANDIDATE_LIMIT ?? 30),
     initialReturnLimit: Number(process.env.SEARCH_INITIAL_RETURN_LIMIT ?? 30),
     prefetchLimit: Number(process.env.SEARCH_PREFETCH_LIMIT ?? 120),
+    productScanLimit: parseOptionalPositiveInteger(
+      process.env.SEARCH_PRODUCT_SCAN_LIMIT,
+    ),
+    imageAnnRecallMultiplier: Number(process.env.IMAGE_ANN_RECALL_MULTIPLIER ?? 4),
+    imageAnnRecallMinCandidates: Number(
+      process.env.IMAGE_ANN_RECALL_MIN_CANDIDATES ?? 360,
+    ),
+    imageAnnRecallMaxCandidates: Number(
+      process.env.IMAGE_ANN_RECALL_MAX_CANDIDATES ?? 800,
+    ),
+    initialDetailedProfileWaitMs: Number(
+      process.env.SEARCH_INITIAL_DETAILED_PROFILE_WAIT_MS ?? 1500,
+    ),
     visualVerifyMaxCandidates: Number(
       process.env.VISUAL_VERIFY_MAX_CANDIDATES ??
         process.env.LOCAL_PRODUCT_VISUAL_VERIFY_TOP_K ??
@@ -164,4 +177,11 @@ function parseBoolean(value: string | undefined, fallback: boolean) {
 function optionalString(value: string | undefined) {
   const normalized = value?.trim();
   return normalized ? normalized : undefined;
+}
+
+function parseOptionalPositiveInteger(value: string | undefined) {
+  if (value === undefined || value.trim().length === 0) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return Math.floor(parsed);
 }

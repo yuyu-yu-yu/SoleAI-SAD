@@ -16,6 +16,7 @@ export class StandardProductSearchResultAdapterService
 
   toCandidateSeed(candidate: ProductSearchCandidateRecord): CandidateSeed {
     const product = candidate.product;
+    const displayScore = this.displayMatchScore(candidate);
     const productRawPayload = fromJson<Record<string, unknown>>(
       product.rawPayloadJson,
       {},
@@ -50,6 +51,8 @@ export class StandardProductSearchResultAdapterService
       coverImageUrl: candidate.coverImageUrl,
       productUrl: product.productUrl,
       matchSummary: {
+        displayScore,
+        matchScore: displayScore,
         sameProduct: candidate.verification.sameProduct,
         sameColorway: candidate.verification.sameColorway,
         annScore: candidate.annScore,
@@ -114,6 +117,18 @@ export class StandardProductSearchResultAdapterService
     };
   }
 
+  private displayMatchScore(candidate: ProductSearchCandidateRecord) {
+    const rawScore = Math.max(
+      candidate.visualVerifyScore,
+      candidate.annScore,
+      candidate.finalScore,
+      candidate.tagMatchScore,
+    );
+    if (!Number.isFinite(rawScore) || rawScore <= 0) return 0;
+    if (rawScore >= 0.68) return this.clamp01(rawScore);
+    return this.clamp01(0.3 + rawScore * 1.6);
+  }
+
   private buildRecommendationReason(candidate: ProductSearchCandidateRecord) {
     const reasons = [
       `综合匹配分 ${candidate.finalScore.toFixed(3)}`,
@@ -149,6 +164,12 @@ export class StandardProductSearchResultAdapterService
     return typeof value === 'object' && value !== null && !Array.isArray(value)
       ? (value as Record<string, unknown>)
       : {};
+  }
+
+  private clamp01(value: number) {
+    if (value < 0) return 0;
+    if (value > 1) return 1;
+    return value;
   }
 
   private fusionKey(productId: string, styleId: string | null) {

@@ -112,6 +112,18 @@ export class TrendOutfitService {
     return this.applyLimit(response, limit);
   }
 
+  async prewarmForCandidate(input: {
+    sessionId: string;
+    candidateItemId: string;
+    limit?: number;
+  }) {
+    await this.recommend({
+      sessionId: input.sessionId,
+      candidateItemId: input.candidateItemId,
+      limit: input.limit ?? 4,
+    });
+  }
+
   private async resolveBaseProductInput(
     dto: TrendOutfitRequestDto,
     sessionId: string,

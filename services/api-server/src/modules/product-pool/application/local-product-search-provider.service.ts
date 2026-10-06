@@ -70,6 +70,7 @@ interface PriceStats {
 
 const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
+const RELEVANCE_PRICE_TIE_THRESHOLD = 0.1;
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -154,15 +155,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private async searchAnnOnly(input: FastAnnSearchInput): Promise<CandidateSeed[]> {
     const resultLimit = this.normalizeResultLimit(input.limit);
     const excludedKeys = new Set(input.excludeProductKeys ?? []);
-    const recallWindow = Math.max(
-      this.annTopK(),
-      resultLimit + excludedKeys.size + this.globalCandidateLimit(),
-    );
-    const filters = input.filters ?? {};
-    const products = await this.prisma.product.findMany({
-      where: { tagStatus: 'verified' },
-      take: this.productScanLimit(),
+    const recallWindow = this.recallWindow({
+      resultLimit,
+      excludedCount: excludedKeys.size,
+      imageSearch: true,
     });
+    const filters = input.filters ?? {};
+    const products = await this.loadVerifiedProducts();
     if (products.length === 0 || input.queryEmbedding.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
@@ -181,14 +180,17 @@ export class LocalProductSearchProviderService implements SearchProvider {
       topK: recallWindow,
       embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
     });
+    const tagResults = this.hasMeaningfulProfile(profile)
+      ? this.recallByTags(scopedProducts, profile, priceStats, recallWindow)
+      : [];
     const fusedCandidates = this.fuseCandidates({
       products: scopedProducts,
-      tagResults: [],
+      tagResults,
       annResults,
       priceStats,
     })
       .filter((candidate) => !excludedKeys.has(this.fusionKey(candidate.product.id, candidate.styleId)))
-      .sort((a, b) => b.annScore - a.annScore || b.initialScore - a.initialScore)
+      .sort((a, b) => b.initialScore - a.initialScore || b.annScore - a.annScore)
       .slice(0, resultLimit);
 
     const fastPath = await Promise.all(
@@ -214,24 +216,26 @@ export class LocalProductSearchProviderService implements SearchProvider {
   }): Promise<CandidateSeed[]> {
     const resultLimit = this.normalizeResultLimit(input.limit);
     const excludedKeys = new Set(input.excludeProductKeys ?? []);
-    const recallWindow = Math.max(
-      this.annTopK(),
-      resultLimit + excludedKeys.size + this.globalCandidateLimit(),
-    );
-    const filters = input.filters ?? {};
-    const products = await this.prisma.product.findMany({
-      where: { tagStatus: 'verified' },
-      take: this.productScanLimit(),
+    const queryImageUrl = input.queryImageUrl ?? (input.assetId
+      ? await this.getImageUrlForAsset(input.assetId)
+      : null);
+    const recallWindow = this.recallWindow({
+      resultLimit,
+      excludedCount: excludedKeys.size,
+      imageSearch: Boolean(
+        queryImageUrl ||
+          input.assetId ||
+          input.embeddingKind === 'visual',
+      ),
     });
+    const filters = input.filters ?? {};
+    const products = await this.loadVerifiedProducts();
     if (products.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
     if (filteredByUser.length === 0) return [];
 
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
-    const queryImageUrl = input.queryImageUrl ?? (input.assetId
-      ? await this.getImageUrlForAsset(input.assetId)
-      : null);
     const scopedProducts = this.applyCategoryScope(
       filteredByUser,
       this.toString(filters.categoryScope) ?? profile.category,
@@ -329,6 +333,22 @@ export class LocalProductSearchProviderService implements SearchProvider {
       ...candidate,
       initialScore: this.scoreInitial(candidate),
     }));
+  }
+
+  private async loadVerifiedProducts(): Promise<Product[]> {
+    const take = this.productScanLimit();
+    return this.prisma.product.findMany({
+      where: { tagStatus: 'verified' },
+      ...(take
+        ? {
+            take,
+            orderBy: [
+              { updatedAt: 'desc' as const },
+              { id: 'asc' as const },
+            ],
+          }
+        : {}),
+    });
   }
 
   private async recallByAnn(input: {
@@ -606,8 +626,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
     b: VerifiedCandidate,
     filters: Record<string, unknown>,
   ) {
-    const sortRule = this.toString(filters.sortRule) ?? 'price_asc';
-    if (sortRule === 'relevance_desc') return b.finalScore - a.finalScore;
+    const sortRule = this.toString(filters.sortRule) ?? 'relevance_desc';
+    if (sortRule === 'relevance_desc') {
+      return this.compareByRelevanceThenPrice(a, b);
+    }
     if (sortRule === 'rating_desc') {
       const ratingDelta =
         this.productSignals.deriveSignals(b.product, { min: 0, max: 0 })
@@ -617,7 +639,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (Number.isFinite(ratingDelta) && ratingDelta !== 0) {
         return ratingDelta;
       }
-      return b.finalScore - a.finalScore;
+      return this.compareByRelevanceThenPrice(a, b);
     }
     if (sortRule === 'delivery_asc') {
       const deliveryDelta =
@@ -628,7 +650,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0) {
         return deliveryDelta;
       }
-      return b.finalScore - a.finalScore;
+      return this.compareByRelevanceThenPrice(a, b);
     }
 
     const priceA = Number(a.product.priceAmount);
@@ -642,7 +664,23 @@ export class LocalProductSearchProviderService implements SearchProvider {
       return -priceDelta;
     }
     if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
-    return b.finalScore - a.finalScore;
+    return this.compareByRelevanceThenPrice(a, b);
+  }
+
+  private compareByRelevanceThenPrice(
+    a: Pick<VerifiedCandidate, 'finalScore' | 'product'>,
+    b: Pick<VerifiedCandidate, 'finalScore' | 'product'>,
+  ) {
+    const scoreDelta = b.finalScore - a.finalScore;
+    if (Math.abs(scoreDelta) > RELEVANCE_PRICE_TIE_THRESHOLD) {
+      return scoreDelta;
+    }
+
+    const priceA = Number(a.product.priceAmount);
+    const priceB = Number(b.product.priceAmount);
+    const priceDelta = priceA - priceB;
+    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
+    return scoreDelta;
   }
 
   private scoreTagMatch(product: Product, profile: ProductProfileResult) {
@@ -741,7 +779,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
   }
 
   private productScanLimit() {
-    return this.config.get<number>('search.productScanLimit') ?? 1000;
+    const configured = this.config.get<number>('search.productScanLimit');
+    if (!Number.isFinite(configured) || !configured || configured <= 0) {
+      return undefined;
+    }
+    return Math.floor(configured);
   }
 
   private annTopK() {
@@ -766,6 +808,50 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return this.config.get<number>('search.prefetchLimit') ?? 120;
   }
 
+  private recallWindow(input: {
+    resultLimit: number;
+    excludedCount: number;
+    imageSearch: boolean;
+  }) {
+    const baseWindow = Math.max(
+      this.annTopK(),
+      input.resultLimit + input.excludedCount + this.globalCandidateLimit(),
+    );
+    if (!input.imageSearch) return baseWindow;
+
+    const multipliedWindow = Math.ceil(
+      input.resultLimit * this.imageAnnRecallMultiplier(),
+    );
+    const widenedWindow = Math.max(
+      baseWindow,
+      multipliedWindow,
+      this.imageAnnRecallMinCandidates(),
+    );
+    return Math.min(widenedWindow, this.imageAnnRecallMaxCandidates());
+  }
+
+  private imageAnnRecallMultiplier() {
+    const configured = this.config.get<number>('search.imageAnnRecallMultiplier') ?? 4;
+    if (!Number.isFinite(configured) || configured < 1) return 1;
+    return configured;
+  }
+
+  private imageAnnRecallMinCandidates() {
+    const configured =
+      this.config.get<number>('search.imageAnnRecallMinCandidates') ?? 360;
+    if (!Number.isFinite(configured) || configured <= 0) return this.annTopK();
+    return Math.floor(configured);
+  }
+
+  private imageAnnRecallMaxCandidates() {
+    const configured =
+      this.config.get<number>('search.imageAnnRecallMaxCandidates') ?? 800;
+    if (!Number.isFinite(configured) || configured <= 0) {
+      return Math.max(this.annTopK(), this.prefetchLimit());
+    }
+    return Math.max(this.annTopK(), Math.floor(configured));
+  }
+
   private visualVerifyMaxCandidates(resultLimit = this.globalCandidateLimit()) {
     const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? 3;
     return Math.max(0, Math.min(resultLimit, configured));
@@ -776,8 +862,25 @@ export class LocalProductSearchProviderService implements SearchProvider {
     if (!normalized) {
       return products;
     }
-    return products.filter((product) =>
-      productCategoryMatches(product.category, normalized),
+    return products.filter((product) => {
+      if (!productCategoryMatches(product.category, normalized)) return false;
+      if (normalized === 'shoe') return this.hasShoeTextSignal(product);
+      return true;
+    });
+  }
+
+  private hasShoeTextSignal(product: Product) {
+    const haystack = [
+      product.title,
+      product.category,
+      product.modelLine,
+      product.shoeType,
+      product.keywordsJson,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return /鞋|靴|sneaker|sneakers|shoe|shoes|boot|boots|sandal|trainer|trainers|runner|running|skate|basketball/i.test(
+      haystack,
     );
   }
 

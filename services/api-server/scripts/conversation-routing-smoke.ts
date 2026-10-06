@@ -12,6 +12,7 @@ import { StandardUserMemoryContextAdapterService } from '../src/modules/user-mem
 
 type SessionsInternals = {
   shouldStartProductSearch(message: string): boolean;
+  filterFromText(message: string): Record<string, unknown>;
 };
 
 type TurnsInternals = {
@@ -22,6 +23,11 @@ type TurnsInternals = {
     fallback: unknown;
     effectiveFilter: Record<string, unknown>;
   }): string;
+  isSnapshotOnlySortTurn(parsedTurn: {
+    filterPatch?: Record<string, unknown>;
+    filterRemove?: string[];
+    shouldResetPreviousFilters?: boolean;
+  }): boolean;
 };
 
 const baseParsedTurn: ConversationTurnParseResult = {
@@ -114,6 +120,7 @@ async function main() {
   assert.equal(sessions.shouldStartProductSearch('有什么适合通勤穿的鞋吗'), false);
   assert.equal(sessions.shouldStartProductSearch('有没有500以内的通勤鞋'), true);
   assert.equal(sessions.shouldStartProductSearch('今天好累啊，不想写代码了'), false);
+  assert.equal(sessions.filterFromText('我想买一双nike鞋').brand, 'Nike');
 
   const badAdviceModel = {
     parseConversationTurn: async () => ({
@@ -169,6 +176,10 @@ async function main() {
   const sortFilter = await fallbackAdapter.parseTurn(makeInput('按价格从低到高'));
   assert.equal(sortFilter.intent, 'refine_filter');
   assert.equal(sortFilter.filterPatch.sortRule, 'price_asc');
+
+  const matchSortFilter = await fallbackAdapter.parseTurn(makeInput('按匹配度重新排序'));
+  assert.equal(matchSortFilter.intent, 'refine_filter');
+  assert.equal(matchSortFilter.filterPatch.sortRule, 'relevance_desc');
 
   const chat = await fallbackAdapter.parseTurn(
     makeInput('今天好累啊，不想写代码了'),
@@ -237,6 +248,22 @@ async function main() {
 
   const turns = new (TurnsService as never as new (...args: unknown[]) => TurnsInternals)(
     ...new Array(12).fill(null),
+  );
+  assert.equal(
+    turns.isSnapshotOnlySortTurn({
+      filterPatch: { sortRule: 'relevance_desc' },
+      filterRemove: [],
+      shouldResetPreviousFilters: false,
+    }),
+    true,
+  );
+  assert.equal(
+    turns.isSnapshotOnlySortTurn({
+      filterPatch: { sortRule: 'relevance_desc', priceMax: '500' },
+      filterRemove: [],
+      shouldResetPreviousFilters: false,
+    }),
+    false,
   );
   const candidates = [makeCandidate(), makeCandidate('Nike 黑色板鞋')];
   const postSearch = turns.buildPostSearchAssistantMessage({

@@ -19,6 +19,7 @@ interface ProductMatchSignals {
   stockScore: number;
   hitTerms: string[];
   relaxed: boolean;
+  sameCategoryFallback: boolean;
 }
 
 interface ScoredProduct {
@@ -112,8 +113,20 @@ export class TrendOutfitProductMatcherService {
             outfitCandidates: input.outfitCandidates,
             relaxed: true,
           });
+    const primaryMatches = [...strictMatches, ...relaxedMatches];
+    const primaryIds = new Set(primaryMatches.map((match) => match.product.id));
+    const sameCategoryFallbackMatches =
+      primaryMatches.length > 0
+        ? []
+        : this.scoreProducts({
+            products: products.filter((product) => !primaryIds.has(product.id)),
+            baseProduct: input.baseProduct,
+            outfitCandidates: input.outfitCandidates,
+            relaxed: true,
+            allowSameCategoryFallback: true,
+          });
 
-    return [...strictMatches, ...relaxedMatches]
+    return [...primaryMatches, ...sameCategoryFallbackMatches]
       .sort((a, b) => b.score - a.score)
       .slice(0, input.limit)
       .map((match) => this.toRecommendation(match));
@@ -124,18 +137,28 @@ export class TrendOutfitProductMatcherService {
     baseProduct: TrendOutfitBaseProduct;
     outfitCandidates: TrendOutfitCandidate[];
     relaxed: boolean;
+    allowSameCategoryFallback?: boolean;
   }) {
     const bestByProduct = new Map<string, ScoredProduct>();
     for (const product of input.products) {
       if (this.isSameBaseProduct(product, input.baseProduct)) continue;
 
       for (const trend of input.outfitCandidates) {
-        if (this.isSameCategoryAsBase(product, input.baseProduct)) continue;
+        const sameCategoryFallback =
+          input.allowSameCategoryFallback === true &&
+          this.isSameCategoryAsBase(product, input.baseProduct);
+        if (
+          this.isSameCategoryAsBase(product, input.baseProduct) &&
+          !sameCategoryFallback
+        ) {
+          continue;
+        }
         const scored = this.scoreProductForTrend({
           product,
           trend,
           baseProduct: input.baseProduct,
           relaxed: input.relaxed,
+          sameCategoryFallback,
         });
         if (!scored) continue;
 
@@ -157,6 +180,7 @@ export class TrendOutfitProductMatcherService {
     trend: TrendOutfitCandidate;
     baseProduct: TrendOutfitBaseProduct;
     relaxed: boolean;
+    sameCategoryFallback: boolean;
   }): ScoredProduct | null {
     const productTokens = this.productTokens(input.product);
     const categoryScore = this.categoryScore(input.product, input.trend, productTokens);
@@ -167,11 +191,18 @@ export class TrendOutfitProductMatcherService {
     const keywordResult = this.overlapScore(input.trend.keywords, productTokens.searchText);
     const styleResult = this.overlapScore(input.trend.styleTags, productTokens.searchText);
     const sceneResult = this.overlapScore(input.trend.sceneTags, productTokens.searchText);
+    const baseFallbackResult = input.sameCategoryFallback
+      ? this.overlapScore(
+          this.baseFallbackTerms(input.baseProduct),
+          productTokens.searchText,
+        )
+      : { score: 0, hits: [] as string[] };
     if (
       input.relaxed &&
       keywordResult.score <= 0 &&
       styleResult.score <= 0 &&
-      sceneResult.score <= 0
+      sceneResult.score <= 0 &&
+      (!input.sameCategoryFallback || baseFallbackResult.score <= 0)
     ) {
       return null;
     }
@@ -185,7 +216,8 @@ export class TrendOutfitProductMatcherService {
       sceneResult.score * 0.08 +
       priceScore +
       stockScore +
-      this.clamp01(input.trend.confidence) * 0.12;
+      this.clamp01(input.trend.confidence) * 0.12 +
+      (input.sameCategoryFallback ? baseFallbackResult.score * 0.28 - 0.08 : 0);
 
     return {
       product: input.product,
@@ -202,8 +234,10 @@ export class TrendOutfitProductMatcherService {
           ...keywordResult.hits,
           ...styleResult.hits,
           ...sceneResult.hits,
+          ...baseFallbackResult.hits,
         ],
         relaxed: input.relaxed,
+        sameCategoryFallback: input.sameCategoryFallback,
       },
     };
   }
@@ -223,6 +257,9 @@ export class TrendOutfitProductMatcherService {
         `匹配趋势搭配「${match.trend.displayCategory}」`,
         `命中 ${hitText}`,
         match.signals.relaxed ? '已放宽类目限制' : null,
+        match.signals.sameCategoryFallback
+          ? '本地商品池暂无跨类目搭配商品，已用同风格商品兜底'
+          : null,
         match.product.stockStatus === 'in_stock' ? '当前有货' : null,
       ]
         .filter((item): item is string => Boolean(item))
@@ -380,6 +417,18 @@ export class TrendOutfitProductMatcherService {
 
   private hasCategorySignal(trend: TrendOutfitCandidate) {
     return this.categoryTerms(trend).length > 0;
+  }
+
+  private baseFallbackTerms(baseProduct: TrendOutfitBaseProduct) {
+    return [
+      baseProduct.title,
+      baseProduct.normalizedTitle,
+      ...baseProduct.title.split(/[\/,，、\s_]+/g),
+      baseProduct.brand,
+      baseProduct.color,
+      ...baseProduct.styleTags,
+      ...baseProduct.sceneTags,
+    ].filter((term): term is string => typeof term === 'string' && term.length > 0);
   }
 
   private overlapScore(terms: string[], searchText: string) {
