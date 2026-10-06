@@ -1,8 +1,14 @@
 #!/usr/bin/env node
 
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const FIELD_ALIASES = {
   keyword: [
@@ -146,10 +152,11 @@ const BRAND_ALIASES = [
 const args = parseArgs(process.argv.slice(2));
 const batchSource = args.batchSource ?? `local_collected_products_${dateStamp()}`;
 const firstLimit = parsePositiveInteger(args.limit) ?? 80;
+const maxItems = parsePositiveInteger(args.maxItems);
 const inputPaths = await resolveInputPaths(args);
 
 if (inputPaths.length === 0) {
-  throw new Error('No JSON or JSONL input files found.');
+  throw new Error('No JSON, JSONL, CSV, XLS, or XLSX input files found.');
 }
 
 const outFullPath = path.resolve(
@@ -187,9 +194,9 @@ const stats = {
   },
 };
 
+inputFiles:
 for (const inputPath of inputPaths) {
-  const text = await readFile(inputPath, 'utf8');
-  const rows = parseInputRows(text);
+  const rows = await readInputRows(inputPath);
   const sourceFile = path.basename(inputPath);
   stats.sourceFileCounts[sourceFile] = {
     rawCount: rows.length,
@@ -246,6 +253,10 @@ for (const inputPath of inputPaths) {
     stats.sourceFileCounts[sourceFile].acceptedCount += 1;
     increment(stats.platformCounts, normalized.item.platform);
     increment(stats.categoryCounts, normalized.category);
+
+    if (maxItems && items.length >= maxItems) {
+      break inputFiles;
+    }
   }
 }
 
@@ -272,6 +283,7 @@ const report = {
     onlyShoes: args.onlyShoes === true,
     platform: args.platform ?? null,
     firstLimit,
+    maxItems: maxItems ?? null,
     sourceTags: args.sourceTags !== false,
     includeOriginal: args.includeOriginal === true,
     dryRun: args.dryRun === true,
@@ -314,23 +326,46 @@ function normalizeRow(row, options) {
     return { item: null, reason: 'row_not_object' };
   }
 
-  const keyword = cleanString(firstField(row, FIELD_ALIASES.keyword));
-  const rawTitle = cleanString(firstField(row, FIELD_ALIASES.title));
-  const title = normalizeTitle(rawTitle);
-  const platform = detectPlatform({
+  const detectedPlatform = detectPlatform({
     fileName: options.sourceFile,
     productUrl: cleanString(firstField(row, FIELD_ALIASES.productUrl)),
     pageUrl: cleanString(firstField(row, FIELD_ALIASES.pageUrl)),
   });
-  const price = normalizePrice(selectPrice(row, platform));
-  const productUrl = normalizeUrl(firstField(row, FIELD_ALIASES.productUrl));
-  const imageUrl = normalizeUrl(firstField(row, FIELD_ALIASES.imageUrl));
-  const shopName = normalizeTitle(firstField(row, FIELD_ALIASES.shopName));
+  const platform = normalizeForcedPlatform(args.forcePlatform) ?? detectedPlatform;
+  const keyword =
+    cleanString(firstField(row, FIELD_ALIASES.keyword)) ??
+    (platform === 'jd' ? cleanString(row.column1) : null);
+  const rawTitle =
+    cleanString(firstField(row, FIELD_ALIASES.title)) ??
+    (platform === 'jd' ? cleanString(row.column2) : null);
+  const title = normalizeTitle(rawTitle);
+  const rawProductUrl = normalizeUrl(firstField(row, FIELD_ALIASES.productUrl));
+  const rawImageUrl =
+    normalizeUrl(firstField(row, FIELD_ALIASES.imageUrl)) ??
+    (platform === 'jd' ? normalizeUrl(row.column4) : null);
+  const rawShopName =
+    normalizeTitle(firstField(row, FIELD_ALIASES.shopName)) ??
+    (platform === 'jd' ? normalizeTitle(row.column5) : null);
+  const productUrl =
+    rawProductUrl ??
+    synthesizeProductUrl({
+      platform,
+      title,
+      imageUrl: rawImageUrl,
+      shopName: rawShopName,
+    });
+  const price =
+    normalizePrice(selectPrice(row, platform)) ??
+    (platform === 'jd' ? normalizePrice(row.column3) : null);
+  const imageUrl = rawImageUrl;
+  const shopName = rawShopName;
   const shopUrl = normalizeUrl(firstField(row, FIELD_ALIASES.shopUrl));
   const pageUrl = normalizeUrl(firstField(row, FIELD_ALIASES.pageUrl));
   const capturedAt = cleanString(firstField(row, FIELD_ALIASES.capturedAt));
   const pageNo = cleanString(firstField(row, FIELD_ALIASES.pageNo));
-  const salesText = cleanString(firstField(row, FIELD_ALIASES.salesText));
+  const salesText =
+    cleanString(firstField(row, FIELD_ALIASES.salesText)) ??
+    (platform === 'jd' ? cleanString(row.column7) : null);
   const location = cleanString(firstField(row, FIELD_ALIASES.location));
   const exportedProductId = cleanString(firstField(row, FIELD_ALIASES.externalId));
 
@@ -386,6 +421,9 @@ function normalizeRow(row, options) {
             brand: brandHint,
             modelLine: inferModelLine(title, brandHint),
             shoeType: category === 'shoe' ? inferShoeType(title) : null,
+            jdAttributes: platform === 'jd' ? cleanString(row.column6) : null,
+            jdServiceTags: platform === 'jd' ? cleanString(row.column8) : null,
+            jdPromotionTag: platform === 'jd' ? cleanString(row.column9) : null,
           })
         : null,
     ...(options.includeOriginal ? { original: row } : {}),
@@ -404,6 +442,7 @@ function normalizeRow(row, options) {
       productUrl: canonicalUrl,
       imageUrl,
       brandHint,
+      categoryHint: category,
       rawPayload,
     }),
     category,
@@ -433,9 +472,77 @@ async function resolveInputPaths(parsedArgs) {
     const fullPath = path.join(dir, entry);
     const info = await stat(fullPath);
     if (!info.isFile()) continue;
-    if (/\.(json|jsonl)$/i.test(entry)) paths.push(fullPath);
+    if (/\.(json|jsonl|csv|xlsx|xls)$/i.test(entry)) paths.push(fullPath);
   }
   return paths;
+}
+
+async function readInputRows(inputPath) {
+  const ext = path.extname(inputPath).toLowerCase();
+  if (ext === '.json' || ext === '.jsonl') {
+    const text = await readFile(inputPath, 'utf8');
+    return parseInputRows(text);
+  }
+  if (ext === '.csv' || ext === '.xlsx' || ext === '.xls') {
+    return readTabularRows(inputPath);
+  }
+  throw new Error(`Unsupported input file type: ${inputPath}`);
+}
+
+async function readTabularRows(inputPath) {
+  const python = await resolvePythonCommand();
+  const helperPath = path.join(SCRIPT_DIR, 'read-tabular-product-data.py');
+
+  try {
+    const { stdout } = await execFileAsync(python, [helperPath, inputPath], {
+      cwd: path.resolve(SCRIPT_DIR, '..'),
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      maxBuffer: 1024 * 1024 * 1024,
+      windowsHide: true,
+    });
+    const rows = JSON.parse(stdout);
+    if (!Array.isArray(rows)) {
+      throw new Error('tabular helper returned a non-array payload');
+    }
+    return rows;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read tabular file ${inputPath}: ${message}`);
+  }
+}
+
+async function resolvePythonCommand() {
+  const explicit = cleanString(args.python) ?? cleanString(process.env.PRODUCT_DATA_PYTHON);
+  if (explicit) return explicit;
+
+  const homeDir = process.env.USERPROFILE ?? process.env.HOME;
+  const candidates = [
+    homeDir
+      ? path.join(
+          homeDir,
+          '.cache',
+          'codex-runtimes',
+          'codex-primary-runtime',
+          'dependencies',
+          'python',
+          'python.exe',
+        )
+      : null,
+    path.resolve('services/image-worker/.venv/Scripts/python.exe'),
+    'python',
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (candidate === 'python') return candidate;
+    try {
+      const info = await stat(candidate);
+      if (info.isFile()) return candidate;
+    } catch {
+      // Try the next known Python location.
+    }
+  }
+
+  return 'python';
 }
 
 function parseInputRows(text) {
@@ -495,6 +602,9 @@ function selectPrice(row, platform) {
 
 function detectPlatform({ fileName, productUrl, pageUrl }) {
   const text = `${fileName} ${productUrl ?? ''} ${pageUrl ?? ''}`.toLowerCase();
+  if (text.includes('jd.com') || text.includes('360buyimg') || text.includes('\u4eac\u4e1c')) {
+    return 'jd';
+  }
   if (text.includes('suning') || text.includes('\u82cf\u5b81')) return 'suning';
   if (text.includes('vip.com') || text.includes('vipshop') || text.includes('\u552f\u54c1')) {
     return 'vipshop';
@@ -507,6 +617,33 @@ function detectPlatform({ fileName, productUrl, pageUrl }) {
   return 'manual';
 }
 
+function normalizeForcedPlatform(value) {
+  const platform = cleanString(value)?.toLowerCase();
+  if (!platform) return null;
+  const supported = new Set([
+    'taobao',
+    'tmall',
+    'jd',
+    'dewu',
+    'pdd',
+    'douyin',
+    'suning',
+    'vipshop',
+    'xianyu',
+    'manual',
+  ]);
+  if (!supported.has(platform)) {
+    throw new Error(`Unsupported forced platform: ${value}`);
+  }
+  return platform;
+}
+
+function synthesizeProductUrl({ platform, title, imageUrl, shopName }) {
+  if (platform !== 'jd') return null;
+  if (!title || !imageUrl) return null;
+  return `https://item.jd.com/local-${shortHash(`${title}|${imageUrl}|${shopName ?? ''}`)}.html`;
+}
+
 function extractExternalIds(platform, productUrl) {
   const params = extractParams(productUrl);
   const paramId = cleanString(params.id ?? params.itemId);
@@ -515,12 +652,12 @@ function extractExternalIds(platform, productUrl) {
 
   if (platform === 'suning') {
     const match = productUrl.match(/product\.suning\.com\/([^/]+)\/(\d+)\.html/i);
-    if (match) return { externalId: `${match[1]}-${match[2]}`, skuId: null };
+    if (match) return { externalId: match[2], skuId: null };
   }
 
   if (platform === 'vipshop') {
     const match = productUrl.match(/detail-(\d+)-(\d+)\.html/i);
-    if (match) return { externalId: `${match[1]}-${match[2]}`, skuId: null };
+    if (match) return { externalId: match[2], skuId: null };
   }
 
   if (platform === 'xianyu') {
@@ -707,6 +844,9 @@ function parseArgs(argv) {
     else if (token === '--batch-source') parsed.batchSource = argv[++index];
     else if (token === '--limit') parsed.limit = argv[++index];
     else if (token === '--platform') parsed.platform = argv[++index];
+    else if (token === '--force-platform') parsed.forcePlatform = argv[++index];
+    else if (token === '--python') parsed.python = argv[++index];
+    else if (token === '--max-items') parsed.maxItems = argv[++index];
     else if (token === '--only-shoes') parsed.onlyShoes = true;
     else if (token === '--include-original') parsed.includeOriginal = true;
     else if (token === '--no-source-tags') parsed.sourceTags = false;
