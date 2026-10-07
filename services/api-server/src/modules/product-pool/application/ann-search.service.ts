@@ -1,21 +1,24 @@
-import { Inject, Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ProductImageEmbedding } from '@prisma/client';
-import { CACHE_STORE } from '../../../cache/cache.constants';
-import { CacheStore } from '../../../cache/interfaces/cache-store.interface';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { fromJson } from '../../../common/utils/json';
 import { AnnSearchInput, AnnSearchPort, AnnSearchResult } from './ann-search-port.interface';
 
-const ANN_EMBEDDINGS_TTL_SECONDS = 30 * 60;
+type SearchEmbedding = {
+  id: string;
+  productId: string;
+  styleId: string | null;
+  imageRole: string;
+  embeddingKind: string;
+  provider: string;
+  vectorJson: string;
+};
 
 @Injectable()
 export class AnnSearchService implements AnnSearchPort {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
-    @Inject(CACHE_STORE)
-    private readonly cache: CacheStore,
   ) {}
 
   async search(input: AnnSearchInput): Promise<AnnSearchResult[]> {
@@ -25,39 +28,13 @@ export class AnnSearchService implements AnnSearchPort {
       this.config.get<'visual' | 'multimodal'>('embedding.annEmbeddingKind') ??
       'visual';
     const compatibility = this.embeddingCompatibility(input.queryVector);
-    const embeddings = await this.getEmbeddingsForSearch({
+    const scored = await this.scoreEmbeddingsForSearch({
       embeddingKind,
       provider: compatibility.provider,
       dimension: compatibility.dimension,
+      productIds,
+      queryVector: input.queryVector,
     });
-    const productIdSet = productIds.length > 0 ? new Set(productIds) : null;
-    const compatibleEmbeddings = productIdSet
-      ? embeddings.filter((embedding) => productIdSet.has(embedding.productId))
-      : embeddings;
-
-    const scored = new Map<string, AnnSearchResult>();
-    for (const embedding of compatibleEmbeddings) {
-      const vector = fromJson<number[]>(embedding.vectorJson, []);
-      if (vector.length === 0) continue;
-      const rawScore = this.cosine(input.queryVector, vector);
-      const score = this.normalizeScore(rawScore);
-      const key = `${embedding.productId}:${embedding.styleId ?? 'product'}`;
-      const previous = scored.get(key);
-      if (!previous || score > previous.score) {
-        scored.set(key, {
-          productId: embedding.productId,
-          styleId: embedding.styleId,
-          imageRole: embedding.imageRole,
-          embeddingKind: embedding.embeddingKind,
-          rawScore,
-          score,
-          passedMinScore: false,
-          embeddingId: embedding.id,
-          provider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
-          embeddingProvider: embedding.provider,
-        });
-      }
-    }
 
     const minScore = input.minScore ?? this.config.get<number>('ann.minScore') ?? 0.72;
     const topK = input.topK ?? this.config.get<number>('ann.topK') ?? 50;
@@ -108,41 +85,66 @@ export class AnnSearchService implements AnnSearchPort {
     };
   }
 
-  private async getEmbeddingsForSearch(input: {
+  private async scoreEmbeddingsForSearch(input: {
     embeddingKind: 'visual' | 'multimodal';
     provider?: string;
     dimension: number;
-  }): Promise<ProductImageEmbedding[]> {
-    const providerKey = input.provider ?? 'any';
-    const key = `ann:embeddings:${input.embeddingKind}:${providerKey}:${input.dimension}`;
-    const cached = await this.safeGet<ProductImageEmbedding[]>(key);
-    if (cached) return cached;
+    productIds: string[];
+    queryVector: number[];
+  }): Promise<Map<string, AnnSearchResult>> {
+    const scored = new Map<string, AnnSearchResult>();
+    const batchSize = Math.max(50, this.config.get<number>('ann.scanBatchSize') ?? 500);
+    let cursorId: string | null = null;
 
-    const embeddings = await this.prisma.productImageEmbedding.findMany({
-      where: {
-        embeddingKind: input.embeddingKind,
-        ...(input.provider ? { provider: input.provider } : {}),
-        dimension: input.dimension,
-      },
-      orderBy: { id: 'asc' },
-    });
-    await this.safeSet(key, embeddings, ANN_EMBEDDINGS_TTL_SECONDS);
-    return embeddings;
-  }
+    for (;;) {
+      const embeddings: SearchEmbedding[] = await this.prisma.productImageEmbedding.findMany({
+        where: {
+          embeddingKind: input.embeddingKind,
+          ...(input.provider ? { provider: input.provider } : {}),
+          dimension: input.dimension,
+          ...(input.productIds.length > 0 ? { productId: { in: input.productIds } } : {}),
+          ...(cursorId ? { id: { gt: cursorId } } : {}),
+        },
+        select: {
+          id: true,
+          productId: true,
+          styleId: true,
+          imageRole: true,
+          embeddingKind: true,
+          provider: true,
+          vectorJson: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (embeddings.length === 0) break;
 
-  private async safeGet<T>(key: string): Promise<T | null> {
-    try {
-      return await this.cache.get<T>(key);
-    } catch {
-      return null;
+      for (const embedding of embeddings) {
+        const vector = fromJson<number[]>(embedding.vectorJson, []);
+        if (vector.length === 0) continue;
+        const rawScore = this.cosine(input.queryVector, vector);
+        const score = this.normalizeScore(rawScore);
+        const key = `${embedding.productId}:${embedding.styleId ?? 'product'}`;
+        const previous = scored.get(key);
+        if (!previous || score > previous.score) {
+          scored.set(key, {
+            productId: embedding.productId,
+            styleId: embedding.styleId,
+            imageRole: embedding.imageRole,
+            embeddingKind: embedding.embeddingKind,
+            rawScore,
+            score,
+            passedMinScore: false,
+            embeddingId: embedding.id,
+            provider: this.config.get<string>('ann.provider') ?? 'sqlite_vec',
+            embeddingProvider: embedding.provider,
+          });
+        }
+      }
+
+      cursorId = embeddings[embeddings.length - 1].id;
     }
-  }
 
-  private async safeSet<T>(key: string, value: T, ttlSeconds: number) {
-    try {
-      await this.cache.set(key, value, ttlSeconds);
-    } catch {
-      // Cache is an acceleration layer; ANN search must still use SQLite on cache failures.
-    }
+    return scored;
   }
 }
