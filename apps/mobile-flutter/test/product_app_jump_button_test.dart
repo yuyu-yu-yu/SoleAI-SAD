@@ -21,9 +21,8 @@ void main() {
     );
   });
 
-  testWidgets('Tmall card shows the verified label and calls the service',
+  testWidgets('preview result cards do not show App jump buttons',
       (tester) async {
-    final client = _FakeJumpClient(ProductAppJumpStatus.launched);
     await tester.pumpWidget(
       _testShell(
         SizedBox(
@@ -31,24 +30,13 @@ void main() {
           height: 292,
           child: FigmaResultProductCard(
             candidate: _candidate(platform: 'tmall'),
-            jumpClient: client,
           ),
         ),
       ),
     );
 
-    expect(find.text('去淘宝/天猫 App 查看'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('product-app-jump-button')));
-    await tester.pump();
-
-    expect(client.requests, hasLength(1));
-    expect(client.requests.single.platform, 'tmall');
-    expect(client.requests.single.productId, '123456789');
-    expect(
-      client.requests.single.productUrl,
-      'https://detail.tmall.com/item.htm?id=123456789',
-    );
+    expect(find.byKey(const ValueKey('product-app-jump-button')), findsNothing);
+    expect(find.textContaining('App 查看'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -14,7 +14,6 @@ import 'core/api/api_client.dart';
 import 'core/images/recognition_image_compressor.dart';
 import 'core/local/local_json_store.dart';
 import 'core/services/latest_screenshot_service.dart';
-import 'core/services/product_app_jump_service.dart';
 import 'core/widgets/product_app_jump_button.dart';
 import 'features/capture/latest_screenshot_detector.dart';
 
@@ -8007,19 +8006,14 @@ class FigmaResultProductCard extends StatelessWidget {
   const FigmaResultProductCard({
     required this.candidate,
     this.onTap,
-    this.jumpClient,
     super.key,
   });
 
   final DemoCandidate candidate;
   final void Function(Rect originRect)? onTap;
-  final ProductAppJumpClient? jumpClient;
 
   @override
   Widget build(BuildContext context) {
-    final productAppJumpClient = jumpClient ?? ProductAppJumpService.instance;
-    final productAppJumpSupported =
-        productAppJumpClient.supportFor(candidate.platform).supported;
     final stockColor = switch (candidate.stockStatus) {
       StockStatus.inStock => const Color(0xFF2E8B57),
       StockStatus.unknown => const Color(0xFFB88900),
@@ -8145,17 +8139,6 @@ class FigmaResultProductCard extends StatelessWidget {
                             ),
                           ],
                         ),
-                        if (productAppJumpSupported) ...[
-                          const SizedBox(height: 8),
-                          ProductAppJumpButton(
-                            platform: candidate.platform,
-                            productId: candidate.platformProductId,
-                            productUrl: candidate.productUrl,
-                            brandId: candidate.platformBrandId,
-                            compact: true,
-                            client: productAppJumpClient,
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -20264,44 +20247,25 @@ class CandidateCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      if (ProductAppJumpService.instance
-                          .supportFor(candidate.platform)
-                          .supported) ...[
-                        Expanded(
-                          child: ProductAppJumpButton(
-                            platform: candidate.platform,
-                            productId: candidate.platformProductId,
-                            productUrl: candidate.productUrl,
-                            brandId: candidate.platformBrandId,
-                            compact: true,
-                          ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: onTap,
+                      icon: const Icon(Icons.info_outline_rounded, size: 16),
+                      label: const Text('详情'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        foregroundColor: Colors.white.withValues(alpha: 0.86),
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.22),
                         ),
-                        const SizedBox(width: 8),
-                      ],
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: onTap,
-                          icon:
-                              const Icon(Icons.info_outline_rounded, size: 16),
-                          label: const Text('详情'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, 34),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            foregroundColor:
-                                Colors.white.withValues(alpha: 0.86),
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.22),
-                            ),
-                            textStyle: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
+                        textStyle: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w900,
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ],
               ),
