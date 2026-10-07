@@ -1218,7 +1218,7 @@ export class SessionsService {
     queryImageUrl?: string | null;
     filters: Record<string, unknown>;
   }): Promise<SearchResult> {
-    const profile = await this.identifyLightweightProfileOrPending({
+    const profile = await this.identifyLightweightProfileOrNull({
       sessionId: input.sessionId,
       asset: input.asset,
       categoryHint: input.categoryHint,
@@ -1226,6 +1226,15 @@ export class SessionsService {
       profilePromise: input.profilePromise,
       queryImageUrl: input.queryImageUrl,
     });
+    if (!profile || !this.hasLightweightSearchSignals(profile)) {
+      return {
+        candidates: [],
+        fallback: this.fallbackService.buildFallbackReason(
+          "LIGHTWEIGHT_PROFILE_UNAVAILABLE",
+        ),
+      };
+    }
+
     const runSearch = (resolvedProfile: ProductProfileResult) => {
       const keywords =
         resolvedProfile.keywords.length > 0
@@ -1251,30 +1260,18 @@ export class SessionsService {
       });
     };
 
-    const searchResult = await runSearch(profile);
-    if (this.hasLightweightSearchSignals(profile)) return searchResult;
-
-    const readyProfile = await this.waitForDetailedProfile(
-      input.sessionId,
-      this.lightweightProfilePostSearchWaitMs(),
-    );
-    if (!readyProfile || !this.hasLightweightSearchSignals(readyProfile)) {
-      return searchResult;
-    }
-
-    return runSearch(readyProfile);
+    return runSearch(profile);
   }
 
-  private async identifyLightweightProfileOrPending(input: {
+  private async identifyLightweightProfileOrNull(input: {
     sessionId: string;
     asset: Pick<ImageAsset, "id" | "bucketGroup" | "objectKey">;
     categoryHint: string;
     queryImageUrl?: string | null;
     box?: unknown;
     profilePromise?: Promise<ProductProfileResult | null> | null;
-  }): Promise<ProductProfileResult> {
-    const fallbackProfile = this.buildPendingImageProfile(input.categoryHint);
-    if (!input.queryImageUrl) return fallbackProfile;
+  }): Promise<ProductProfileResult | null> {
+    if (!input.queryImageUrl) return null;
 
     const cacheKey = this.recognitionCacheKey({
       asset: input.asset,
@@ -1309,15 +1306,7 @@ export class SessionsService {
       if (readyProfile) return readyProfile;
     }
 
-    return {
-      ...fallbackProfile,
-      raw: {
-        ...fallbackProfile.raw,
-        lightweightProfileStatus: "fallback",
-        detailedProfileStatus: "running",
-        error: "INITIAL_PROFILE_WAIT_TIMEOUT",
-      },
-    };
+    return null;
   }
 
   private async identifyInitialProfileOrPending(input: {
@@ -1701,10 +1690,6 @@ export class SessionsService {
     return Number.isFinite(configured) && configured > 0
       ? Math.max(1000, Math.floor(configured))
       : this.initialDetailedProfileWaitMs();
-  }
-
-  private lightweightProfilePostSearchWaitMs() {
-    return 3000;
   }
 
   private detailedProfileTimeoutMs() {

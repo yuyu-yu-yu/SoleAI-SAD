@@ -77,7 +77,7 @@ const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
 const RELEVANCE_PRICE_TIE_THRESHOLD = 0.1;
 const SEARCH_RESULT_POLICY_VERSION =
-  "brand_scoped_ann_v3_profile_tag_scope_v1";
+  "tag_then_ann_v1_no_parallel_ann_noise";
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -275,22 +275,25 @@ export class LocalProductSearchProviderService implements SearchProvider {
     if (scopedProducts.length === 0) return [];
     const priceStats = this.computePriceStats(scopedProducts);
 
-    const [tagResults, queryEmbedding] = await Promise.all([
-      Promise.resolve(
-        this.recallByTags(scopedProducts, profile, priceStats, recallWindow),
-      ),
-      input.queryEmbedding
-        ? Promise.resolve(input.queryEmbedding)
-        : this.queryEmbeddingAdapter.buildQueryEmbedding({
-            keywords: input.keywords,
-            profile,
-            queryImageUrl,
-          }),
-    ]);
+    const tagResults = this.recallByTags(
+      scopedProducts,
+      profile,
+      priceStats,
+      recallWindow,
+    );
+    if (tagResults.length === 0) return [];
+    const tagProductIds = this.uniqueProductIds(tagResults);
+    const queryEmbedding = input.queryEmbedding
+      ? input.queryEmbedding
+      : await this.queryEmbeddingAdapter.buildQueryEmbedding({
+          keywords: input.keywords,
+          profile,
+          queryImageUrl,
+        });
 
     const annResults = await this.recallByAnn({
       queryEmbedding,
-      productIds: scopedProducts.map((product) => product.id),
+      productIds: tagProductIds,
       topK: recallWindow,
       embeddingKind:
         input.embeddingKind ??
@@ -311,7 +314,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
       .filter((candidate) =>
         this.passesProfileCandidate(candidate, profile, filters),
       )
-      .sort((a, b) => b.initialScore - a.initialScore)
+      .filter((candidate) => candidate.recallSources.has("tag"))
+      .sort(
+        (a, b) =>
+          b.annScore - a.annScore ||
+          b.tagMatchScore - a.tagMatchScore ||
+          b.initialScore - a.initialScore,
+      )
       .slice(0, Math.max(resultLimit, this.annTopK()));
 
     if (fusedCandidates.length === 0) return [];
@@ -448,6 +457,14 @@ export class LocalProductSearchProviderService implements SearchProvider {
       minScore: this.annMinScore(),
       embeddingKind: input.embeddingKind,
     });
+  }
+
+  private uniqueProductIds(candidates: RecallCandidate[]) {
+    return [
+      ...new Set(
+        candidates.map((candidate) => candidate.product.id).filter(Boolean),
+      ),
+    ];
   }
 
   private fuseCandidates(input: {
@@ -653,7 +670,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     }
 
     if (filters.requireProfileTagMatch !== true) return true;
-    return candidate.tagMatchScore > 0 || Boolean(brand);
+    return candidate.recallSources.has("tag") && candidate.tagMatchScore > 0;
   }
 
   private applyUserFilters(
