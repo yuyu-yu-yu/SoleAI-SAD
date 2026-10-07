@@ -240,8 +240,8 @@ class _SoleLensCapturePageState extends State<SoleLensCapturePage>
     try {
       final picked = await _galleryPicker.pickImage(
         source: ImageSource.gallery,
-        maxWidth: 1600,
-        imageQuality: 78,
+        maxWidth: 1024,
+        imageQuality: 70,
       );
       if (!mounted || picked == null) return;
       Navigator.of(context).pop(
@@ -3768,8 +3768,8 @@ class _SoftHomePageState extends State<SoftHomePage> {
     try {
       final picked = await _picker.pickImage(
         source: source,
-        maxWidth: 1600,
-        imageQuality: 78,
+        maxWidth: 1024,
+        imageQuality: 70,
       );
       if (!mounted || picked == null) return;
 

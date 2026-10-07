@@ -26,9 +26,11 @@ export class LocalGpuEmbeddingProviderService implements EmbeddingProvider {
   ) {}
 
   async embed(input: EmbeddingInput): Promise<EmbeddingResult> {
-    if (input.imageUrl) {
+    if (input.imageUrl || input.imageBase64) {
       return this.embedImage({
         imageUrl: input.imageUrl,
+        imageBase64: input.imageBase64,
+        imageContentType: input.imageContentType,
         textHint: input.text,
         tags: input.tags,
       });
@@ -41,7 +43,8 @@ export class LocalGpuEmbeddingProviderService implements EmbeddingProvider {
 
   async embedImage(input: ImageEmbeddingInput): Promise<EmbeddingResult> {
     const result = await this.worker.post<WorkerEmbeddingResponse>('/v1/images/embed', {
-      imageUrl: input.imageUrl,
+      imageUrl: input.imageUrl ?? null,
+      imageBase64: input.imageBase64 ?? null,
       textHint: input.textHint,
       tags: input.tags ?? {},
     });

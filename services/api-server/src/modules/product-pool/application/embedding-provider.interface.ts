@@ -9,11 +9,15 @@ export interface EmbeddingResult {
 export interface EmbeddingInput {
   text?: string;
   imageUrl?: string | null;
+  imageBase64?: string | null;
+  imageContentType?: string | null;
   tags?: Record<string, unknown>;
 }
 
 export interface ImageEmbeddingInput {
-  imageUrl: string;
+  imageUrl?: string | null;
+  imageBase64?: string | null;
+  imageContentType?: string | null;
   textHint?: string;
   tags?: Record<string, unknown>;
 }

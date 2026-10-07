@@ -8,10 +8,6 @@ import { fromJson, toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { EMBEDDING_PROVIDER } from '../../product-pool/application/embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from '../../product-pool/application/embedding-provider.interface';
-import {
-  IMAGE_EMBEDDING_PREPROCESSOR,
-  ImageEmbeddingPreprocessor,
-} from '../../product-pool/application/image-embedding-preprocessor.interface';
 import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
 import {
   normalizeProductCategoryOrNull,
@@ -63,8 +59,6 @@ export class QueryImagePreprocessService {
     private readonly storage: StorageAdapter,
     @Inject(EMBEDDING_PROVIDER)
     private readonly embeddingProvider: EmbeddingProvider,
-    @Inject(IMAGE_EMBEDDING_PREPROCESSOR)
-    private readonly imagePreprocessor: ImageEmbeddingPreprocessor,
     @Inject(QUERY_IMAGE_PREPROCESS_ADAPTER)
     private readonly preprocessAdapter: QueryImagePreprocessAdapter,
     @Inject(QUERY_IMAGE_CONTENT_ADAPTER)
@@ -243,28 +237,33 @@ export class QueryImagePreprocessService {
       signedUrl,
       box,
       paddingRatio: this.paddingRatio(),
-      targetSize: 512,
+      targetSize: this.targetSize(),
+      jpegQuality: this.jpegQuality(),
     });
 
-    const stored = await this.storage.putImage({
-      assetId: createId('query_crop_asset'),
-      assetGroupId: asset.assetGroupId,
-      variantType: 'demo_asset',
-      content: crop.buffer,
-      contentType: 'image/jpeg',
-      originalFilename: 'query-subject-crop.jpg',
-      objectKeyPrefix: 'embedding-inputs/queries',
-    });
-    const userCropUrl = await this.readUrlForStoredRef(stored);
-    const userCropImageRef = this.storedRefToJson(stored);
-    const preprocessed = await this.imagePreprocessor.preprocess({
-      imageUrl: userCropUrl,
-      role: 'query',
-      tags: {
-        subjectSelection: box,
-        preprocessStrategy: crop.strategy,
+    const cropBase64 = crop.buffer.toString('base64');
+    const cropDataUrl = this.dataUrl(cropBase64, 'image/jpeg');
+    const userCrop = this.storeCropInObjectStorage()
+      ? await this.storeCropImage(asset, crop.buffer)
+      : {
+          url: cropDataUrl,
+          imageRef: this.inlineImageRef(cropDataUrl, crop.buffer.length),
+        };
+    const userCropUrl = userCrop.url;
+    const userCropImageRef = userCrop.imageRef;
+    const preprocessed = {
+      embeddingImageUrl: userCropUrl,
+      strategy: 'query_crop_direct',
+      usedOriginalImage: false,
+      metadata: {
+        role: 'query',
+        directEmbedding: true,
+        contentType: 'image/jpeg',
+        sizeBytes: crop.buffer.length,
+        targetSize: this.targetSize(),
+        jpegQuality: this.jpegQuality(),
       },
-    });
+    };
     const localCategory = this.localCategoryFromPreprocess(preprocessed.metadata);
     onCropReady?.({
       queryImageUrl: userCropUrl,
@@ -280,7 +279,8 @@ export class QueryImagePreprocessService {
 
     const embeddingKind = embeddingKindOverride ?? this.queryEmbeddingKind();
     const embedding = await this.embeddingProvider.embedImage({
-      imageUrl: userCropUrl,
+      imageBase64: cropBase64,
+      imageContentType: 'image/jpeg',
       textHint: embeddingKind === 'visual' ? undefined : this.buildTextHint(profile),
       tags: {
         role: 'query',
@@ -311,7 +311,9 @@ export class QueryImagePreprocessService {
         localCategory,
         userCrop: {
           strategy: crop.strategy,
-          imageRef: userCropImageRef,
+          imageRef: this.rawImageRef(userCropImageRef),
+          sizeBytes: crop.buffer.length,
+          directEmbedding: true,
         },
         localSubjectDetection: {
           strategy: preprocessed.strategy,
@@ -355,6 +357,48 @@ export class QueryImagePreprocessService {
       throw new InternalServerErrorException('QUERY_IMAGE_CROP_URL_UNAVAILABLE');
     }
     return url;
+  }
+
+  private async storeCropImage(asset: ImageAsset, content: Buffer) {
+    const stored = await this.storage.putImage({
+      assetId: createId('query_crop_asset'),
+      assetGroupId: asset.assetGroupId,
+      variantType: 'demo_asset',
+      content,
+      contentType: 'image/jpeg',
+      originalFilename: 'query-subject-crop.jpg',
+      objectKeyPrefix: 'embedding-inputs/queries',
+    });
+    return {
+      url: await this.readUrlForStoredRef(stored),
+      imageRef: this.storedRefToJson(stored),
+    };
+  }
+
+  private dataUrl(base64: string, contentType: string) {
+    return `data:${contentType};base64,${base64}`;
+  }
+
+  private inlineImageRef(publicUrl: string, sizeBytes: number) {
+    return {
+      provider: 'inline_data_url',
+      bucketGroup: null,
+      bucketName: null,
+      region: null,
+      objectKey: null,
+      publicUrl,
+      contentType: 'image/jpeg',
+      sizeBytes,
+    };
+  }
+
+  private rawImageRef(ref: Record<string, unknown>) {
+    if (this.toString(ref.provider) !== 'inline_data_url') return ref;
+    return {
+      provider: 'inline_data_url',
+      contentType: this.toString(ref.contentType) ?? 'image/jpeg',
+      sizeBytes: this.toInteger(ref.sizeBytes),
+    };
   }
 
   private async safeImageMetadata(asset: ImageAsset) {
@@ -405,6 +449,26 @@ export class QueryImagePreprocessService {
 
   private paddingRatio() {
     return Number(this.config.get<number>('queryImagePreprocess.paddingRatio') ?? 0.12);
+  }
+
+  private targetSize() {
+    const configured = Number(
+      this.config.get<number>('queryImagePreprocess.targetSize') ?? 320,
+    );
+    if (!Number.isFinite(configured)) return 320;
+    return Math.min(512, Math.max(224, Math.floor(configured)));
+  }
+
+  private jpegQuality() {
+    const configured = Number(
+      this.config.get<number>('queryImagePreprocess.jpegQuality') ?? 82,
+    );
+    if (!Number.isFinite(configured)) return 82;
+    return Math.min(95, Math.max(40, Math.floor(configured)));
+  }
+
+  private storeCropInObjectStorage() {
+    return this.config.get<boolean>('queryImagePreprocess.storeCropInObjectStorage') === true;
   }
 
   private minConfidence() {

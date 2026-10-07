@@ -105,14 +105,14 @@ class RecognitionImageCropper {
 class RecognitionImageCompressor {
   const RecognitionImageCompressor._();
 
-  static const int maxRecognitionBytes = 900 * 1024;
+  static const int maxRecognitionBytes = 500 * 1024;
 
   static Future<CompressedRecognitionImage> compress(File source) async {
     final originalBytes = await source.length();
     const attempts = [
-      _CompressionAttempt(longEdge: 1280, quality: 72),
-      _CompressionAttempt(longEdge: 1120, quality: 66),
-      _CompressionAttempt(longEdge: 960, quality: 60),
+      _CompressionAttempt(longEdge: 1024, quality: 70),
+      _CompressionAttempt(longEdge: 960, quality: 64),
+      _CompressionAttempt(longEdge: 800, quality: 58),
     ];
 
     _CompressionResult? best;

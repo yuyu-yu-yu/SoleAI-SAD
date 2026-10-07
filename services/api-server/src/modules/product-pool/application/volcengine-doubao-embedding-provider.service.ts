@@ -18,9 +18,11 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
   constructor(private readonly config: ConfigService) {}
 
   async embed(input: EmbeddingInput): Promise<EmbeddingResult> {
-    if (input.imageUrl) {
+    if (input.imageUrl || input.imageBase64) {
       return this.embedImage({
         imageUrl: input.imageUrl,
+        imageBase64: input.imageBase64,
+        imageContentType: input.imageContentType,
         textHint: input.text,
         tags: input.tags,
       });
@@ -37,7 +39,8 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
     if (input.textHint && input.textHint.trim().length > 0) {
       content.push({ type: 'text', text: input.textHint.trim() });
     }
-    content.push({ type: 'image_url', image_url: { url: input.imageUrl } });
+    const imageUrl = this.resolveImageUrl(input);
+    content.push({ type: 'image_url', image_url: { url: imageUrl } });
     return this.callEmbedding(content, input.tags);
   }
 
@@ -94,6 +97,18 @@ export class VolcengineDoubaoEmbeddingProviderService implements EmbeddingProvid
     if (normalized.endsWith('/embeddings/multimodal')) return normalized;
     if (normalized.endsWith('/embeddings')) return `${normalized}/multimodal`;
     return `${normalized}/embeddings/multimodal`;
+  }
+
+  private resolveImageUrl(input: ImageEmbeddingInput) {
+    if (input.imageBase64?.trim()) {
+      const contentType = input.imageContentType?.trim() || 'image/jpeg';
+      const base64 = input.imageBase64.includes(',')
+        ? input.imageBase64.split(',', 2)[1]
+        : input.imageBase64;
+      return `data:${contentType};base64,${base64}`;
+    }
+    if (input.imageUrl?.trim()) return input.imageUrl.trim();
+    throw new InternalServerErrorException('EMBEDDING_IMAGE_INPUT_REQUIRED');
   }
 
   private extractVector(payload: Record<string, unknown>) {
