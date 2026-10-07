@@ -32,20 +32,67 @@ final requirementSubmitter = RequirementSubmitter(
 );
 final sessionShoppingCartStore = SessionShoppingCartStore();
 
-Future<RecognitionImageSelection?> openProductSubjectSelection(
-  BuildContext context,
-  File imageFile, {
-  Duration transitionDuration = const Duration(milliseconds: 280),
-}) {
-  return Navigator.of(context).push<RecognitionImageSelection>(
-    PageRouteBuilder<RecognitionImageSelection>(
-      transitionDuration: transitionDuration,
-      pageBuilder: (_, animation, __) => FadeTransition(
-        opacity: animation,
-        child: ProductSubjectSelectionPage(imageFile: imageFile),
-      ),
+const _minSubjectSelectionSize = 0.16;
+const _defaultFigmaSubjectSelection = RecognitionImageSelection(
+  left: 0.25,
+  top: 0.25,
+  width: 0.50,
+  height: 0.50,
+);
+
+Future<RecognitionImageSelection> _defaultSubjectSelectionForImage(
+  File imageFile,
+) async {
+  try {
+    final bytes = await imageFile.readAsBytes();
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final image = frame.image;
+    final rect = _defaultSubjectRectForImageSize(
+      Size(image.width.toDouble(), image.height.toDouble()),
+    );
+    image.dispose();
+    codec.dispose();
+    return _recognitionSelectionFromRect(rect);
+  } catch (_) {
+    return _defaultFigmaSubjectSelection;
+  }
+}
+
+Rect _defaultSubjectRectForImageSize(Size imageSize) {
+  if (imageSize.height >= imageSize.width) {
+    return const Rect.fromLTWH(0.18, 0.10, 0.64, 0.78);
+  }
+  return const Rect.fromLTWH(0.14, 0.16, 0.72, 0.68);
+}
+
+Rect _rectFromRecognitionSelection(RecognitionImageSelection selection) {
+  return _clampSubjectRect(
+    Rect.fromLTWH(
+      selection.left,
+      selection.top,
+      selection.width,
+      selection.height,
     ),
   );
+}
+
+RecognitionImageSelection _recognitionSelectionFromRect(Rect rect) {
+  final clamped = _clampSubjectRect(rect);
+  return RecognitionImageSelection(
+    left: clamped.left,
+    top: clamped.top,
+    width: clamped.width,
+    height: clamped.height,
+  );
+}
+
+Rect _clampSubjectRect(Rect rect) {
+  final width = rect.width.clamp(_minSubjectSelectionSize, 1.0).toDouble();
+  final height = rect.height.clamp(_minSubjectSelectionSize, 1.0).toDouble();
+  final left = rect.left.clamp(0.0, 1.0 - width).toDouble();
+  final top = rect.top.clamp(0.0, 1.0 - height).toDouble();
+  return Rect.fromLTWH(left, top, width, height);
 }
 
 Future<CaptureImageResult?> openSoleLensCapturePage(
@@ -3215,6 +3262,282 @@ class SoftBackendSuggestionDraft {
   }
 }
 
+enum EmptyHomeGuideActionType { camera, prompt }
+
+class EmptyHomeGuideRecommendation {
+  const EmptyHomeGuideRecommendation({
+    required this.label,
+    required this.icon,
+    required this.actionType,
+    this.prompt = '',
+  });
+
+  final String label;
+  final IconData icon;
+  final EmptyHomeGuideActionType actionType;
+  final String prompt;
+
+  bool get opensCamera => actionType == EmptyHomeGuideActionType.camera;
+
+  static List<EmptyHomeGuideRecommendation> build({
+    required UserProfileResponse? profile,
+    required List<SoftConversationThread> threads,
+  }) {
+    final recommendations = <EmptyHomeGuideRecommendation>[];
+    final seen = <String>{};
+
+    void add(EmptyHomeGuideRecommendation item) {
+      final key = item.label.trim();
+      if (key.isEmpty || !seen.add(key)) return;
+      recommendations.add(item);
+    }
+
+    final gender = _shoppingGenderLabel(profile, threads);
+    final platform = _firstPlatform(profile);
+    final platformLabel = _platformLabel(platform);
+    final brand = _firstProfileListValue(
+      profile,
+      blockType: 'category_preferences',
+      scope: 'shoe',
+      key: 'favoriteBrands',
+    );
+    final style = _firstProfileListValue(
+      profile,
+      blockType: 'category_preferences',
+      scope: 'shoe',
+      key: 'preferredStyles',
+    );
+
+    add(
+      const EmptyHomeGuideRecommendation(
+        label: '拍鞋找同款',
+        icon: Icons.camera_alt_outlined,
+        actionType: EmptyHomeGuideActionType.camera,
+      ),
+    );
+
+    for (final thread in threads.take(6)) {
+      final prompt = _firstUserPrompt(thread);
+      if (prompt == null) continue;
+      if (prompt.contains('通勤')) {
+        add(
+          EmptyHomeGuideRecommendation(
+            label: '$gender通勤鞋',
+            icon: Icons.work_outline_rounded,
+            actionType: EmptyHomeGuideActionType.prompt,
+            prompt: '有什么适合$gender通勤穿的鞋？',
+          ),
+        );
+      }
+      if (prompt.contains('跑鞋') || prompt.contains('跑步')) {
+        add(
+          const EmptyHomeGuideRecommendation(
+            label: '500以内跑鞋',
+            icon: Icons.directions_run_rounded,
+            actionType: EmptyHomeGuideActionType.prompt,
+            prompt: '帮我找500元以内的跑鞋',
+          ),
+        );
+      }
+      if (prompt.contains('得物')) {
+        add(
+          const EmptyHomeGuideRecommendation(
+            label: '去得物随便看看',
+            icon: Icons.shopping_bag_outlined,
+            actionType: EmptyHomeGuideActionType.prompt,
+            prompt: '搜索得物的商品',
+          ),
+        );
+      }
+    }
+
+    if (brand != null) {
+      add(
+        EmptyHomeGuideRecommendation(
+          label: '$brand 鞋推荐',
+          icon: Icons.verified_outlined,
+          actionType: EmptyHomeGuideActionType.prompt,
+          prompt: '帮我找适合我的 $brand 鞋',
+        ),
+      );
+    }
+
+    if (style != null) {
+      final styleLabel = _shoeStyleLabel(style);
+      add(
+        EmptyHomeGuideRecommendation(
+          label: '$styleLabel鞋',
+          icon: Icons.style_outlined,
+          actionType: EmptyHomeGuideActionType.prompt,
+          prompt: '帮我找$styleLabel风格的鞋',
+        ),
+      );
+    }
+
+    add(
+      EmptyHomeGuideRecommendation(
+        label: '$gender通勤鞋',
+        icon: Icons.work_outline_rounded,
+        actionType: EmptyHomeGuideActionType.prompt,
+        prompt: '有什么适合$gender通勤穿的鞋？',
+      ),
+    );
+    add(
+      const EmptyHomeGuideRecommendation(
+        label: '500以内跑鞋',
+        icon: Icons.directions_run_rounded,
+        actionType: EmptyHomeGuideActionType.prompt,
+        prompt: '帮我找500元以内的跑鞋',
+      ),
+    );
+    add(
+      EmptyHomeGuideRecommendation(
+        label: platform == 'dewu' ? '去得物随便看看' : '去$platformLabel看看',
+        icon: Icons.shopping_bag_outlined,
+        actionType: EmptyHomeGuideActionType.prompt,
+        prompt: platform == 'dewu' ? '搜索得物的商品' : '搜索$platformLabel的商品',
+      ),
+    );
+
+    return recommendations.take(4).toList(growable: false);
+  }
+
+  static String examplePrompt({
+    required UserProfileResponse? profile,
+    required List<SoftConversationThread> threads,
+  }) {
+    final gender = _shoppingGenderLabel(profile, threads);
+    return '有什么适合$gender通勤穿的鞋？';
+  }
+
+  static String? _firstUserPrompt(SoftConversationThread thread) {
+    for (final message in thread.messages) {
+      if (message.role == SoftMessageRole.user &&
+          message.text.trim().isNotEmpty) {
+        return message.text.trim();
+      }
+    }
+    return null;
+  }
+
+  static String _shoppingGenderLabel(
+    UserProfileResponse? profile,
+    List<SoftConversationThread> threads,
+  ) {
+    final profileGender =
+        _profileString(profile, 'identity_basic', 'global', 'shoppingGender') ??
+            _profileString(profile, 'identity_basic', 'global', 'gender') ??
+            _profileString(profile, 'shopping_preferences', 'global', 'gender');
+    final normalized = profileGender?.toLowerCase();
+    if (normalized == 'female' || normalized == 'woman' || normalized == '女') {
+      return '女生';
+    }
+    if (normalized == 'male' || normalized == 'man' || normalized == '男') {
+      return '男生';
+    }
+    for (final thread in threads.take(6)) {
+      final prompt = _firstUserPrompt(thread) ?? '';
+      if (prompt.contains('女生') || prompt.contains('女款')) return '女生';
+      if (prompt.contains('男生') || prompt.contains('男款')) return '男生';
+    }
+    return '男生';
+  }
+
+  static String? _firstProfileListValue(
+    UserProfileResponse? profile, {
+    required String blockType,
+    required String scope,
+    required String key,
+  }) {
+    final values = _profileListValues(
+      profile,
+      blockType: blockType,
+      scope: scope,
+      key: key,
+    );
+    return values.isEmpty ? null : values.first;
+  }
+
+  static List<String> _profileListValues(
+    UserProfileResponse? profile, {
+    required String blockType,
+    required String scope,
+    required String key,
+  }) {
+    final value = profile?.findBlock(blockType, scope)?.payload[key];
+    if (value is List) {
+      return [
+        for (final item in value)
+          if (item.toString().trim().isNotEmpty) item.toString().trim(),
+      ];
+    }
+    final text = value?.toString().trim();
+    if (text == null || text.isEmpty) return const [];
+    return text
+        .split(RegExp(r'[,，、\s]+'))
+        .map((item) => item.trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  static String? _profileString(
+    UserProfileResponse? profile,
+    String blockType,
+    String scope,
+    String key,
+  ) {
+    final text = profile?.findBlock(blockType, scope)?.payload[key]?.toString();
+    final normalized = text?.trim();
+    return normalized == null || normalized.isEmpty ? null : normalized;
+  }
+
+  static String _firstPlatform(UserProfileResponse? profile) {
+    final excluded = _profileListValues(
+      profile,
+      blockType: 'platform_preferences',
+      scope: 'global',
+      key: 'excludedPlatforms',
+    ).map((item) => item.toLowerCase()).toSet();
+    final preferred = _profileListValues(
+      profile,
+      blockType: 'platform_preferences',
+      scope: 'global',
+      key: 'preferredPlatforms',
+    ).map((item) => item.toLowerCase());
+    for (final platform in preferred) {
+      if (!excluded.contains(platform)) return platform;
+    }
+    for (final platform in const ['dewu', 'jd', 'taobao', 'tmall']) {
+      if (!excluded.contains(platform)) return platform;
+    }
+    return 'dewu';
+  }
+
+  static String _platformLabel(String platform) {
+    return switch (platform.toLowerCase()) {
+      'dewu' => '得物',
+      'jd' || 'jingdong' => '京东',
+      'taobao' => '淘宝',
+      'tmall' => '天猫',
+      'pdd' || 'pinduoduo' => '拼多多',
+      'douyin' => '抖音',
+      _ => platform,
+    };
+  }
+
+  static String _shoeStyleLabel(String style) {
+    return switch (style.toLowerCase()) {
+      'running' || 'run' => '跑步',
+      'basketball' => '篮球',
+      'skate' => '板鞋',
+      'casual' => '休闲',
+      'training' => '训练',
+      'outdoor' => '户外',
+      _ => style,
+    };
+  }
+}
+
 class SoftHomePage extends StatefulWidget {
   const SoftHomePage({super.key});
 
@@ -3241,9 +3564,28 @@ class _SoftHomePageState extends State<SoftHomePage> {
   String? _homeRemoteSessionId;
   String? _activeThreadId;
   LatestScreenshot? _suggestedScreenshot;
+  UserProfileResponse? _homeUserProfile;
   List<DemoCandidate> _homeCandidates = const [];
   final List<SoftConversationMessage> _homeMessages = [];
   final List<SoftConversationThread> _conversationThreads = [];
+
+  bool get _shouldShowEmptyHomeGuide =>
+      !_homeHasConversation &&
+      !_homeWaitingForRemote &&
+      _homeMessages.isEmpty &&
+      _homeCandidates.isEmpty;
+
+  List<EmptyHomeGuideRecommendation> get _homeGuideRecommendations =>
+      EmptyHomeGuideRecommendation.build(
+        profile: _homeUserProfile,
+        threads: _conversationThreads,
+      );
+
+  String get _homeGuideExamplePrompt =>
+      EmptyHomeGuideRecommendation.examplePrompt(
+        profile: _homeUserProfile,
+        threads: _conversationThreads,
+      );
 
   @override
   void initState() {
@@ -3253,6 +3595,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
     );
     unawaited(_restoreConversationState());
     unawaited(_latestScreenshotDetector.start());
+    unawaited(_loadHomeGuideProfile());
   }
 
   @override
@@ -3322,6 +3665,13 @@ class _SoftHomePageState extends State<SoftHomePage> {
       }
     });
     unawaited(sessionShoppingCartStore.refreshSession(_homeRemoteSessionId));
+  }
+
+  Future<void> _loadHomeGuideProfile() async {
+    if (!requirementSubmitter.canSyncUserProfile) return;
+    final profile = await requirementSubmitter.fetchUserProfile();
+    if (!mounted || profile == null) return;
+    setState(() => _homeUserProfile = profile);
   }
 
   void _queuePersistConversationState() {
@@ -3672,6 +4022,20 @@ class _SoftHomePageState extends State<SoftHomePage> {
     await _startConversationFromPrompt();
   }
 
+  void _handleHomeGuideRecommendation(EmptyHomeGuideRecommendation item) {
+    if (item.opensCamera) {
+      unawaited(_chooseImageSource());
+      return;
+    }
+    final prompt = item.prompt.trim();
+    if (prompt.isEmpty || _homeWaitingForRemote) return;
+    _promptController.text = prompt;
+    _promptController.selection = TextSelection.collapsed(
+      offset: prompt.length,
+    );
+    unawaited(_startConversationFromPrompt());
+  }
+
   Future<String?> _listenForVoiceText() async {
     if (_isListening) return null;
     setState(() => _isListening = true);
@@ -3786,12 +4150,8 @@ class _SoftHomePageState extends State<SoftHomePage> {
   }) async {
     RecognitionImageSelection? selection;
     if (requireSubjectSelection) {
-      selection = await openProductSubjectSelection(
-        context,
-        sourceFile,
-        transitionDuration: const Duration(milliseconds: 260),
-      );
-      if (!mounted || selection == null) return;
+      selection = await _defaultSubjectSelectionForImage(sourceFile);
+      if (!mounted) return;
     }
 
     final compressedImage = await RecognitionImageCompressor.compress(
@@ -3839,6 +4199,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
       FigmaResultsPage(
         imageFile: imageFile,
         initialPrompt: prompt,
+        initialSubjectSelection: selection,
         pendingRemoteSession: pendingRemoteSession,
         onConversationUpdate: _applyResultConversationUpdate,
       ),
@@ -3884,10 +4245,13 @@ class _SoftHomePageState extends State<SoftHomePage> {
     );
     if (!mounted || saved != true) return;
     _showMessage('用户画像已更新');
+    unawaited(_loadHomeGuideProfile());
   }
 
   @override
   Widget build(BuildContext context) {
+    final topPadding = MediaQuery.of(context).padding.top;
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
     return Scaffold(
       drawerScrimColor: Colors.black.withValues(alpha: 0.86),
       drawer: SoftHistoryDrawer(
@@ -3966,6 +4330,16 @@ class _SoftHomePageState extends State<SoftHomePage> {
                 ),
               ),
             ),
+          if (_shouldShowEmptyHomeGuide)
+            Positioned.fill(
+              top: topPadding + 96,
+              bottom: 104 + bottomPadding,
+              child: EmptyHomeGuide(
+                recommendations: _homeGuideRecommendations,
+                examplePrompt: _homeGuideExamplePrompt,
+                onSelected: _handleHomeGuideRecommendation,
+              ),
+            ),
           if (!_homeHasConversation)
             Positioned(
               left: 0,
@@ -3976,7 +4350,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
                   20,
                   12,
                   20,
-                  14 + MediaQuery.of(context).padding.bottom,
+                  14 + bottomPadding,
                 ),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFAFAF8).withValues(alpha: 0.97),
@@ -3998,7 +4372,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
           if (_showSourceMenu)
             Positioned(
               right: 24,
-              bottom: 108 + MediaQuery.of(context).padding.bottom,
+              bottom: 108 + bottomPadding,
               child: FigmaSourcePopover(
                 onGallery: () => _selectImageSource(ImageSource.gallery),
                 onCamera: () => _selectImageSource(ImageSource.camera),
@@ -4009,8 +4383,7 @@ class _SoftHomePageState extends State<SoftHomePage> {
             Positioned(
               left: 18,
               right: 18,
-              bottom: (_homeHasConversation ? 96 : 112) +
-                  MediaQuery.of(context).padding.bottom,
+              bottom: (_homeHasConversation ? 96 : 112) + bottomPadding,
               child: LatestScreenshotPromptCard(
                 screenshot: _suggestedScreenshot!,
                 isBusy: _isPicking,
@@ -4154,6 +4527,316 @@ class LatestScreenshotPromptCard extends StatelessWidget {
   }
 }
 
+class EmptyHomeGuide extends StatelessWidget {
+  const EmptyHomeGuide({
+    required this.recommendations,
+    required this.examplePrompt,
+    required this.onSelected,
+    super.key,
+  });
+
+  final List<EmptyHomeGuideRecommendation> recommendations;
+  final String examplePrompt;
+  final ValueChanged<EmptyHomeGuideRecommendation> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final guideWidth = min(constraints.maxWidth - 48, 560.0);
+        final contentWidth = max(0.0, guideWidth);
+        final chipWidth =
+            contentWidth < 340 ? contentWidth : (contentWidth - 16) / 2;
+        return SingleChildScrollView(
+          physics: constraints.maxHeight < 560
+              ? const BouncingScrollPhysics()
+              : const NeverScrollableScrollPhysics(),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Align(
+              alignment: const Alignment(0, -0.34),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 22,
+                ),
+                child: SizedBox(
+                  width: contentWidth,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const _EmptyHomeGuideIcon(),
+                      const SizedBox(height: 30),
+                      const Text(
+                        '今天想找什么？',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: _SoftCommerceTheme.ink,
+                          fontSize: 27,
+                          height: 34 / 27,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                      const SizedBox(height: 11),
+                      const Text(
+                        '拍照找同款，或直接说出预算、品牌、场景',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Color(0xFF73736F),
+                          fontSize: 15,
+                          height: 22 / 15,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0,
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 14,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final item in recommendations)
+                            SizedBox(
+                              width: chipWidth,
+                              child: EmptyHomeGuideChip(
+                                recommendation: item,
+                                onTap: () => onSelected(item),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 28),
+                      EmptyHomeGuideExampleCard(prompt: examplePrompt),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _EmptyHomeGuideIcon extends StatelessWidget {
+  const _EmptyHomeGuideIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 124,
+      height: 124,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Container(
+            width: 98,
+            height: 98,
+            decoration: const BoxDecoration(
+              color: Color(0xFFF0F0EE),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const Positioned(
+            left: 38,
+            top: 38,
+            child: Icon(
+              Icons.camera_alt_outlined,
+              color: Color(0xFF777774),
+              size: 46,
+            ),
+          ),
+          const Positioned(
+            right: 28,
+            bottom: 27,
+            child: Icon(
+              Icons.search_rounded,
+              color: Color(0xFF777774),
+              size: 44,
+            ),
+          ),
+          const Positioned(
+            left: 13,
+            top: 52,
+            child: _EmptyHomeGuideDot(),
+          ),
+          const Positioned(
+            right: 12,
+            top: 38,
+            child: _EmptyHomeGuidePlus(),
+          ),
+          const Positioned(
+            left: 28,
+            bottom: 27,
+            child: _EmptyHomeGuidePlus(),
+          ),
+          const Positioned(
+            right: 20,
+            bottom: 54,
+            child: _EmptyHomeGuideDot(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyHomeGuideDot extends StatelessWidget {
+  const _EmptyHomeGuideDot();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 4,
+      height: 4,
+      decoration: const BoxDecoration(
+        color: Color(0xFFB7B7B4),
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+}
+
+class _EmptyHomeGuidePlus extends StatelessWidget {
+  const _EmptyHomeGuidePlus();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Text(
+      '+',
+      style: TextStyle(
+        color: Color(0xFFB7B7B4),
+        fontSize: 22,
+        height: 1,
+        fontWeight: FontWeight.w300,
+      ),
+    );
+  }
+}
+
+class EmptyHomeGuideChip extends StatelessWidget {
+  const EmptyHomeGuideChip({
+    required this.recommendation,
+    required this.onTap,
+    super.key,
+  });
+
+  final EmptyHomeGuideRecommendation recommendation;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: _SoftCommerceTheme.surface,
+      borderRadius: BorderRadius.circular(28),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(28),
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 58),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: const Color(0xFFE2E2DF)),
+            color: _SoftCommerceTheme.surface,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                recommendation.icon,
+                size: 22,
+                color: const Color(0xFF5F5F5B),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    recommendation.label,
+                    maxLines: 1,
+                    style: const TextStyle(
+                      color: Color(0xFF282825),
+                      fontSize: 15,
+                      height: 21 / 15,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class EmptyHomeGuideExampleCard extends StatelessWidget {
+  const EmptyHomeGuideExampleCard({
+    required this.prompt,
+    super.key,
+  });
+
+  final String prompt;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 20),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8F8F6),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE8E8E5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.lightbulb_outline_rounded,
+                color: Color(0xFF8A8A86),
+                size: 21,
+              ),
+              SizedBox(width: 8),
+              Text(
+                '试试这样问',
+                style: TextStyle(
+                  color: Color(0xFF7A7A76),
+                  fontSize: 14,
+                  height: 20 / 14,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 13),
+          Text(
+            '“ $prompt ”',
+            style: const TextStyle(
+              color: _SoftCommerceTheme.ink,
+              fontSize: 17,
+              height: 25 / 17,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 0,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class FigmaHomeHeader extends StatelessWidget {
   const FigmaHomeHeader({required this.onMenuPressed, super.key});
 
@@ -4162,7 +4845,7 @@ class FigmaHomeHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return FigmaChatHeader(
-      subtitle: '拍照或描述需求，帮您寻找商品',
+      subtitle: '',
       isOnline: backendEnabled,
       isLoading: false,
       cartCount: 0,
@@ -4493,6 +5176,7 @@ class FigmaChatHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
+    final hasSubtitle = subtitle.trim().isNotEmpty;
     return ClipRect(
       child: BackdropFilter(
         filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
@@ -4532,19 +5216,21 @@ class FigmaChatHeader extends StatelessWidget {
                         letterSpacing: 0,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFF7A7A76),
-                        fontSize: 11,
-                        height: 15 / 11,
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: 0,
+                    if (hasSubtitle) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF7A7A76),
+                          fontSize: 11,
+                          height: 15 / 11,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -5622,6 +6308,7 @@ class FigmaResultsPage extends StatefulWidget {
     this.initialPrompt = '',
     this.remoteSessionId,
     this.remoteCandidates,
+    this.initialSubjectSelection,
     this.pendingRemoteSession,
     this.playInitialRevealAnimation = true,
     this.onConversationUpdate,
@@ -5632,6 +6319,7 @@ class FigmaResultsPage extends StatefulWidget {
   final String initialPrompt;
   final String? remoteSessionId;
   final List<DemoCandidate>? remoteCandidates;
+  final RecognitionImageSelection? initialSubjectSelection;
   final Future<RemoteSessionDraft?>? pendingRemoteSession;
   final bool playInitialRevealAnimation;
   final ValueChanged<FigmaResultConversationUpdate>? onConversationUpdate;
@@ -5693,6 +6381,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   Rect? _activeDetailOriginRect;
   ui.Image? _activeDetailFrontSnapshot;
   bool _activeDetailShowsTrendOutfit = false;
+  late RecognitionImageSelection _subjectSelection;
   FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
   BackendProductProfile? _productProfile;
   ProductSearchPipelineMode _searchPipelineMode =
@@ -5708,6 +6397,8 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     _promptController = TextEditingController();
     _scrollController = ScrollController()..addListener(_onScroll);
     _sessionId = widget.remoteSessionId ?? _sessionId;
+    _subjectSelection =
+        widget.initialSubjectSelection ?? _defaultFigmaSubjectSelection;
     _searchPipelineMode = requirementSubmitter.searchPipelineMode;
     sessionShoppingCartStore.addListener(_handleCartStoreChanged);
     unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
@@ -5948,26 +6639,17 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     await _runCandidateReveal(nextItems, isMore: true);
   }
 
-  Future<void> _adjustSubjectSelection() async {
+  Future<void> _adjustSubjectSelection(
+    RecognitionImageSelection selection,
+  ) async {
     if (_adjustingSubject ||
         widget.imageFile == null ||
         _sessionId.startsWith('LOCAL-')) {
       return;
     }
 
-    final selection =
-        await Navigator.of(context).push<RecognitionImageSelection>(
-      PageRouteBuilder<RecognitionImageSelection>(
-        transitionDuration: const Duration(milliseconds: 260),
-        pageBuilder: (_, animation, __) => FadeTransition(
-          opacity: animation,
-          child: ProductSubjectSelectionPage(imageFile: widget.imageFile!),
-        ),
-      ),
-    );
-    if (!mounted || selection == null) return;
-
     setState(() {
+      _subjectSelection = selection;
       _adjustingSubject = true;
       _waitingForRemote = true;
       _searchStage = FigmaResultSearchStage.searching;
@@ -6576,12 +7258,8 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   }) async {
     RecognitionImageSelection? selection;
     if (requireSubjectSelection) {
-      selection = await openProductSubjectSelection(
-        context,
-        sourceFile,
-        transitionDuration: const Duration(milliseconds: 260),
-      );
-      if (!mounted || selection == null) return;
+      selection = await _defaultSubjectSelectionForImage(sourceFile);
+      if (!mounted) return;
     }
 
     final compressedImage = await RecognitionImageCompressor.compress(
@@ -6609,6 +7287,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           opacity: animation,
           child: FigmaResultsPage(
             imageFile: imageFile,
+            initialSubjectSelection: selection,
             pendingRemoteSession: pendingRemoteSession,
             onConversationUpdate: widget.onConversationUpdate,
           ),
@@ -7030,18 +7709,30 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
               ),
             ],
           ),
-          if (widget.imageFile != null && !_sessionId.startsWith('LOCAL-'))
+          if (hasImageContext)
             Positioned(
-              right: 20,
-              top: MediaQuery.of(context).padding.top + 12,
-              child: FigmaAdjustSelectionButton(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: heroHeight,
+              child: FigmaSubjectSelectionOverlay(
+                imageFile: widget.imageFile!,
+                selection: _subjectSelection,
                 isAdjusting: _adjustingSubject,
-                onTap: _adjustSubjectSelection,
+                enabled: !_waitingForRemote &&
+                    !_adjustingSubject &&
+                    !_sessionId.startsWith('LOCAL-'),
+                onSelectionChanged: (selection) {
+                  setState(() => _subjectSelection = selection);
+                },
+                onSelectionSubmitted: (selection) {
+                  unawaited(_adjustSubjectSelection(selection));
+                },
               ),
             ),
           if (!_sessionId.startsWith('LOCAL-'))
             Positioned(
-              right: widget.imageFile != null ? 140 : 20,
+              right: 20,
               top: MediaQuery.of(context).padding.top + 12,
               child: ListenableBuilder(
                 listenable: sessionShoppingCartStore,
@@ -7091,7 +7782,6 @@ class FigmaResultHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
     final heroHeight = figmaResultHeroHeight(context);
     return SizedBox(
       height: heroHeight,
@@ -7128,13 +7818,6 @@ class FigmaResultHero extends StatelessWidget {
                   fontWeight: FontWeight.w900,
                 ),
               ),
-            ),
-            Positioned(
-              left: width * 0.25,
-              top: heroHeight * 0.25,
-              width: width * 0.50,
-              height: heroHeight * 0.50,
-              child: const FigmaSelectionBox(),
             ),
           ],
         ),
@@ -7253,50 +7936,311 @@ double figmaResultHeroHeight(BuildContext context) {
   return max(560.0, min(size.height * 0.904, size.width * 769.59 / 390));
 }
 
-class FigmaSelectionBox extends StatelessWidget {
-  const FigmaSelectionBox({super.key});
+class FigmaSubjectSelectionOverlay extends StatefulWidget {
+  const FigmaSubjectSelectionOverlay({
+    required this.imageFile,
+    required this.selection,
+    required this.enabled,
+    required this.isAdjusting,
+    required this.onSelectionChanged,
+    required this.onSelectionSubmitted,
+    super.key,
+  });
+
+  final File imageFile;
+  final RecognitionImageSelection selection;
+  final bool enabled;
+  final bool isAdjusting;
+  final ValueChanged<RecognitionImageSelection> onSelectionChanged;
+  final ValueChanged<RecognitionImageSelection> onSelectionSubmitted;
+
+  @override
+  State<FigmaSubjectSelectionOverlay> createState() =>
+      _FigmaSubjectSelectionOverlayState();
+}
+
+class _FigmaSubjectSelectionOverlayState
+    extends State<FigmaSubjectSelectionOverlay> {
+  Size? _imageSize;
+  RecognitionImageSelection? _latestSelection;
+
+  RecognitionImageSelection get _activeSelection =>
+      _latestSelection ?? widget.selection;
+
+  @override
+  void initState() {
+    super.initState();
+    _latestSelection = widget.selection;
+    unawaited(_loadImageSize());
+  }
+
+  @override
+  void didUpdateWidget(covariant FigmaSubjectSelectionOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _latestSelection = widget.selection;
+    if (oldWidget.imageFile.path != widget.imageFile.path) {
+      _imageSize = null;
+      unawaited(_loadImageSize());
+    }
+  }
+
+  Future<void> _loadImageSize() async {
+    final path = widget.imageFile.path;
+    ui.Codec? codec;
+    ui.Image? image;
+    try {
+      final bytes = await widget.imageFile.readAsBytes();
+      codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      image = frame.image;
+      if (!mounted || widget.imageFile.path != path) return;
+      final imageSize = Size(image.width.toDouble(), image.height.toDouble());
+      setState(() {
+        _imageSize = imageSize;
+      });
+    } catch (_) {
+      if (!mounted || widget.imageFile.path != path) return;
+      setState(() => _imageSize = const Size(3, 4));
+    } finally {
+      image?.dispose();
+      codec?.dispose();
+    }
+  }
+
+  Rect _imageRectFor(Size boxSize) {
+    final imageSize = _imageSize ?? const Size(3, 4);
+    final fitted = applyBoxFit(BoxFit.cover, imageSize, boxSize);
+    return Alignment.center.inscribe(fitted.destination, Offset.zero & boxSize);
+  }
+
+  Rect _selectionRectFor(Rect imageRect) {
+    final selection = _rectFromRecognitionSelection(_activeSelection);
+    return Rect.fromLTWH(
+      imageRect.left + selection.left * imageRect.width,
+      imageRect.top + selection.top * imageRect.height,
+      selection.width * imageRect.width,
+      selection.height * imageRect.height,
+    );
+  }
+
+  void _moveSelection(DragUpdateDetails details, Rect imageRect) {
+    if (!widget.enabled || imageRect.width <= 0 || imageRect.height <= 0) {
+      return;
+    }
+    final selection = _rectFromRecognitionSelection(_activeSelection);
+    final nextLeft = (selection.left + details.delta.dx / imageRect.width)
+        .clamp(0.0, 1.0 - selection.width)
+        .toDouble();
+    final nextTop = (selection.top + details.delta.dy / imageRect.height)
+        .clamp(0.0, 1.0 - selection.height)
+        .toDouble();
+    _emitSelection(
+      Rect.fromLTWH(nextLeft, nextTop, selection.width, selection.height),
+    );
+  }
+
+  void _resizeSelection(
+    DragUpdateDetails details,
+    Rect imageRect,
+    _SelectionHandle handle,
+  ) {
+    if (!widget.enabled || imageRect.width <= 0 || imageRect.height <= 0) {
+      return;
+    }
+    final dx = details.delta.dx / imageRect.width;
+    final dy = details.delta.dy / imageRect.height;
+    final selection = _rectFromRecognitionSelection(_activeSelection);
+    var left = selection.left;
+    var top = selection.top;
+    var right = selection.right;
+    var bottom = selection.bottom;
+
+    switch (handle) {
+      case _SelectionHandle.topLeft:
+        left += dx;
+        top += dy;
+      case _SelectionHandle.topRight:
+        right += dx;
+        top += dy;
+      case _SelectionHandle.bottomLeft:
+        left += dx;
+        bottom += dy;
+      case _SelectionHandle.bottomRight:
+        right += dx;
+        bottom += dy;
+      case _SelectionHandle.top:
+        top += dy;
+      case _SelectionHandle.right:
+        right += dx;
+      case _SelectionHandle.bottom:
+        bottom += dy;
+      case _SelectionHandle.left:
+        left += dx;
+    }
+
+    left = left.clamp(0.0, 1.0).toDouble();
+    top = top.clamp(0.0, 1.0).toDouble();
+    right = right.clamp(0.0, 1.0).toDouble();
+    bottom = bottom.clamp(0.0, 1.0).toDouble();
+
+    if (right - left < _minSubjectSelectionSize) {
+      if (_isLeftHandle(handle)) {
+        left = (right - _minSubjectSelectionSize).clamp(0.0, 1.0).toDouble();
+      } else {
+        right = (left + _minSubjectSelectionSize).clamp(0.0, 1.0).toDouble();
+      }
+    }
+    if (bottom - top < _minSubjectSelectionSize) {
+      if (_isTopHandle(handle)) {
+        top = (bottom - _minSubjectSelectionSize).clamp(0.0, 1.0).toDouble();
+      } else {
+        bottom = (top + _minSubjectSelectionSize).clamp(0.0, 1.0).toDouble();
+      }
+    }
+
+    _emitSelection(Rect.fromLTRB(left, top, right, bottom));
+  }
+
+  bool _isLeftHandle(_SelectionHandle handle) {
+    return handle == _SelectionHandle.topLeft ||
+        handle == _SelectionHandle.bottomLeft ||
+        handle == _SelectionHandle.left;
+  }
+
+  bool _isTopHandle(_SelectionHandle handle) {
+    return handle == _SelectionHandle.topLeft ||
+        handle == _SelectionHandle.topRight ||
+        handle == _SelectionHandle.top;
+  }
+
+  void _emitSelection(Rect rect) {
+    final selection = _recognitionSelectionFromRect(rect);
+    setState(() => _latestSelection = selection);
+    widget.onSelectionChanged(selection);
+  }
+
+  void _submitSelection() {
+    if (!widget.enabled) return;
+    widget.onSelectionSubmitted(_activeSelection);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Container(
-          decoration: BoxDecoration(
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.90),
-              width: 2,
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final boxSize = constraints.biggest;
+          final imageRect = _imageRectFor(boxSize);
+          final selectionRect = _selectionRectFor(imageRect);
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fromRect(
+                rect: selectionRect,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onPanUpdate: widget.enabled
+                      ? (details) => _moveSelection(details, imageRect)
+                      : null,
+                  onPanEnd: widget.enabled ? (_) => _submitSelection() : null,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.90),
+                        width: 2,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                      color: Colors.white.withValues(alpha: 0.10),
+                    ),
+                  ),
+                ),
+              ),
+              ..._buildHandles(imageRect, selectionRect),
+              if (widget.isAdjusting)
+                Positioned(
+                  left: selectionRect.center.dx - 12,
+                  top: selectionRect.center.dy - 12,
+                  width: 24,
+                  height: 24,
+                  child: const CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    color: Colors.white,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  List<Widget> _buildHandles(Rect imageRect, Rect selectionRect) {
+    const size = 44.0;
+    return [
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.left, selectionRect.top),
+        _SelectionHandle.topLeft,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.right, selectionRect.top),
+        _SelectionHandle.topRight,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.left, selectionRect.bottom),
+        _SelectionHandle.bottomLeft,
+        size,
+      ),
+      _buildHandle(
+        imageRect,
+        Offset(selectionRect.right, selectionRect.bottom),
+        _SelectionHandle.bottomRight,
+        size,
+      ),
+    ];
+  }
+
+  Widget _buildHandle(
+    Rect imageRect,
+    Offset center,
+    _SelectionHandle handle,
+    double size,
+  ) {
+    return Positioned(
+      left: center.dx - size / 2,
+      top: center.dy - size / 2,
+      width: size,
+      height: size,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onPanUpdate: widget.enabled
+            ? (details) => _resizeSelection(details, imageRect, handle)
+            : null,
+        onPanEnd: widget.enabled ? (_) => _submitSelection() : null,
+        child: Center(
+          child: Container(
+            width: 16,
+            height: 16,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFFE6E6E6)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.20),
+                  blurRadius: 4,
+                  offset: const Offset(0, 2),
+                ),
+              ],
             ),
-            borderRadius: BorderRadius.circular(12),
-            color: Colors.white.withValues(alpha: 0.10),
           ),
         ),
-        for (final alignment in const [
-          Alignment.topLeft,
-          Alignment.topRight,
-          Alignment.bottomLeft,
-          Alignment.bottomRight,
-        ])
-          Align(
-            alignment: alignment,
-            child: Container(
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFE6E6E6)),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.20),
-                    blurRadius: 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-            ),
-          ),
-      ],
+      ),
     );
   }
 }
@@ -13601,11 +14545,8 @@ class _AuroraHomePageState extends State<AuroraHomePage> {
   }) async {
     RecognitionImageSelection? selection;
     if (requireSubjectSelection) {
-      selection = await openProductSubjectSelection(
-        context,
-        sourceFile,
-      );
-      if (!mounted || selection == null) return;
+      selection = await _defaultSubjectSelectionForImage(sourceFile);
+      if (!mounted) return;
     }
 
     final compressedImage = await RecognitionImageCompressor.compress(

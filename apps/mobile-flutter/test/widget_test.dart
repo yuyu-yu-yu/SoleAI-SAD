@@ -7,6 +7,9 @@ void main() {
     await tester.pumpWidget(const ShoppingAssistantApp());
 
     expect(find.text('SoleAI'), findsWidgets);
+    expect(find.text('拍照或描述需求，帮您寻找商品'), findsNothing);
+    expect(find.text('今天想找什么？'), findsOneWidget);
+    expect(find.text('拍鞋找同款'), findsOneWidget);
     expect(find.text('历史最低价'), findsNothing);
     expect(find.text('降价提醒'), findsNothing);
     expect(
@@ -16,7 +19,7 @@ void main() {
             (widget.icon == Icons.camera_alt ||
                 widget.icon == Icons.camera_alt_outlined),
       ),
-      findsOneWidget,
+      findsWidgets,
     );
     expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
   });
