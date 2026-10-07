@@ -76,7 +76,8 @@ interface PriceStats {
 const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
 const RELEVANCE_PRICE_TIE_THRESHOLD = 0.1;
-const SEARCH_RESULT_POLICY_VERSION = "brand_scoped_ann_v2_min_score_v1";
+const SEARCH_RESULT_POLICY_VERSION =
+  "brand_scoped_ann_v3_profile_tag_scope_v1";
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -207,6 +208,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
             this.fusionKey(candidate.product.id, candidate.styleId),
           ),
       )
+      .filter((candidate) =>
+        this.passesProfileCandidate(candidate, profile, filters),
+      )
       .sort(
         (a, b) => b.initialScore - a.initialScore || b.annScore - a.annScore,
       )
@@ -296,6 +300,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
           !excludedKeys.has(
             this.fusionKey(candidate.product.id, candidate.styleId),
           ),
+      )
+      .filter((candidate) =>
+        this.passesProfileCandidate(candidate, profile, filters),
       )
       .sort((a, b) => b.initialScore - a.initialScore)
       .slice(0, Math.max(resultLimit, this.annTopK()));
@@ -583,6 +590,27 @@ export class LocalProductSearchProviderService implements SearchProvider {
       },
       coverImageUrl: await this.resolveProductImageUrl(candidate.product),
     };
+  }
+
+  private passesProfileCandidate(
+    candidate: RecallCandidate,
+    profile: ProductProfileResult,
+    filters: Record<string, unknown>,
+  ) {
+    const constraints = this.asRecord(filters.profileSearchConstraints);
+    const brand =
+      this.toString(filters.brand) ??
+      this.toString(constraints.brand) ??
+      this.toString(profile.brand);
+    if (
+      brand &&
+      !this.productMatchesBrandScope(candidate.product, brand, true)
+    ) {
+      return false;
+    }
+
+    if (filters.requireProfileTagMatch !== true) return true;
+    return candidate.tagMatchScore > 0 || Boolean(brand);
   }
 
   private applyUserFilters(
@@ -1059,12 +1087,14 @@ export class LocalProductSearchProviderService implements SearchProvider {
     brand: string,
     strict: boolean,
   ) {
-    if (!this.matchBrand(product.brand, brand)) return false;
-    if (!strict) return true;
-
     const expectedBrand = this.normalizeBrand(brand);
     if (!expectedBrand) return false;
     const titleBrands = this.detectKnownBrands(product.title);
+    const productBrandMatches = this.matchBrand(product.brand, brand);
+    const titleBrandMatches = titleBrands.has(expectedBrand);
+    if (!productBrandMatches && !titleBrandMatches) return false;
+    if (!strict) return true;
+
     return (
       titleBrands.size === 0 ||
       (titleBrands.size === 1 && titleBrands.has(expectedBrand))

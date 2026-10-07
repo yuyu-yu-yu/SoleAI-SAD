@@ -1226,28 +1226,43 @@ export class SessionsService {
       profilePromise: input.profilePromise,
       queryImageUrl: input.queryImageUrl,
     });
-    const keywords =
-      profile.keywords.length > 0
-        ? profile.keywords
-        : productCategoryKeywords(profile.category);
-    const searchFilter = this.withProfileSearchConstraints(
-      input.filters,
-      profile,
-    );
-    Object.assign(input.filters, searchFilter);
+    const runSearch = (resolvedProfile: ProductProfileResult) => {
+      const keywords =
+        resolvedProfile.keywords.length > 0
+          ? resolvedProfile.keywords
+          : productCategoryKeywords(resolvedProfile.category);
+      const searchFilter = this.withProfileSearchConstraints(
+        input.filters,
+        resolvedProfile,
+      );
+      Object.assign(input.filters, searchFilter);
 
-    return this.searchShoesWithFallback({
-      keywords,
-      profile: {
-        ...profile,
+      return this.searchShoesWithFallback({
         keywords,
-      },
-      assetId: input.asset.id,
-      queryEmbedding: input.queryEmbedding,
-      queryImageUrl: input.queryImageUrl,
-      filters: searchFilter,
-      embeddingKind: "visual",
-    });
+        profile: {
+          ...resolvedProfile,
+          keywords,
+        },
+        assetId: input.asset.id,
+        queryEmbedding: input.queryEmbedding,
+        queryImageUrl: input.queryImageUrl,
+        filters: searchFilter,
+        embeddingKind: "visual",
+      });
+    };
+
+    const searchResult = await runSearch(profile);
+    if (this.hasLightweightSearchSignals(profile)) return searchResult;
+
+    const readyProfile = await this.waitForDetailedProfile(
+      input.sessionId,
+      this.lightweightProfilePostSearchWaitMs(),
+    );
+    if (!readyProfile || !this.hasLightweightSearchSignals(readyProfile)) {
+      return searchResult;
+    }
+
+    return runSearch(readyProfile);
   }
 
   private async identifyLightweightProfileOrPending(input: {
@@ -1614,7 +1629,9 @@ export class SessionsService {
     const color = this.toString(profile.color ?? profile.colorFamily);
     return {
       ...filters,
-      ...(brand ? { brand } : {}),
+      ...(brand
+        ? { brand, strictBrandScope: true, requireProfileTagMatch: true }
+        : {}),
       ...(shoeType ? { shoeType } : {}),
       profileSearchConstraints: {
         brand: brand ?? null,
@@ -1623,6 +1640,17 @@ export class SessionsService {
         source: "product_profile",
       },
     };
+  }
+
+  private hasLightweightSearchSignals(profile: ProductProfileResult) {
+    return Boolean(
+      this.toString(profile.brand) ||
+        this.toString(profile.modelLine) ||
+        this.toString(profile.colorFamily) ||
+        this.toString(profile.colorway) ||
+        this.toString(profile.shoeType) ||
+        this.toString(profile.color),
+    );
   }
 
   private withResolvedSearchPipelineMode(
@@ -1673,6 +1701,10 @@ export class SessionsService {
     return Number.isFinite(configured) && configured > 0
       ? Math.max(1000, Math.floor(configured))
       : this.initialDetailedProfileWaitMs();
+  }
+
+  private lightweightProfilePostSearchWaitMs() {
+    return 3000;
   }
 
   private detailedProfileTimeoutMs() {

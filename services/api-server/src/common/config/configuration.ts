@@ -88,7 +88,7 @@ export default () => ({
       process.env.SEARCH_INITIAL_DETAILED_PROFILE_WAIT_MS ?? 1500,
     ),
     lightweightProfileWaitMs: Number(
-      process.env.SEARCH_LIGHTWEIGHT_PROFILE_WAIT_MS ?? 12000,
+      process.env.SEARCH_LIGHTWEIGHT_PROFILE_WAIT_MS ?? 25000,
     ),
     detailedProfileTimeoutMs: Number(
       process.env.SEARCH_DETAILED_PROFILE_TIMEOUT_MS ?? 30000,
