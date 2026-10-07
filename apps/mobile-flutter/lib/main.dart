@@ -968,8 +968,14 @@ class RequirementSubmitter {
   final bool backendEnabled;
   final ShoppingApiClient _api;
   String? _lastFailureMessage;
+  ProductSearchPipelineMode searchPipelineMode =
+      ProductSearchPipelineMode.lightTagAnnFusion;
 
   bool get canSyncUserProfile => backendEnabled;
+
+  Map<String, dynamic> get _pipelineFilter => {
+        'searchPipelineMode': searchPipelineMode.apiValue,
+      };
 
   String get lastFailureMessage => _lastFailureMessage ?? '暂时无法连接服务，请稍后重试。';
 
@@ -1034,8 +1040,12 @@ class RequirementSubmitter {
     }
     _clearFailure();
     try {
-      final session = await _api.createTextSession(message: text);
+      final session = await _api.createTextSession(
+        message: text,
+        filters: _pipelineFilter,
+      );
       if (session.sessionId.isEmpty) return null;
+      searchPipelineMode = session.searchPipelineMode;
       final candidates = await _api.getCandidates(session.sessionId);
       return RemoteSessionDraft(
         sessionId: session.sessionId,
@@ -1045,6 +1055,8 @@ class RequirementSubmitter {
         assistantMessage: session.assistantMessage,
         intent: session.intent,
         stateChangingTurn: session.stateChangingTurn,
+        productProfile: session.productProfile,
+        searchPipelineMode: session.searchPipelineMode,
       );
     } catch (error) {
       debugPrint('text session request failed: $error');
@@ -1070,6 +1082,7 @@ class RequirementSubmitter {
       );
       final session = await _api.createSession(
         assetId: asset.assetId,
+        filters: _pipelineFilter,
         initialSubjectSelection: selection == null
             ? null
             : ApiSubjectSelection(
@@ -1080,12 +1093,16 @@ class RequirementSubmitter {
               ),
       );
       if (session.sessionId.isEmpty) return null;
+      searchPipelineMode = session.searchPipelineMode;
       final candidates = await _api.getCandidates(session.sessionId);
       return RemoteSessionDraft(
         sessionId: session.sessionId,
         candidates: _toDemoCandidates(candidates.items),
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
+        productProfile: session.productProfile,
+        detailedProfileStatus: session.detailedProfileStatus,
+        searchPipelineMode: session.searchPipelineMode,
       );
     } catch (error) {
       debugPrint('image session request failed: $error');
@@ -1107,6 +1124,7 @@ class RequirementSubmitter {
           candidates: const [],
           nextCursor: null,
           hasMore: false,
+          productProfile: refine.productProfile,
         );
       }
       final candidates = await _api.getCandidates(sessionId);
@@ -1115,6 +1133,7 @@ class RequirementSubmitter {
         candidates: _toDemoCandidates(candidates.items),
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
+        productProfile: refine.productProfile,
       );
     } catch (error) {
       debugPrint('refine candidates request failed: $error');
@@ -1171,6 +1190,7 @@ class RequirementSubmitter {
       final turn = await _api.submitTurn(
         sessionId: sessionId,
         message: text,
+        filters: _pipelineFilter,
       );
       final candidates = turn.candidates;
       return RemoteCandidatePage(
@@ -1183,6 +1203,35 @@ class RequirementSubmitter {
       );
     } catch (error) {
       debugPrint('turn request failed: $error');
+      _recordFailure(error);
+      return null;
+    }
+  }
+
+  Future<RemoteCandidatePage?> updateProductProfile({
+    required String sessionId,
+    required BackendProductProfile profile,
+  }) async {
+    debugPrint('update product profile $sessionId at $apiBaseUrl');
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    try {
+      final session = await _api.updateProductProfile(
+        sessionId: sessionId,
+        profile: profile,
+        filters: _pipelineFilter,
+      );
+      searchPipelineMode = session.searchPipelineMode;
+      final candidates = await _api.getCandidates(sessionId);
+      return RemoteCandidatePage(
+        candidates: _toDemoCandidates(candidates.items),
+        nextCursor: candidates.nextCursor,
+        hasMore: candidates.hasMore,
+        productProfile: session.productProfile,
+        searchPipelineMode: session.searchPipelineMode,
+        stateChangingTurn: true,
+      );
+    } catch (error) {
+      debugPrint('profile update request failed: $error');
       _recordFailure(error);
       return null;
     }
@@ -1313,8 +1362,8 @@ class RequirementSubmitter {
     debugPrint('fetch session suggestions from $apiBaseUrl: $sessionId');
     if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
     try {
-      final data = await _api.getSuggestions(sessionId);
-      return SoftBackendSuggestionDraft.fromJson(data);
+      final response = await _api.getSuggestions(sessionId);
+      return SoftBackendSuggestionDraft.fromResponse(response);
     } catch (error) {
       debugPrint('session suggestions request failed: $error');
       return null;
@@ -1564,6 +1613,9 @@ class RemoteSessionDraft {
     this.hasMore = true,
     this.assistantMessage,
     this.intent,
+    this.productProfile,
+    this.detailedProfileStatus,
+    this.searchPipelineMode = ProductSearchPipelineMode.lightTagAnnFusion,
     this.stateChangingTurn = true,
   });
 
@@ -1573,6 +1625,9 @@ class RemoteSessionDraft {
   final bool hasMore;
   final String? assistantMessage;
   final String? intent;
+  final BackendProductProfile? productProfile;
+  final String? detailedProfileStatus;
+  final ProductSearchPipelineMode searchPipelineMode;
   final bool stateChangingTurn;
 }
 
@@ -1583,6 +1638,8 @@ class RemoteCandidatePage {
     required this.hasMore,
     this.assistantMessage,
     this.intent,
+    this.productProfile,
+    this.searchPipelineMode = ProductSearchPipelineMode.lightTagAnnFusion,
     this.stateChangingTurn = true,
   });
 
@@ -1591,6 +1648,8 @@ class RemoteCandidatePage {
   final bool hasMore;
   final String? assistantMessage;
   final String? intent;
+  final BackendProductProfile? productProfile;
+  final ProductSearchPipelineMode searchPipelineMode;
   final bool stateChangingTurn;
 }
 
@@ -1600,12 +1659,14 @@ class RemoteRefineResult {
     required this.candidates,
     required this.nextCursor,
     required this.hasMore,
+    this.productProfile,
   });
 
   final String status;
   final List<DemoCandidate> candidates;
   final String? nextCursor;
   final bool hasMore;
+  final BackendProductProfile? productProfile;
 
   bool get isPending => status == 'tag_pending';
   bool get isReady => status == 'ready' || status == 'degraded_ready';
@@ -3079,13 +3140,29 @@ class SoftConversationThread {
 class SoftSuggestionAction {
   const SoftSuggestionAction({
     required this.title,
-    required this.prompt,
+    this.cardId = '',
+    this.prompt = '',
     this.reason,
+    this.subtitle,
+    this.cardType = 'filter',
+    this.actionType = 'submit_turn',
+    this.candidateItemId,
+    this.field,
+    this.filterPatch = const <String, dynamic>{},
   });
 
   final String title;
+  final String cardId;
   final String prompt;
   final String? reason;
+  final String? subtitle;
+  final String cardType;
+  final String actionType;
+  final String? candidateItemId;
+  final String? field;
+  final Map<String, dynamic> filterPatch;
+
+  bool get isSubmitTurn => actionType == 'submit_turn' && prompt.isNotEmpty;
 }
 
 class SoftBackendSuggestionDraft {
@@ -3097,59 +3174,45 @@ class SoftBackendSuggestionDraft {
   final String conclusion;
   final List<SoftSuggestionAction> actions;
 
-  factory SoftBackendSuggestionDraft.fromJson(Map<String, dynamic> json) {
+  factory SoftBackendSuggestionDraft.fromResponse(
+    SuggestionListResponse response,
+  ) {
     final actions = <SoftSuggestionAction>[];
-    for (final option in _list(json['nextRefineOptions'])) {
-      final map = _map(option);
-      final title = map['title']?.toString().trim();
-      final message = map['message']?.toString().trim();
-      if (title == null || title.isEmpty) continue;
+    for (final card in response.cards) {
+      final title = card.title.trim();
+      if (title.isEmpty) continue;
       actions.add(
         SoftSuggestionAction(
           title: title,
-          prompt: message == null || message.isEmpty ? title : message,
+          cardId: card.cardId,
+          prompt: card.action.message?.trim() ?? '',
+          reason: card.reason.trim().isEmpty ? null : card.reason,
+          subtitle: card.subtitle,
+          cardType: card.type,
+          actionType: card.action.type,
+          candidateItemId: card.action.candidateItemId,
+          field: card.action.field,
+          filterPatch: card.action.filterPatch,
         ),
       );
     }
-    for (final card in _list(json['cards'])) {
-      final map = _map(card);
-      final title = map['title']?.toString().trim();
-      if (title == null || title.isEmpty) continue;
-      actions.add(
-        SoftSuggestionAction(
-          title: title,
-          prompt: _promptFromSuggestionCard(map),
-          reason: map['triggerReason']?.toString(),
-        ),
-      );
+    if (actions.isEmpty) {
+      for (final option in response.nextRefineOptions) {
+        final title = option.title.trim();
+        final message = option.message.trim();
+        if (title.isEmpty) continue;
+        actions.add(
+          SoftSuggestionAction(
+            title: title,
+            prompt: message.isEmpty ? title : message,
+          ),
+        );
+      }
     }
     return SoftBackendSuggestionDraft(
-      conclusion: json['recommendationConclusion']?.toString() ?? '',
-      actions: actions.take(4).toList(growable: false),
+      conclusion: response.recommendationConclusion,
+      actions: actions.take(6).toList(growable: false),
     );
-  }
-
-  static String _promptFromSuggestionCard(Map<String, dynamic> card) {
-    final payload = _map(card['payload']);
-    if (payload['stockOnly'] == true) return '只看有货';
-    final shopType = payload['shopType']?.toString();
-    if (shopType == 'flagship') return '只看旗舰店';
-    final priceMax = payload['priceMax'] ?? payload['maxPrice'];
-    if (priceMax != null) return '$priceMax以内';
-    return card['title']?.toString() ?? '继续筛选';
-  }
-
-  static List<dynamic> _list(dynamic value) {
-    if (value is List) return value;
-    return const [];
-  }
-
-  static Map<String, dynamic> _map(dynamic value) {
-    if (value is Map<String, dynamic>) return value;
-    if (value is Map) {
-      return value.map((key, item) => MapEntry(key.toString(), item));
-    }
-    return const {};
   }
 }
 
@@ -5615,6 +5678,8 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       <String, FigmaProductDetailData>{};
   final Set<String> _candidateDetailPrefetching = <String>{};
   final List<DemoCandidate> _shortlistPool = [];
+  SoftBackendSuggestionDraft? _backendSuggestion;
+  String? _loadingSuggestionCardId;
   String _sessionId = 'LOCAL-FIGMA-RESULTS';
   String? _nextCursor;
   bool _hasMoreCandidates = true;
@@ -5622,6 +5687,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   bool _loadingMoreCandidates = false;
   bool _adjustingSubject = false;
   bool _refiningCandidates = false;
+  bool _savingProductProfile = false;
   bool _isListening = false;
   bool _isPicking = false;
   DemoCandidate? _activeDetailCandidate;
@@ -5629,6 +5695,9 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   ui.Image? _activeDetailFrontSnapshot;
   bool _activeDetailShowsTrendOutfit = false;
   FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
+  BackendProductProfile? _productProfile;
+  ProductSearchPipelineMode _searchPipelineMode =
+      ProductSearchPipelineMode.lightTagAnnFusion;
   String _statusPlatform = '';
   String? _remoteFailureMessage;
   int _searchRunId = 0;
@@ -5640,6 +5709,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     _promptController = TextEditingController();
     _scrollController = ScrollController()..addListener(_onScroll);
     _sessionId = widget.remoteSessionId ?? _sessionId;
+    _searchPipelineMode = requirementSubmitter.searchPipelineMode;
     sessionShoppingCartStore.addListener(_handleCartStoreChanged);
     unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5655,6 +5725,9 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         !_waitingForRemote &&
         !widget.playInitialRevealAnimation) {
       _showCandidatesImmediately(_candidates, resetKeys: true);
+    }
+    if (!_sessionId.startsWith('LOCAL-') && _candidates.isNotEmpty) {
+      unawaited(_loadBackendSuggestions());
     }
     _loadPendingRemoteSession();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5684,6 +5757,9 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     if (pending == null) return;
     final remote = await pending;
     final remoteCandidates = remote?.candidates ?? const <DemoCandidate>[];
+    final shouldAutoRefine = remote != null &&
+        (remote.detailedProfileStatus == 'pending' ||
+            remote.detailedProfileStatus == 'running');
     if (remote == null) {
       final failureMessage = requirementSubmitter.lastFailureMessage;
       widget.onConversationUpdate?.call(
@@ -5715,8 +5791,15 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _sessionId = remote.sessionId;
         _nextCursor = remote.nextCursor;
         _hasMoreCandidates = remote.hasMore;
+        _productProfile = remote.productProfile ?? _productProfile;
+        _searchPipelineMode = remote.searchPipelineMode;
         if (remoteCandidates.isNotEmpty) {
           _candidates = remoteCandidates;
+        } else {
+          _searchStage = FigmaResultSearchStage.complete;
+          _displayedCandidates = const [];
+          _revealedCandidateIds.clear();
+          _hasMoreCandidates = false;
         }
       } else {
         _remoteFailureMessage = requirementSubmitter.lastFailureMessage;
@@ -5727,6 +5810,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     if (remote != null) {
       unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
       _retainShortlistForCandidates();
+      unawaited(_loadBackendSuggestions());
     }
     if (remoteCandidates.isNotEmpty) {
       if (widget.playInitialRevealAnimation) {
@@ -5747,6 +5831,63 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       );
       return;
     }
+    if (shouldAutoRefine) {
+      unawaited(_pollForDetailedProfileAndRefresh());
+    }
+  }
+
+  Future<void> _pollForDetailedProfileAndRefresh() async {
+    if (_refiningCandidates ||
+        _waitingForRemote ||
+        _sessionId.startsWith('LOCAL-')) {
+      return;
+    }
+    setState(() {
+      _refiningCandidates = true;
+      _waitingForRemote = true;
+      _searchStage = FigmaResultSearchStage.searching;
+      _statusPlatform = '';
+      _candidates = const [];
+      _displayedCandidates = const [];
+      _revealedCandidateIds.clear();
+      _hasMoreCandidates = false;
+    });
+
+    RemoteRefineResult? readyResult;
+    for (var attempt = 0; attempt < 20 && mounted; attempt += 1) {
+      final result = await requirementSubmitter.refineCandidates(
+        sessionId: _sessionId,
+      );
+      if (result?.isReady == true) {
+        readyResult = result;
+        break;
+      }
+      if (result?.isFailed == true) break;
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    if (!mounted) return;
+
+    setState(() {
+      _refiningCandidates = false;
+      _waitingForRemote = false;
+      _searchStage = FigmaResultSearchStage.complete;
+      if (readyResult != null) {
+        _productProfile = readyResult.productProfile ?? _productProfile;
+        _nextCursor = readyResult.nextCursor;
+        _hasMoreCandidates = readyResult.hasMore;
+        _candidates = readyResult.candidates;
+        if (readyResult.candidates.isEmpty) {
+          _displayedCandidates = const [];
+          _revealedCandidateIds.clear();
+        }
+      }
+    });
+    if (readyResult == null) return;
+    if (readyResult.candidates.isNotEmpty) {
+      _retainShortlistForCandidates();
+      await _runCandidateReveal(readyResult.candidates, isMore: false);
+    }
+    unawaited(_loadBackendSuggestions());
   }
 
   void _handleCartStoreChanged() {
@@ -5851,6 +5992,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     } else {
       setState(() => _searchStage = FigmaResultSearchStage.complete);
     }
+    unawaited(_loadBackendSuggestions());
   }
 
   // ignore: unused_element
@@ -5923,10 +6065,13 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _refiningCandidates = false;
       _waitingForRemote = false;
+      _productProfile = result.productProfile ?? _productProfile;
       _nextCursor = result.nextCursor;
       _hasMoreCandidates = result.hasMore;
-      if (result.candidates.isNotEmpty) {
-        _candidates = result.candidates;
+      _candidates = result.candidates;
+      if (result.candidates.isEmpty) {
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
       }
     });
     if (result.candidates.isNotEmpty) {
@@ -5934,6 +6079,95 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
     if (result.candidates.isNotEmpty) {
       await _runCandidateReveal(result.candidates, isMore: false);
+    } else {
+      setState(() => _searchStage = FigmaResultSearchStage.complete);
+    }
+    unawaited(_loadBackendSuggestions());
+  }
+
+  Future<void> _loadBackendSuggestions() async {
+    if (_sessionId.startsWith('LOCAL-')) return;
+    final suggestions = await requirementSubmitter.fetchSessionSuggestions(
+      _sessionId,
+    );
+    if (!mounted || suggestions == null) return;
+    setState(() => _backendSuggestion = suggestions);
+  }
+
+  Future<void> _editProductProfile() async {
+    final profile = _productProfile;
+    if (profile == null || _sessionId.startsWith('LOCAL-')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('识别标签还没有准备好'),
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    final updated = await showModalBottomSheet<BackendProductProfile>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => ProductProfileEditSheet(profile: profile),
+    );
+    if (!mounted || updated == null) return;
+    await _saveProductProfile(updated);
+  }
+
+  Future<void> _setPipelineMode(ProductSearchPipelineMode mode) async {
+    if (_searchPipelineMode == mode || _savingProductProfile) return;
+    requirementSubmitter.searchPipelineMode = mode;
+    setState(() => _searchPipelineMode = mode);
+    final profile = _productProfile;
+    if (profile != null && !_sessionId.startsWith('LOCAL-')) {
+      await _saveProductProfile(profile);
+    }
+  }
+
+  Future<void> _saveProductProfile(BackendProductProfile profile) async {
+    if (_savingProductProfile || _sessionId.startsWith('LOCAL-')) return;
+    setState(() {
+      _savingProductProfile = true;
+      _waitingForRemote = true;
+      _searchStage = FigmaResultSearchStage.searching;
+      _statusPlatform = '';
+    });
+    final page = await requirementSubmitter.updateProductProfile(
+      sessionId: _sessionId,
+      profile: profile,
+    );
+    if (!mounted) return;
+    if (page == null) {
+      setState(() {
+        _savingProductProfile = false;
+        _waitingForRemote = false;
+        _searchStage = FigmaResultSearchStage.complete;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(requirementSubmitter.lastFailureMessage),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _savingProductProfile = false;
+      _waitingForRemote = false;
+      _searchPipelineMode = page.searchPipelineMode;
+      _productProfile = page.productProfile ?? profile;
+      _nextCursor = page.nextCursor;
+      _hasMoreCandidates = page.hasMore;
+      if (page.candidates.isNotEmpty) {
+        _candidates = page.candidates;
+      }
+    });
+    if (page.candidates.isNotEmpty) {
+      _retainShortlistForCandidates();
+      await _runCandidateReveal(page.candidates, isMore: false);
     } else {
       setState(() => _searchStage = FigmaResultSearchStage.complete);
     }
@@ -6090,6 +6324,10 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       return '图片搜索失败';
     }
     if (_refiningCandidates) return '正在进行更精准匹配';
+    if (_searchStage == FigmaResultSearchStage.complete &&
+        _displayedCandidates.isEmpty) {
+      return '暂未找到匹配商品';
+    }
     return switch (_searchStage) {
       FigmaResultSearchStage.searching =>
         _statusPlatform.isEmpty ? '正在搜索商品' : '正在搜索$_statusPlatform',
@@ -6104,11 +6342,11 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
 
   bool get _resultStatusBusy => _searchStage != FigmaResultSearchStage.complete;
 
-  Future<void> _submitPrompt() async {
+  Future<void> _submitPrompt([String? quickPrompt]) async {
     if (_waitingForRemote || _refiningCandidates || _loadingMoreCandidates) {
       return;
     }
-    final prompt = _promptController.text.trim();
+    final prompt = (quickPrompt ?? _promptController.text).trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
     _collectCardsForShuffle();
@@ -6183,6 +6421,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
     if (!remote.stateChangingTurn) {
       _restoreDisplayedCardsAfterNoChange();
+      unawaited(_loadBackendSuggestions());
       return;
     }
     setState(() {
@@ -6200,6 +6439,91 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     } else {
       _restoreDisplayedCardsAfterNoChange();
     }
+    unawaited(_loadBackendSuggestions());
+  }
+
+  Future<void> _executeSuggestionAction(SoftSuggestionAction action) async {
+    if (_loadingSuggestionCardId != null || _waitingForRemote) return;
+    final loadingKey = action.cardId.isNotEmpty ? action.cardId : action.title;
+    setState(() => _loadingSuggestionCardId = loadingKey);
+    try {
+      switch (action.actionType) {
+        case 'submit_turn':
+          if (action.prompt.isNotEmpty) {
+            await _submitPrompt(action.prompt);
+          }
+          break;
+        case 'open_price_history':
+        case 'open_candidate_detail':
+          _openCandidateFromSuggestion(action, showTrendOutfit: false);
+          break;
+        case 'open_trend_outfit':
+          _openCandidateFromSuggestion(action, showTrendOutfit: true);
+          break;
+        case 'open_filter_sheet':
+          await _openSuggestionFilterSheet(action);
+          break;
+        default:
+          if (action.prompt.isNotEmpty) {
+            await _submitPrompt(action.prompt);
+          }
+          break;
+      }
+    } finally {
+      if (mounted) setState(() => _loadingSuggestionCardId = null);
+    }
+  }
+
+  void _openCandidateFromSuggestion(
+    SoftSuggestionAction action, {
+    required bool showTrendOutfit,
+  }) {
+    final candidate = _candidateById(action.candidateItemId) ??
+        (_displayedCandidates.isNotEmpty ? _displayedCandidates.first : null) ??
+        (_candidates.isNotEmpty ? _candidates.first : null);
+    if (candidate == null) return;
+    final size = MediaQuery.sizeOf(context);
+    unawaited(
+      _openCandidate(
+        candidate,
+        Rect.fromCenter(
+          center: Offset(size.width / 2, size.height / 2),
+          width: min(size.width * 0.72, 260),
+          height: min(size.height * 0.46, 380),
+        ),
+        null,
+        showTrendOutfit: showTrendOutfit,
+      ),
+    );
+  }
+
+  DemoCandidate? _candidateById(String? candidateItemId) {
+    if (candidateItemId == null || candidateItemId.isEmpty) return null;
+    for (final candidate in [..._displayedCandidates, ..._candidates]) {
+      if (candidate.candidateItemId == candidateItemId) return candidate;
+    }
+    return null;
+  }
+
+  Future<void> _openSuggestionFilterSheet(SoftSuggestionAction action) async {
+    final field = action.field;
+    if (field == 'size') {
+      final size = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        builder: (context) => const FigmaSuggestionSizeSheet(),
+      );
+      if (!mounted || size == null || size.isEmpty) return;
+      await _submitPrompt('只看$size码');
+      return;
+    }
+    if (action.prompt.isNotEmpty) {
+      await _submitPrompt(action.prompt);
+      return;
+    }
+    _promptController.text = action.title;
+    _promptController.selection =
+        TextSelection.collapsed(offset: _promptController.text.length);
   }
 
   Future<void> _startVoiceInput() async {
@@ -6564,6 +6888,31 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           isBusy: _resultStatusBusy,
                         ),
                       ),
+                      if (_backendSuggestion?.actions.isNotEmpty == true) ...[
+                        const SizedBox(height: 14),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 24),
+                          child: FigmaResultRecommendationRail(
+                            suggestion: _backendSuggestion,
+                            loadingActionId: _loadingSuggestionCardId,
+                            onSelected: (action) =>
+                                unawaited(_executeSuggestionAction(action)),
+                          ),
+                        ),
+                      ],
+                      if (widget.imageFile != null) ...[
+                        const SizedBox(height: 12),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: ProductSearchProfilePanel(
+                            profile: _productProfile,
+                            pipelineMode: _searchPipelineMode,
+                            isSaving: _savingProductProfile,
+                            onEdit: _editProductProfile,
+                            onModeChanged: _setPipelineMode,
+                          ),
+                        ),
+                      ],
                       if (_shortlistPool.isNotEmpty) ...[
                         const SizedBox(height: 14),
                         Padding(
@@ -7057,81 +7406,104 @@ class FigmaResultPlatformChips extends StatelessWidget {
 class FigmaResultRecommendationRail extends StatelessWidget {
   const FigmaResultRecommendationRail({
     this.suggestion,
+    this.loadingActionId,
     this.onSelected,
     super.key,
   });
 
   final SoftBackendSuggestionDraft? suggestion;
+  final String? loadingActionId;
   final ValueChanged<SoftSuggestionAction>? onSelected;
 
   @override
   Widget build(BuildContext context) {
-    final actions = suggestion?.actions.take(4).toList(growable: false);
-    final items = actions == null || actions.isEmpty
-        ? const [
-            SoftSuggestionAction(
-              title: '低价优先',
-              prompt: '按价格从低到高排序',
-            ),
-            SoftSuggestionAction(
-              title: '只看有货',
-              prompt: '只看有货',
-            ),
-            SoftSuggestionAction(
-              title: '高匹配优先',
-              prompt: '按匹配度优先排序',
-            ),
-          ]
-        : actions;
+    final items = suggestion?.actions.take(6).toList(growable: false) ??
+        const <SoftSuggestionAction>[];
+    if (items.isEmpty) return const SizedBox.shrink();
     return SizedBox(
-      height: 108,
+      height: 112,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.only(right: 24),
         itemCount: items.length,
         separatorBuilder: (_, __) => const SizedBox(width: 12),
         itemBuilder: (context, index) {
           final item = items[index];
-          return GestureDetector(
-            onTap: onSelected == null ? null : () => onSelected!(item),
-            child: Container(
-              width: 154,
-              height: 100,
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: _SoftCommerceTheme.surface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: const Color(0xFFE6E6E6).withValues(alpha: 0.50),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 36,
-                    offset: const Offset(0, 16),
+          final loadingKey = item.cardId.isNotEmpty ? item.cardId : item.title;
+          final loading = loadingActionId == loadingKey;
+          return Material(
+            color: _SoftCommerceTheme.surface,
+            borderRadius: BorderRadius.circular(18),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: loading || onSelected == null
+                  ? null
+                  : () => onSelected!(item),
+              child: Container(
+                width: 172,
+                height: 104,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: const Color(0xFFE6E6E6).withValues(alpha: 0.55),
                   ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    _suggestionIcon(item),
-                    size: 20,
-                    color: _SoftCommerceTheme.ink,
-                  ),
-                  const Spacer(),
-                  Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: _SoftCommerceTheme.ink,
-                      fontSize: 14,
-                      height: 20 / 14,
-                      fontWeight: FontWeight.w700,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.07),
+                      blurRadius: 26,
+                      offset: const Offset(0, 12),
                     ),
-                  ),
-                ],
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          _suggestionIcon(item),
+                          size: 19,
+                          color: _SoftCommerceTheme.ink,
+                        ),
+                        const Spacer(),
+                        if (loading)
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: _SoftCommerceTheme.ink,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 14,
+                        height: 20 / 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      item.subtitle ?? item.reason ?? '继续决策',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _SoftCommerceTheme.muted,
+                        fontSize: 11,
+                        height: 15 / 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -7141,17 +7513,99 @@ class FigmaResultRecommendationRail extends StatelessWidget {
   }
 
   IconData _suggestionIcon(SoftSuggestionAction item) {
-    final text = '${item.title} ${item.prompt}'.toLowerCase();
+    final text =
+        '${item.title} ${item.prompt} ${item.actionType}'.toLowerCase();
+    if (item.actionType == 'open_trend_outfit' || text.contains('风格')) {
+      return Icons.style_rounded;
+    }
+    if (item.actionType == 'open_price_history' || text.contains('历史')) {
+      return Icons.show_chart_rounded;
+    }
+    if (item.actionType == 'open_filter_sheet' || text.contains('尺码')) {
+      return Icons.tune_rounded;
+    }
     if (text.contains('stock') || text.contains('有货')) {
       return Icons.inventory_2_rounded;
     }
-    if (text.contains('price') || text.contains('预算') || text.contains('低')) {
+    if (text.contains('price') ||
+        text.contains('预算') ||
+        text.contains('低') ||
+        text.contains('包邮')) {
       return Icons.currency_yen_rounded;
     }
     if (text.contains('store') || text.contains('店')) {
       return Icons.storefront_rounded;
     }
     return Icons.auto_awesome_rounded;
+  }
+}
+
+class FigmaSuggestionSizeSheet extends StatelessWidget {
+  const FigmaSuggestionSizeSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      child: Material(
+        color: _SoftCommerceTheme.surface,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomPadding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFD8D8D8),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              const Text(
+                '选择鞋码',
+                style: TextStyle(
+                  color: _SoftCommerceTheme.ink,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final size in const [
+                    '35',
+                    '36',
+                    '37',
+                    '38',
+                    '39',
+                    '40',
+                    '41',
+                    '42',
+                    '43',
+                    '44',
+                    '45',
+                    '46',
+                  ])
+                    FilterSelectChip(
+                      label: size,
+                      selected: false,
+                      onSelected: () => Navigator.of(context).pop(size),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -8843,6 +9297,7 @@ class FigmaProductDetailData {
     required this.title,
     required this.subtitle,
     required this.priceText,
+    required this.currentAmount,
     required this.platform,
     required this.platformLabel,
     required this.platformProductId,
@@ -8868,6 +9323,7 @@ class FigmaProductDetailData {
   final String title;
   final String subtitle;
   final String priceText;
+  final double currentAmount;
   final String platform;
   final String platformLabel;
   final String? platformProductId;
@@ -8991,6 +9447,7 @@ class FigmaProductDetailData {
       title: title,
       subtitle: _detailSubtitle(normalized, candidate),
       priceText: '¥${amount.toStringAsFixed(0)}',
+      currentAmount: amount,
       platform: platform,
       platformLabel: platformLabel,
       platformProductId: _firstNullableString([
@@ -9502,166 +9959,419 @@ class FigmaPriceHistoryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final points = detail.historyPoints;
-    final low = points.isEmpty ? null : points.reduce(min);
-    final high = points.isEmpty ? null : points.reduce(max);
+    final points = _displayHistoryPoints(
+      detail.historyPoints,
+      detail.currentAmount,
+    );
+    final low = points.reduce(min);
+    final high = points.reduce(max);
+    final positionText = _pricePositionText(detail.currentAmount, low, high);
+    final highDropText = _priceHighDropText(detail.currentAmount, high);
+    final adviceText = _priceAdviceText(positionText);
+
     return Container(
-      padding: const EdgeInsets.all(13),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(color: Colors.white),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.08),
-            blurRadius: 36,
-            offset: const Offset(0, 16),
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 18,
+            offset: const Offset(0, 10),
           ),
         ],
       ),
-      child: AspectRatio(
-        aspectRatio: 316 / 235.77,
-        child: Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFFF7F7F3),
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Stack(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Positioned.fill(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 34, 0, 24),
-                  child: CustomPaint(
-                    painter:
-                        FigmaPriceHistoryPainter(points: detail.historyPoints),
-                  ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '价格趋势',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _SoftCommerceTheme.ink,
+                        fontSize: 20,
+                        height: 26 / 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '近 90 天 · $positionText',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF858585),
+                        fontSize: 13,
+                        height: 18 / 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              Positioned(
-                left: 18,
-                top: 16,
-                child: Text(
-                  '90天价格趋势',
-                  style: TextStyle(
-                    color: _SoftCommerceTheme.ink.withValues(alpha: 0.72),
-                    fontSize: 13,
-                    height: 18 / 13,
-                    fontWeight: FontWeight.w700,
+              const SizedBox(width: 16),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  const Text(
+                    '当前价',
+                    style: TextStyle(
+                      color: Color(0xFF787878),
+                      fontSize: 12,
+                      height: 17 / 12,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                ),
-              ),
-              Positioned(
-                right: 18,
-                top: 13,
-                child: Text(
-                  detail.priceText,
-                  style: const TextStyle(
-                    color: _SoftCommerceTheme.ink,
-                    fontSize: 18,
-                    height: 24 / 18,
-                    fontWeight: FontWeight.w900,
+                  const SizedBox(height: 3),
+                  Text(
+                    detail.priceText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.black,
+                      fontSize: 26,
+                      height: 30 / 26,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ),
-              ),
-              Positioned(
-                left: 18,
-                bottom: 14,
-                child: Text(
-                  low == null ? '低点 --' : '低点 ¥${low.toStringAsFixed(0)}',
-                  style: const TextStyle(
-                    color: Color(0xFF8A8A8A),
-                    fontSize: 11,
-                    height: 16 / 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Positioned(
-                right: 18,
-                bottom: 14,
-                child: Text(
-                  high == null ? '高点 --' : '高点 ¥${high.toStringAsFixed(0)}',
-                  style: const TextStyle(
-                    color: Color(0xFF8A8A8A),
-                    fontSize: 11,
-                    height: 16 / 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                ],
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          Container(
+            height: 1,
+            color: const Color(0xFFE7E7E7),
+          ),
+          const SizedBox(height: 7),
+          SizedBox(
+            height: 102,
+            child: CustomPaint(
+              painter: FigmaPriceHistoryPainter(
+                points: points,
+                lowPriceText: '低价 ¥${low.toStringAsFixed(0)}',
+              ),
+              size: Size.infinite,
+            ),
+          ),
+          const SizedBox(height: 8),
+          _PriceHistorySummaryPill(
+            highDropText: highDropText,
+            adviceText: adviceText,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PriceHistorySummaryPill extends StatelessWidget {
+  const _PriceHistorySummaryPill({
+    required this.highDropText,
+    required this.adviceText,
+  });
+
+  final String highDropText;
+  final String adviceText;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(minHeight: 36),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F1F1),
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const _PriceHistoryPillIcon(icon: Icons.show_chart_rounded),
+            const SizedBox(width: 8),
+            Text(
+              highDropText,
+              style: const TextStyle(
+                color: Colors.black,
+                fontSize: 13,
+                height: 18 / 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Container(
+              width: 1,
+              height: 18,
+              color: const Color(0xFFCFCFCF),
+            ),
+            const SizedBox(width: 12),
+            const _PriceHistoryPillIcon(icon: Icons.local_offer_outlined),
+            const SizedBox(width: 8),
+            Text(
+              adviceText,
+              style: const TextStyle(
+                color: Colors.black,
+                fontSize: 13,
+                height: 18 / 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 }
 
+class _PriceHistoryPillIcon extends StatelessWidget {
+  const _PriceHistoryPillIcon({required this.icon});
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 24,
+      height: 24,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Icon(
+        icon,
+        size: 14,
+        color: Colors.black,
+      ),
+    );
+  }
+}
+
+List<double> _displayHistoryPoints(List<double> source, double currentAmount) {
+  final cleaned = source.where((value) => value.isFinite && value > 0).toList();
+  if (cleaned.length < 2) return _historyPoints(currentAmount, 0.5);
+
+  final current = max(currentAmount, 1.0);
+  final lastPoint = cleaned.last;
+  final tolerance = max(current * 0.01, 1.0);
+  if ((lastPoint - current).abs() <= tolerance) return cleaned;
+
+  return [...cleaned, current];
+}
+
+String _pricePositionText(double current, double low, double high) {
+  final span = max(high - low, 1.0);
+  final ratio = ((current - low) / span).clamp(0.0, 1.0);
+  if (ratio <= 0.28) return '当前处于低位';
+  if (ratio >= 0.72) return '当前接近高位';
+  return '当前处于中位';
+}
+
+String _priceHighDropText(double current, double high) {
+  if (high <= current + 0.01) return '接近近期高点';
+  final drop = ((high - current) / high * 100).clamp(0.0, 99.9);
+  return '比高点低 ${drop.toStringAsFixed(1)}%';
+}
+
+String _priceAdviceText(String positionText) {
+  if (positionText.contains('低位')) return '建议：可入手';
+  if (positionText.contains('中位')) return '建议：可关注';
+  return '建议：再观望';
+}
+
 class FigmaPriceHistoryPainter extends CustomPainter {
-  const FigmaPriceHistoryPainter({required this.points});
+  const FigmaPriceHistoryPainter({
+    required this.points,
+    required this.lowPriceText,
+  });
 
   final List<double> points;
+  final String lowPriceText;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final shadowPaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.08)
-      ..strokeWidth = 5
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
-    final linePaint = Paint()
-      ..color = const Color(0xFFDADADA)
-      ..strokeWidth = 4
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final dotPaint = Paint()..color = Colors.white;
-    final iconPaint = Paint()
-      ..color = const Color(0xFFDBDBDB)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round;
+    if (size.isEmpty) return;
 
-    final normalized = points.isEmpty ? const [1.0, 1.08, 1.02] : points;
+    final normalized = points.length < 2 ? const [1.0, 1.08, 1.0] : points;
     final minPoint = normalized.reduce(min);
     final maxPoint = normalized.reduce(max);
     final span = max(maxPoint - minPoint, 1.0);
-    final path = Path();
-    for (var index = 0; index < normalized.length; index += 1) {
-      final x = size.width * (0.14 + 0.72 * index / (normalized.length - 1));
-      final y =
-          size.height * (0.70 - 0.38 * ((normalized[index] - minPoint) / span));
-      if (index == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
+    final chartRect = Rect.fromLTRB(0, 4, size.width, size.height - 25);
+    final lineRect = Rect.fromLTRB(
+      chartRect.left,
+      chartRect.top + 34,
+      chartRect.right,
+      chartRect.bottom - 10,
+    );
+
+    final gridPaint = Paint()
+      ..color = const Color(0xFFE8E8E8)
+      ..strokeWidth = 1;
+    for (final factor in const [0.05, 0.50, 0.94]) {
+      final y = chartRect.top + chartRect.height * factor;
+      canvas.drawLine(
+        Offset(chartRect.left, y),
+        Offset(chartRect.right, y),
+        gridPaint,
+      );
     }
+
+    final offsets = <Offset>[];
+    for (var index = 0; index < normalized.length; index += 1) {
+      final x = lineRect.left +
+          lineRect.width * index / max(normalized.length - 1, 1);
+      final y = lineRect.bottom -
+          lineRect.height * ((normalized[index] - minPoint) / span);
+      offsets.add(Offset(x, y));
+    }
+
+    final path = Path()..moveTo(offsets.first.dx, offsets.first.dy);
+    for (final point in offsets.skip(1)) {
+      path.lineTo(point.dx, point.dy);
+    }
+
+    final shadowPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.10)
+      ..strokeWidth = 4.8
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    final linePaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.96)
+      ..strokeWidth = 3.0
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
     canvas.drawPath(path, shadowPaint);
     canvas.drawPath(path, linePaint);
 
-    final shoeCenter = Offset(size.width * 0.42, size.height * 0.31);
-    final shoePath = Path()
-      ..moveTo(shoeCenter.dx - 26, shoeCenter.dy + 10)
-      ..lineTo(shoeCenter.dx + 26, shoeCenter.dy + 10)
-      ..quadraticBezierTo(
-        shoeCenter.dx + 18,
-        shoeCenter.dy - 2,
-        shoeCenter.dx - 10,
-        shoeCenter.dy - 10,
-      )
-      ..lineTo(shoeCenter.dx - 20, shoeCenter.dy - 2)
+    final lowIndex = normalized.indexOf(minPoint);
+    final lowOffset = offsets[lowIndex];
+    final currentOffset = offsets.last;
+    final markerFill = Paint()..color = Colors.white;
+    final markerStroke = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    canvas.drawCircle(lowOffset, 5.8, markerFill);
+    canvas.drawCircle(lowOffset, 5.8, markerStroke);
+
+    final currentHaloPaint = Paint()..color = const Color(0xFFF0F0F0);
+    final currentOuterPaint = Paint()..color = Colors.white;
+    final currentInnerPaint = Paint()..color = Colors.black;
+    canvas.drawCircle(currentOffset, 12, currentHaloPaint);
+    canvas.drawCircle(currentOffset, 8.5, currentOuterPaint);
+    canvas.drawCircle(currentOffset, 6, currentInnerPaint);
+
+    _drawLowPriceBubble(canvas, size, lowOffset);
+    _drawAxisLabel(canvas, '3月', Offset(0, size.height - 21), TextAlign.left);
+    _drawAxisLabel(
+      canvas,
+      '5月',
+      Offset(size.width / 2, size.height - 21),
+      TextAlign.center,
+    );
+    _drawAxisLabel(
+      canvas,
+      '现在',
+      Offset(size.width, size.height - 21),
+      TextAlign.right,
+    );
+  }
+
+  void _drawLowPriceBubble(Canvas canvas, Size size, Offset marker) {
+    final textPainter = TextPainter(
+      text: TextSpan(
+        text: lowPriceText,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 11,
+          height: 16 / 11,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final bubbleWidth = textPainter.width + 20;
+    const bubbleHeight = 28.0;
+    final bubbleLeft = (marker.dx - bubbleWidth / 2)
+        .clamp(4.0, max(4.0, size.width - bubbleWidth - 4))
+        .toDouble();
+    final bubbleTop = (marker.dy - 39).clamp(0.0, size.height - 54).toDouble();
+    final bubbleRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(bubbleLeft, bubbleTop, bubbleWidth, bubbleHeight),
+      const Radius.circular(18),
+    );
+    final bubblePaint = Paint()..color = Colors.black.withValues(alpha: 0.95);
+    canvas.drawRRect(bubbleRect, bubblePaint);
+
+    final tipX = marker.dx
+        .clamp(bubbleLeft + 12, bubbleLeft + bubbleWidth - 12)
+        .toDouble();
+    final tipPath = Path()
+      ..moveTo(tipX - 5, bubbleTop + bubbleHeight - 1)
+      ..lineTo(tipX + 5, bubbleTop + bubbleHeight - 1)
+      ..lineTo(tipX, bubbleTop + bubbleHeight + 6)
       ..close();
-    canvas.drawShadow(shoePath, Colors.black.withValues(alpha: 0.12), 6, false);
-    canvas.drawPath(shoePath, dotPaint);
-    canvas.drawPath(shoePath, iconPaint);
+    canvas.drawPath(tipPath, bubblePaint);
+    textPainter.paint(
+      canvas,
+      Offset(
+        bubbleLeft + (bubbleWidth - textPainter.width) / 2,
+        bubbleTop + (bubbleHeight - textPainter.height) / 2,
+      ),
+    );
+  }
+
+  void _drawAxisLabel(
+    Canvas canvas,
+    String text,
+    Offset anchor,
+    TextAlign align,
+  ) {
+    final textPainter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: Color(0xFF8D8D8D),
+          fontSize: 12,
+          height: 17 / 12,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      textAlign: align,
+    )..layout();
+    final dx = switch (align) {
+      TextAlign.center => anchor.dx - textPainter.width / 2,
+      TextAlign.right => anchor.dx - textPainter.width,
+      _ => anchor.dx,
+    };
+    textPainter.paint(canvas, Offset(dx, anchor.dy));
   }
 
   @override
   bool shouldRepaint(covariant FigmaPriceHistoryPainter oldDelegate) {
-    return oldDelegate.points != points;
+    return oldDelegate.points != points ||
+        oldDelegate.lowPriceText != lowPriceText;
   }
 }
 
@@ -11677,7 +12387,10 @@ class SoftBackendSuggestionPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (draft.conclusion.isEmpty && draft.actions.isEmpty) {
+    final turnActions = draft.actions
+        .where((action) => action.isSubmitTurn)
+        .toList(growable: false);
+    if (draft.conclusion.isEmpty && turnActions.isEmpty) {
       return const SizedBox.shrink();
     }
     return Container(
@@ -11716,13 +12429,13 @@ class SoftBackendSuggestionPanel extends StatelessWidget {
               ),
             ),
           ],
-          if (draft.actions.isNotEmpty) ...[
+          if (turnActions.isNotEmpty) ...[
             const SizedBox(height: 14),
             Wrap(
               spacing: 10,
               runSpacing: 10,
               children: [
-                for (final action in draft.actions)
+                for (final action in turnActions)
                   SoftRaisedChip(
                     label: action.title,
                     icon: Icons.arrow_forward_rounded,
@@ -13195,6 +13908,8 @@ class _ResultsPageState extends State<ResultsPage>
   String? _selectedShoeSize;
   final List<DemoCandidate> _comparePool = [];
   final List<DemoCandidate> _shortlistPool = [];
+  SoftBackendSuggestionDraft? _backendSuggestion;
+  String? _loadingSuggestionCardId;
 
   List<DemoCandidate> get _filteredCandidates {
     final candidates =
@@ -13312,6 +14027,9 @@ class _ResultsPageState extends State<ResultsPage>
     if (widget.pendingRemoteCandidates != null) {
       unawaited(_applyRemoteCandidates(widget.pendingRemoteCandidates!));
     }
+    if (!_sessionId.startsWith('LOCAL-') && _candidates.isNotEmpty) {
+      unawaited(_loadBackendSuggestions());
+    }
   }
 
   @override
@@ -13357,7 +14075,7 @@ class _ResultsPageState extends State<ResultsPage>
     });
   }
 
-  void _submitPrompt([String? quickPrompt]) {
+  Future<void> _submitPrompt([String? quickPrompt]) async {
     final prompt = quickPrompt ?? _promptController.text.trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
@@ -13384,7 +14102,7 @@ class _ResultsPageState extends State<ResultsPage>
       _promptController.clear();
     });
     if (_sessionId.startsWith('LOCAL-')) unawaited(_streamCards());
-    unawaited(_applyRemoteTurn(remoteTurn));
+    await _applyRemoteTurn(remoteTurn);
   }
 
   Future<void> _applyRemoteTurn(
@@ -13413,6 +14131,7 @@ class _ResultsPageState extends State<ResultsPage>
     });
     _retainActionPoolsForCandidates(_candidates);
     unawaited(_streamCards());
+    unawaited(_loadBackendSuggestions());
   }
 
   Future<void> _applyRemoteCandidates(
@@ -13433,6 +14152,7 @@ class _ResultsPageState extends State<ResultsPage>
     });
     _retainActionPoolsForCandidates(_candidates);
     unawaited(_streamCards());
+    unawaited(_loadBackendSuggestions());
   }
 
   Future<void> _applyRemoteSession(
@@ -13455,6 +14175,90 @@ class _ResultsPageState extends State<ResultsPage>
     _retainActionPoolsForCandidates(_candidates);
     unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
     unawaited(_streamCards());
+    unawaited(_loadBackendSuggestions());
+  }
+
+  Future<void> _loadBackendSuggestions() async {
+    if (_sessionId.startsWith('LOCAL-')) return;
+    final suggestions = await requirementSubmitter.fetchSessionSuggestions(
+      _sessionId,
+    );
+    if (!mounted || suggestions == null) return;
+    setState(() => _backendSuggestion = suggestions);
+  }
+
+  Future<void> _executeSuggestionAction(SoftSuggestionAction action) async {
+    if (_loadingSuggestionCardId != null) return;
+    final loadingKey = action.cardId.isNotEmpty ? action.cardId : action.title;
+    setState(() => _loadingSuggestionCardId = loadingKey);
+    try {
+      switch (action.actionType) {
+        case 'submit_turn':
+          if (action.prompt.isNotEmpty) await _submitPrompt(action.prompt);
+          break;
+        case 'open_price_history':
+        case 'open_candidate_detail':
+          _openCandidateFromSuggestion(action, showTrendOutfit: false);
+          break;
+        case 'open_trend_outfit':
+          _openCandidateFromSuggestion(action, showTrendOutfit: true);
+          break;
+        case 'open_filter_sheet':
+          await _openSuggestionFilterSheet(action);
+          break;
+        default:
+          if (action.prompt.isNotEmpty) await _submitPrompt(action.prompt);
+          break;
+      }
+    } finally {
+      if (mounted) setState(() => _loadingSuggestionCardId = null);
+    }
+  }
+
+  void _openCandidateFromSuggestion(
+    SoftSuggestionAction action, {
+    required bool showTrendOutfit,
+  }) {
+    final candidate = _candidateById(action.candidateItemId) ??
+        (_presentationCandidates.isNotEmpty
+            ? _presentationCandidates.first
+            : null);
+    if (candidate == null) return;
+    if (showTrendOutfit || action.actionType == 'open_price_history') {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FigmaProductDetailPage(
+            candidate: candidate,
+            sessionId: _sessionId,
+            showTrendOutfit: showTrendOutfit,
+          ),
+        ),
+      );
+      return;
+    }
+    _openCandidate(candidate);
+  }
+
+  DemoCandidate? _candidateById(String? candidateItemId) {
+    if (candidateItemId == null || candidateItemId.isEmpty) return null;
+    for (final candidate in _candidates) {
+      if (candidate.candidateItemId == candidateItemId) return candidate;
+    }
+    return null;
+  }
+
+  Future<void> _openSuggestionFilterSheet(SoftSuggestionAction action) async {
+    if (action.field == 'size') {
+      final size = await showModalBottomSheet<String>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        builder: (context) => const FigmaSuggestionSizeSheet(),
+      );
+      if (!mounted || size == null || size.isEmpty) return;
+      await _submitPrompt('只看$size码');
+      return;
+    }
+    await _openAdvancedFilterSheet();
   }
 
   void _handleCartStoreChanged() {
@@ -13744,6 +14548,7 @@ class _ResultsPageState extends State<ResultsPage>
     final visibleCandidates =
         _presentationCandidates.take(_visibleCount).toList();
     final suggestions = _suggestions;
+    final backendSuggestions = _backendSuggestion;
     return Scaffold(
       resizeToAvoidBottomInset: true,
       body: Stack(
@@ -13790,6 +14595,15 @@ class _ResultsPageState extends State<ResultsPage>
                     onRemove: _toggleCompare,
                   ),
                 ],
+                if (backendSuggestions?.actions.isNotEmpty == true) ...[
+                  const SizedBox(height: 12),
+                  FigmaResultRecommendationRail(
+                    suggestion: backendSuggestions,
+                    loadingActionId: _loadingSuggestionCardId,
+                    onSelected: (action) =>
+                        unawaited(_executeSuggestionAction(action)),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 ProductListToolbar(
                   sortMode: _sortMode,
@@ -13817,7 +14631,8 @@ class _ResultsPageState extends State<ResultsPage>
                   EmptyResultsCard(
                     onLoosen: () => _submitPrompt('放宽到600以内'),
                   ),
-                if (suggestions.isNotEmpty) ...[
+                if (backendSuggestions?.actions.isNotEmpty != true &&
+                    suggestions.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   MvpSuggestionStrip(
                     suggestions: suggestions,
@@ -16911,6 +17726,280 @@ class QuickPromptRow extends StatelessWidget {
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           ),
       ],
+    );
+  }
+}
+
+String productSearchPipelineModeLabel(ProductSearchPipelineMode mode) {
+  return switch (mode) {
+    ProductSearchPipelineMode.currentAnnThenRefine => '当前 ANN 快速预览 + 标签 refine',
+    ProductSearchPipelineMode.lightTagAnnFusion => '轻量标签 + ANN 融合 TopK',
+  };
+}
+
+String productSearchPipelineModeStatus(ProductSearchPipelineMode mode) {
+  return switch (mode) {
+    ProductSearchPipelineMode.currentAnnThenRefine => '当前先展示相似款预览，识别完成后可刷新正式推荐',
+    ProductSearchPipelineMode.lightTagAnnFusion => '已根据轻量标签和视觉相似度综合推荐',
+  };
+}
+
+class ProductSearchProfilePanel extends StatelessWidget {
+  const ProductSearchProfilePanel({
+    required this.profile,
+    required this.pipelineMode,
+    required this.isSaving,
+    required this.onEdit,
+    required this.onModeChanged,
+    super.key,
+  });
+
+  final BackendProductProfile? profile;
+  final ProductSearchPipelineMode pipelineMode;
+  final bool isSaving;
+  final VoidCallback onEdit;
+  final ValueChanged<ProductSearchPipelineMode> onModeChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final tags = profile?.searchTags ?? const <String>[];
+    return GlassPanel(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.sell_rounded, color: Color(0xFF89FFE3)),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '用于搜索的识别标签',
+                  style: TextStyle(
+                    color: Color(0xFFF4FFFD),
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: isSaving ? null : onEdit,
+                icon: isSaving
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.edit_rounded, size: 16),
+                label: const Text('修改'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<ProductSearchPipelineMode>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: ProductSearchPipelineMode.currentAnnThenRefine,
+                icon: Icon(Icons.flash_on_rounded, size: 16),
+                label: Text('当前链路'),
+              ),
+              ButtonSegment(
+                value: ProductSearchPipelineMode.lightTagAnnFusion,
+                icon: Icon(Icons.merge_type_rounded, size: 16),
+                label: Text('方案二'),
+              ),
+            ],
+            selected: {pipelineMode},
+            onSelectionChanged:
+                isSaving ? null : (values) => onModeChanged(values.first),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            productSearchPipelineModeStatus(pipelineMode),
+            style: const TextStyle(
+              color: Color(0xFFC5E4DF),
+              fontSize: 12,
+              height: 1.35,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (tags.isEmpty)
+            const Text(
+              '正在识别商品属性，当前先用视觉相似度检索。',
+              style: TextStyle(
+                color: Color(0xFFD6F3ED),
+                fontSize: 12.5,
+                height: 1.35,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 7,
+              runSpacing: 7,
+              children: [
+                for (final tag in tags.take(12))
+                  _SoftChip(
+                    icon: Icons.auto_awesome_rounded,
+                    label: tag,
+                    color: const Color(0xFF8BFFD9),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class ProductProfileEditSheet extends StatefulWidget {
+  const ProductProfileEditSheet({required this.profile, super.key});
+
+  final BackendProductProfile profile;
+
+  @override
+  State<ProductProfileEditSheet> createState() =>
+      _ProductProfileEditSheetState();
+}
+
+class _ProductProfileEditSheetState extends State<ProductProfileEditSheet> {
+  late final TextEditingController _brandController;
+  late final TextEditingController _colorController;
+  late final TextEditingController _shoeTypeController;
+
+  @override
+  void initState() {
+    super.initState();
+    final profile = widget.profile;
+    _brandController = TextEditingController(text: profile.brand ?? '');
+    _colorController = TextEditingController(
+      text: profile.color ?? profile.colorway ?? profile.colorFamily ?? '',
+    );
+    _shoeTypeController = TextEditingController(
+      text: profile.category == 'shoe'
+          ? profile.shoeType ?? ''
+          : profile.modelLine ?? profile.category,
+    );
+  }
+
+  @override
+  void dispose() {
+    _brandController.dispose();
+    _colorController.dispose();
+    _shoeTypeController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomPadding = MediaQuery.of(context).viewInsets.bottom +
+        MediaQuery.of(context).padding.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, 0, 12, 12 + bottomPadding),
+      child: GlassPanel(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.tune_rounded, color: Color(0xFF89FFE3)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    '修改搜索标签',
+                    style: TextStyle(
+                      color: Color(0xFFF4FFFD),
+                      fontSize: 17,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            _ProfileEditField(label: '品牌', controller: _brandController),
+            _ProfileEditField(
+              label: widget.profile.category == 'shoe' ? '颜色' : '主色',
+              controller: _colorController,
+            ),
+            if (widget.profile.category == 'shoe')
+              _ProfileEditField(label: '鞋型', controller: _shoeTypeController)
+            else
+              _ProfileEditField(
+                  label: '品类/型号', controller: _shoeTypeController),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _submit,
+                icon: const Icon(Icons.check_rounded),
+                label: const Text('保存并重新搜索'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _submit() {
+    final color = _colorController.text;
+    final type = _shoeTypeController.text;
+    final updated = widget.profile.copyWith(
+      brand: _brandController.text,
+      modelLine: widget.profile.category == 'shoe' ? null : type,
+      colorFamily: color,
+      color: color,
+      colorway: null,
+      shoeType: widget.profile.category == 'shoe' ? type : null,
+      styleTags: const [],
+      sceneTags: const [],
+      keywords: const [],
+      confidence: 1,
+    );
+    Navigator.of(context).pop(updated);
+  }
+}
+
+class _ProfileEditField extends StatelessWidget {
+  const _ProfileEditField({
+    required this.label,
+    required this.controller,
+  });
+
+  final String label;
+  final TextEditingController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: TextField(
+        controller: controller,
+        style: const TextStyle(
+          color: Color(0xFFF4FFFD),
+          fontWeight: FontWeight.w700,
+        ),
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: const TextStyle(color: Color(0xFFC5E4DF)),
+          filled: true,
+          fillColor: Colors.white.withValues(alpha: 0.08),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide(
+              color: Colors.white.withValues(alpha: 0.14),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
