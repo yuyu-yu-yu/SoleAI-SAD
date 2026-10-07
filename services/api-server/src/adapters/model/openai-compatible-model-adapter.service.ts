@@ -1,8 +1,12 @@
-import { Inject, Injectable, InternalServerErrorException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { PrismaService } from '../../persistence/prisma/prisma.service';
-import { StorageAdapter } from '../storage/storage-adapter.interface';
-import { OBJECT_STORAGE_ADAPTER } from '../storage/storage.constants';
+import {
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+} from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { PrismaService } from "../../persistence/prisma/prisma.service";
+import { StorageAdapter } from "../storage/storage-adapter.interface";
+import { OBJECT_STORAGE_ADAPTER } from "../storage/storage.constants";
 import {
   CandidateVisualVerificationInput,
   ConversationIntent,
@@ -14,31 +18,31 @@ import {
   ProductProfileResult,
   ProductTagInput,
   ProductTagResult,
-} from './model-adapter.interface';
+} from "./model-adapter.interface";
 import type {
   TrendEvidenceSource,
   TrendOutfitCandidate,
   TrendOutfitExtractionInput,
   TrendOutfitExtractionResult,
-} from '../../modules/trend-outfit/application/trend-outfit.types';
-import { ProfileSchemaRegistryService } from '../../modules/prompt-assets/application/profile-schema-registry.service';
-import { PromptRegistryService } from '../../modules/prompt-assets/application/prompt-registry.service';
+} from "../../modules/trend-outfit/application/trend-outfit.types";
+import { ProfileSchemaRegistryService } from "../../modules/prompt-assets/application/profile-schema-registry.service";
+import { PromptRegistryService } from "../../modules/prompt-assets/application/prompt-registry.service";
 import {
   getProductCategoryDefinition,
   normalizeProductCategory,
   productCategoryClassifierCatalog,
   productCategoryKeywords,
-} from '../../common/catalog/product-categories';
+} from "../../common/catalog/product-categories";
 
 type ChatMessage =
-  | { role: 'system' | 'assistant'; content: string }
+  | { role: "system" | "assistant"; content: string }
   | {
-      role: 'user';
+      role: "user";
       content:
         | string
         | Array<
-            | { type: 'text'; text: string }
-            | { type: 'image_url'; image_url: { url: string } }
+            | { type: "text"; text: string }
+            | { type: "image_url"; image_url: { url: string } }
           >;
     };
 
@@ -64,55 +68,63 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async identifyShoe(input: IdentifyShoeInput): Promise<ProductProfileResult> {
     const vision = this.resolveVisionConfig();
     if (!vision) {
-      throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
+      throw new InternalServerErrorException(
+        "VISION_MODEL_PROVIDER_NOT_CONFIGURED",
+      );
     }
 
     const imageUrl = await this.resolveInputImageUrl(input);
-    if (!imageUrl || imageUrl.startsWith('mock://')) {
-      throw new InternalServerErrorException('IMAGE_ASSET_SIGNED_URL_UNAVAILABLE');
+    if (!imageUrl || imageUrl.startsWith("mock://")) {
+      throw new InternalServerErrorException(
+        "IMAGE_ASSET_SIGNED_URL_UNAVAILABLE",
+      );
     }
-    const categoryHint = normalizeProductCategory(input.categoryHint ?? 'shoe');
+    const categoryHint = normalizeProductCategory(input.categoryHint ?? "shoe");
     const categoryDefinition = getProductCategoryDefinition(categoryHint);
-    const profileSchema = this.profileSchemaRegistry.getProfileSchema(categoryHint);
-    const isShoe = categoryHint === 'shoe';
+    const profileSchema =
+      this.profileSchemaRegistry.getProfileSchema(categoryHint);
+    const isShoe = categoryHint === "shoe";
 
     const result = await this.callJsonCompletion({
       ...vision,
-      maxTokens: 900,
+      maxTokens: 420,
       messages: [
         {
-          role: 'system',
+          role: "system",
           content: [
             isShoe
-              ? 'You identify shoe products from images. Return strict JSON only. Do not invent fields.'
-              : 'You identify shopping products from images. Return strict JSON only. Do not invent fields.',
+              ? "You identify shoe products from images. Return strict JSON only. Do not invent fields."
+              : "You identify shopping products from images. Return strict JSON only. Do not invent fields.",
+            "Return a compact search profile only. Prefer null or [] over broad descriptive tags.",
             `Use product profile schema version ${profileSchema.version}.`,
             JSON.stringify(profileSchema.schema),
-          ].join('\n'),
+          ].join("\n"),
         },
         {
-          role: 'user',
+          role: "user",
           content: [
             {
-              type: 'text',
-              text:
-                JSON.stringify({
-                  task: 'identify_product_profile',
-                  categoryHint,
-                  categoryLabel: categoryDefinition.labelEn,
-                  allowedCategories: productCategoryClassifierCatalog(),
-                  output:
-                    'category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence, subjectDetection',
-                  subjectDetection:
-                    'selectedBox and detectedBoxes in normalized 0-1 coordinates: {x,y,width,height,confidence,label}; use needs_user_selection when uncertain.',
-                  rules: [
-                    'Use null for unknown fields.',
-                    'Return category as one canonical key from allowedCategories.',
-                    'Set shoeType only for shoe products; otherwise null.',
-                  ],
-                }),
+              type: "text",
+              text: JSON.stringify({
+                task: "identify_product_profile",
+                categoryHint,
+                categoryLabel: categoryDefinition.labelEn,
+                allowedCategories: productCategoryClassifierCatalog(),
+                output:
+                  "category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence, subjectDetection",
+                subjectDetection:
+                  "selectedBox and detectedBoxes in normalized 0-1 coordinates: {x,y,width,height,confidence,label}; use needs_user_selection when uncertain.",
+                rules: [
+                  "Use null for unknown fields.",
+                  "Return category as one canonical key from allowedCategories.",
+                  "For shoes, only infer brand, main color, and shoeType such as running, skate, basketball, lifestyle, training, boot, sandal when visually clear.",
+                  "For non-shoe categories, infer only brand, modelLine if visually clear, and main color.",
+                  "Keep keywords, styleTags, and sceneTags empty unless a short exact product term is printed on the item.",
+                  "Set shoeType only for shoe products; otherwise null.",
+                ],
+              }),
             },
-            { type: 'image_url', image_url: { url: imageUrl } },
+            { type: "image_url", image_url: { url: imageUrl } },
           ],
         },
       ],
@@ -120,7 +132,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
 
     return this.normalizeProfileResult(
       result,
-      input.imageUrl ? 'vision_query_crop' : 'vision_user_image',
+      input.imageUrl ? "vision_query_crop" : "vision_user_image",
       profileSchema.version,
       categoryHint,
     );
@@ -132,10 +144,12 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   }): Promise<ProductCategoryResult> {
     const vision = this.resolveVisionConfig();
     if (!vision) {
-      throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
+      throw new InternalServerErrorException(
+        "VISION_MODEL_PROVIDER_NOT_CONFIGURED",
+      );
     }
-    if (!input.imageUrl || input.imageUrl.startsWith('mock://')) {
-      throw new InternalServerErrorException('CATEGORY_IMAGE_URL_UNAVAILABLE');
+    if (!input.imageUrl || input.imageUrl.startsWith("mock://")) {
+      throw new InternalServerErrorException("CATEGORY_IMAGE_URL_UNAVAILABLE");
     }
 
     const result = await this.callJsonCompletion({
@@ -143,36 +157,39 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       maxTokens: 160,
       messages: [
         {
-          role: 'system',
+          role: "system",
           content: [
-            'Classify the main shopping product category from one cropped product image.',
-            'Return strict JSON only with category and confidence.',
-            'category must be one canonical key from the allowedCategories list.',
+            "Classify the main shopping product category from one cropped product image.",
+            "Return strict JSON only with category and confidence.",
+            "category must be one canonical key from the allowedCategories list.",
             JSON.stringify(productCategoryClassifierCatalog()),
-          ].join('\n'),
+          ].join("\n"),
         },
         {
-          role: 'user',
+          role: "user",
           content: [
             {
-              type: 'text',
+              type: "text",
               text: JSON.stringify({
-                task: 'classify_product_category',
+                task: "classify_product_category",
                 categoryHint: input.categoryHint ?? null,
               }),
             },
-            { type: 'image_url', image_url: { url: input.imageUrl } },
+            { type: "image_url", image_url: { url: input.imageUrl } },
           ],
         },
       ],
     });
 
     return {
-      category: normalizeProductCategory(result.category, input.categoryHint ?? 'shoe'),
+      category: normalizeProductCategory(
+        result.category,
+        input.categoryHint ?? "shoe",
+      ),
       confidence: this.clamp01(this.toNumber(result.confidence, 0.5)),
       raw: {
-        provider: 'openai_compatible_vision',
-        source: 'lightweight_category_classifier',
+        provider: "openai_compatible_vision",
+        source: "lightweight_category_classifier",
         raw: result,
       },
     };
@@ -180,7 +197,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
 
   async parseRefineMessage(input: { message: string }) {
     const parsed = await this.parseConversationTurn({
-      sessionId: 'single_turn',
+      sessionId: "single_turn",
       turnIndex: 0,
       latestUserMessage: input.message,
       productProfile: null,
@@ -189,18 +206,23 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       conversationSummary: null,
       recentMessages: [],
       candidateSummary: [],
-      prompt: this.promptRegistry.getConversationPrompt('digital_other'),
+      prompt: this.promptRegistry.getConversationPrompt("digital_other"),
       outputSchema: this.promptRegistry.getFilterOutputSchema(),
-      profileSchema: this.profileSchemaRegistry.getProfileSchema('digital_other'),
+      profileSchema:
+        this.profileSchemaRegistry.getProfileSchema("digital_other"),
     });
 
     return parsed.filterPatch;
   }
 
-  async parseConversationTurn(input: ConversationTurnParseInput): Promise<ConversationTurnParseResult> {
+  async parseConversationTurn(
+    input: ConversationTurnParseInput,
+  ): Promise<ConversationTurnParseResult> {
     const chat = this.resolveChatConfig();
     if (!chat) {
-      throw new InternalServerErrorException('CHAT_MODEL_PROVIDER_NOT_CONFIGURED');
+      throw new InternalServerErrorException(
+        "CHAT_MODEL_PROVIDER_NOT_CONFIGURED",
+      );
     }
 
     const result = await this.callJsonCompletion({
@@ -208,17 +230,17 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       maxTokens: 900,
       messages: [
         {
-          role: 'system',
+          role: "system",
           content: [
             input.prompt.systemPrompt,
             `Output schema version: ${input.outputSchema.version}`,
             JSON.stringify(input.outputSchema.schema),
-          ].join('\n\n'),
+          ].join("\n\n"),
         },
         {
-          role: 'user',
+          role: "user",
           content: JSON.stringify({
-            task: 'parse_conversation_turn',
+            task: "parse_conversation_turn",
             sessionId: input.sessionId,
             turnIndex: input.turnIndex,
             profileSchemaVersion: input.profileSchema.version,
@@ -243,7 +265,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   ): Promise<TrendOutfitExtractionResult> {
     const chat = this.resolveChatConfig();
     if (!chat) {
-      throw new InternalServerErrorException('CHAT_MODEL_PROVIDER_NOT_CONFIGURED');
+      throw new InternalServerErrorException(
+        "CHAT_MODEL_PROVIDER_NOT_CONFIGURED",
+      );
     }
 
     const result = await this.callJsonCompletion({
@@ -251,19 +275,19 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       maxTokens: 1200,
       messages: [
         {
-          role: 'system',
+          role: "system",
           content: [
-            'You extract fashion outfit pairing relationships from public content search snippets.',
-            'Return strict JSON only. Do not choose local products.',
-            'Only infer target product categories, keywords, style tags, scene tags, confidence, and short reasons.',
-            'Ignore appraisal, unboxing, review, proxy shopping, and price-only content.',
-            'Output schema: { trendSummary: string, outfitCandidates: [{ targetCategory, displayCategory, keywords, styleTags, sceneTags, confidence, reason }], evidenceSources: [{ title, snippet, url, source }] }.',
-          ].join('\n'),
+            "You extract fashion outfit pairing relationships from public content search snippets.",
+            "Return strict JSON only. Do not choose local products.",
+            "Only infer target product categories, keywords, style tags, scene tags, confidence, and short reasons.",
+            "Ignore appraisal, unboxing, review, proxy shopping, and price-only content.",
+            "Output schema: { trendSummary: string, outfitCandidates: [{ targetCategory, displayCategory, keywords, styleTags, sceneTags, confidence, reason }], evidenceSources: [{ title, snippet, url, source }] }.",
+          ].join("\n"),
         },
         {
-          role: 'user',
+          role: "user",
           content: JSON.stringify({
-            task: 'extract_trend_outfit_pairs',
+            task: "extract_trend_outfit_pairs",
             baseProduct: input.baseProduct,
             searchResults: input.searchResults.map((result) => ({
               title: result.title,
@@ -272,12 +296,12 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
               source: result.source,
             })),
             rules: [
-              'Prefer high-frequency complementary items mentioned across multiple snippets.',
-              'targetCategory should be a concise machine-readable category such as bottom, top, socks, bag, outerwear, accessory.',
-              'displayCategory should be user-facing Chinese when possible.',
-              'keywords should describe product terms that can be matched against a local product title or tags.',
-              'Do not recommend products similar to the base product unless the content clearly describes them as a styling companion.',
-              'confidence must be between 0 and 1.',
+              "Prefer high-frequency complementary items mentioned across multiple snippets.",
+              "targetCategory should be a concise machine-readable category such as bottom, top, socks, bag, outerwear, accessory.",
+              "displayCategory should be user-facing Chinese when possible.",
+              "keywords should describe product terms that can be matched against a local product title or tags.",
+              "Do not recommend products similar to the base product unless the content clearly describes them as a styling companion.",
+              "confidence must be between 0 and 1.",
             ],
           }),
         },
@@ -290,27 +314,33 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   async tagProduct(input: ProductTagInput): Promise<ProductTagResult> {
     const vision = this.resolveVisionConfig();
     if (!vision) {
-      throw new InternalServerErrorException('VISION_MODEL_PROVIDER_NOT_CONFIGURED');
+      throw new InternalServerErrorException(
+        "VISION_MODEL_PROVIDER_NOT_CONFIGURED",
+      );
     }
 
-    const categoryHint = normalizeProductCategory(input.categoryHint ?? 'shoe');
+    const categoryHint = normalizeProductCategory(input.categoryHint ?? "shoe");
     const categoryDefinition = getProductCategoryDefinition(categoryHint);
     const prompt = [
       `Title: ${input.title}`,
-      `Platform: ${input.platform ?? 'unknown'}`,
-      `Brand hint: ${input.brandHint ?? 'unknown'}`,
+      `Platform: ${input.platform ?? "unknown"}`,
+      `Brand hint: ${input.brandHint ?? "unknown"}`,
       `Category hint: ${categoryHint} (${categoryDefinition.labelEn})`,
-      'Return JSON with fields defined by the product profile schema.',
-      'category must be one canonical key from allowedCategories.',
+      "Return JSON with fields defined by the product profile schema.",
+      "category must be one canonical key from allowedCategories.",
       `allowedCategories: ${JSON.stringify(productCategoryClassifierCatalog())}`,
-    ].join('\n');
-    const profileSchema = this.profileSchemaRegistry.getProfileSchema(categoryHint);
+    ].join("\n");
+    const profileSchema =
+      this.profileSchemaRegistry.getProfileSchema(categoryHint);
 
-    const usableImageUrl = input.imageUrl && !input.imageUrl.startsWith('mock://') ? input.imageUrl : null;
-    const content: ChatMessage['content'] = usableImageUrl
+    const usableImageUrl =
+      input.imageUrl && !input.imageUrl.startsWith("mock://")
+        ? input.imageUrl
+        : null;
+    const content: ChatMessage["content"] = usableImageUrl
       ? [
-          { type: 'text', text: prompt },
-          { type: 'image_url', image_url: { url: usableImageUrl } },
+          { type: "text", text: prompt },
+          { type: "image_url", image_url: { url: usableImageUrl } },
         ]
       : prompt;
 
@@ -319,66 +349,84 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       maxTokens: 800,
       messages: [
         {
-          role: 'system',
+          role: "system",
           content: [
-            'You tag product catalog entries. Return strict JSON only. Keep modelLine stable and concise.',
+            "You tag product catalog entries. Return strict JSON only. Keep modelLine stable and concise.",
             `Use product profile schema version ${profileSchema.version}.`,
             JSON.stringify(profileSchema.schema),
-          ].join('\n'),
+          ].join("\n"),
         },
-        { role: 'user', content },
+        { role: "user", content },
       ],
     });
 
-    return this.normalizeTagResult(result, input, profileSchema.version, categoryHint);
+    return this.normalizeTagResult(
+      result,
+      input,
+      profileSchema.version,
+      categoryHint,
+    );
   }
 
   async verifyCandidateVisualMatch(input: CandidateVisualVerificationInput) {
     const vision = this.resolveVisionConfig();
-    if (!vision || !input.candidate.imageUrl || input.candidate.imageUrl.startsWith('mock://')) {
-      throw new InternalServerErrorException('VISION_VERIFY_INPUT_NOT_READY');
+    if (
+      !vision ||
+      !input.candidate.imageUrl ||
+      input.candidate.imageUrl.startsWith("mock://")
+    ) {
+      throw new InternalServerErrorException("VISION_VERIFY_INPUT_NOT_READY");
     }
 
     const content: Array<
-      | { type: 'text'; text: string }
-      | { type: 'image_url'; image_url: { url: string } }
+      | { type: "text"; text: string }
+      | { type: "image_url"; image_url: { url: string } }
     > = [
       {
-        type: 'text',
+        type: "text",
         text: JSON.stringify({
-          task: 'same_product_verification',
-          category: normalizeProductCategory(input.queryProfile.category, 'shoe'),
+          task: "same_product_verification",
+          category: normalizeProductCategory(
+            input.queryProfile.category,
+            "shoe",
+          ),
           queryProfile: input.queryProfile,
           candidate: input.candidate,
           instruction:
-            'If a query image is provided, compare the candidate image against it. Otherwise compare against the structured query profile.',
+            "If a query image is provided, compare the candidate image against it. Otherwise compare against the structured query profile.",
           output: {
-            sameProduct: 'boolean',
-            sameColorway: 'boolean',
-            confidence: 'number 0-1',
+            sameProduct: "boolean",
+            sameColorway: "boolean",
+            confidence: "number 0-1",
           },
         }),
       },
     ];
-    if (input.queryImageUrl && !input.queryImageUrl.startsWith('mock://')) {
-      content.push({ type: 'image_url', image_url: { url: input.queryImageUrl } });
+    if (input.queryImageUrl && !input.queryImageUrl.startsWith("mock://")) {
+      content.push({
+        type: "image_url",
+        image_url: { url: input.queryImageUrl },
+      });
     }
-    content.push({ type: 'image_url', image_url: { url: input.candidate.imageUrl } });
+    content.push({
+      type: "image_url",
+      image_url: { url: input.candidate.imageUrl },
+    });
 
     const result = await this.callJsonCompletion({
       ...vision,
       maxTokens: 400,
       messages: [
         {
-          role: 'system',
+          role: "system",
           content: [
-            'Decide whether a candidate shopping product is the same product as the query profile. Return JSON only.',
-            'Use images as primary evidence when images are provided. Text fields may be incomplete or inconsistent.',
+            "Decide whether a candidate shopping product is the same product as the query profile. Return JSON only.",
+            "Use images as primary evidence when images are provided. Text fields may be incomplete or inconsistent.",
             `Use product profile schema version ${this.profileSchemaRegistry.getProfileSchema(input.queryProfile.category).version}.`,
-          ].join('\n'),
+          ].join("\n"),
         },
         {
-          role: 'user',
+          role: "user",
           content,
         },
       ],
@@ -388,32 +436,38 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       sameProduct: result.sameProduct === true,
       sameColorway: result.sameColorway === true,
       confidence: this.toNumber(result.confidence, 0),
-      raw: { provider: 'openai_compatible_vision', result },
+      raw: { provider: "openai_compatible_vision", result },
     };
   }
 
   private resolveVisionConfig() {
-    const provider = this.config.get<string>('modelProviders.vision.provider');
-    const baseUrl = this.config.get<string>('modelProviders.vision.baseUrl');
-    const modelName = this.config.get<string>('modelProviders.vision.modelName');
-    const apiKey = this.config.get<string>('modelProviders.vision.apiKey');
-    if (!provider || provider === 'mock' || !baseUrl || !modelName || !apiKey) return null;
+    const provider = this.config.get<string>("modelProviders.vision.provider");
+    const baseUrl = this.config.get<string>("modelProviders.vision.baseUrl");
+    const modelName = this.config.get<string>(
+      "modelProviders.vision.modelName",
+    );
+    const apiKey = this.config.get<string>("modelProviders.vision.apiKey");
+    if (!provider || provider === "mock" || !baseUrl || !modelName || !apiKey)
+      return null;
     return { baseUrl, modelName, apiKey };
   }
 
   private resolveChatConfig() {
-    const provider = this.config.get<string>('modelProviders.chat.provider');
-    const baseUrl = this.config.get<string>('modelProviders.chat.baseUrl');
-    const modelName = this.config.get<string>('modelProviders.chat.modelName');
-    const apiKey = this.config.get<string>('modelProviders.chat.apiKey');
-    if (!provider || provider === 'mock' || !baseUrl || !modelName || !apiKey) return null;
+    const provider = this.config.get<string>("modelProviders.chat.provider");
+    const baseUrl = this.config.get<string>("modelProviders.chat.baseUrl");
+    const modelName = this.config.get<string>("modelProviders.chat.modelName");
+    const apiKey = this.config.get<string>("modelProviders.chat.apiKey");
+    if (!provider || provider === "mock" || !baseUrl || !modelName || !apiKey)
+      return null;
     return { baseUrl, modelName, apiKey };
   }
 
   private async getImageUrlForAsset(assetId: string) {
-    const asset = await this.prisma.imageAsset.findUnique({ where: { id: assetId } });
+    const asset = await this.prisma.imageAsset.findUnique({
+      where: { id: assetId },
+    });
     if (!asset) return null;
-    if (asset.uploadStatus !== 'uploaded') return null;
+    if (asset.uploadStatus !== "uploaded") return null;
     return this.storage.getSignedReadUrl?.({
       bucketGroup: asset.bucketGroup,
       objectKey: asset.objectKey,
@@ -422,7 +476,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   }
 
   private async resolveInputImageUrl(input: IdentifyShoeInput) {
-    if (input.imageUrl && !input.imageUrl.startsWith('mock://')) {
+    if (input.imageUrl && !input.imageUrl.startsWith("mock://")) {
       return input.imageUrl;
     }
     if (!input.assetId) return null;
@@ -430,37 +484,38 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   }
 
   private async callJsonCompletion(options: ChatCompletionOptions) {
-    const endpoint = `${options.baseUrl.replace(/\/+$/g, '')}/chat/completions`;
+    const endpoint = `${options.baseUrl.replace(/\/+$/g, "")}/chat/completions`;
     const requestBody = {
       model: options.modelName,
       messages: options.messages,
-      response_format: { type: 'json_object' },
+      response_format: { type: "json_object" },
       temperature: 0,
       max_tokens: options.maxTokens ?? 800,
     };
     let response = await fetch(endpoint, {
-      method: 'POST',
+      method: "POST",
       headers: {
         Authorization: `Bearer ${options.apiKey}`,
-        'Content-Type': 'application/json',
+        "Content-Type": "application/json",
       },
       body: JSON.stringify(requestBody),
     });
 
     if (!response.ok && response.status >= 400 && response.status < 500) {
-      const { response_format: _responseFormat, ...bodyWithoutResponseFormat } = requestBody;
+      const { response_format: _responseFormat, ...bodyWithoutResponseFormat } =
+        requestBody;
       response = await fetch(endpoint, {
-        method: 'POST',
+        method: "POST",
         headers: {
           Authorization: `Bearer ${options.apiKey}`,
-          'Content-Type': 'application/json',
+          "Content-Type": "application/json",
         },
         body: JSON.stringify(bodyWithoutResponseFormat),
       });
     }
 
     if (!response.ok) {
-      throw new InternalServerErrorException('MODEL_PROVIDER_REQUEST_FAILED');
+      throw new InternalServerErrorException("MODEL_PROVIDER_REQUEST_FAILED");
     }
 
     const payload = (await response.json()) as Record<string, unknown>;
@@ -471,22 +526,27 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   private extractAssistantContent(payload: Record<string, unknown>) {
     const choices = payload.choices;
     if (!Array.isArray(choices) || choices.length === 0) {
-      throw new InternalServerErrorException('MODEL_PROVIDER_EMPTY_RESPONSE');
+      throw new InternalServerErrorException("MODEL_PROVIDER_EMPTY_RESPONSE");
     }
     const first = choices[0] as Record<string, unknown>;
     const message = first.message as Record<string, unknown> | undefined;
     const content = message?.content;
-    if (typeof content !== 'string') {
-      throw new InternalServerErrorException('MODEL_PROVIDER_INVALID_RESPONSE');
+    if (typeof content !== "string") {
+      throw new InternalServerErrorException("MODEL_PROVIDER_INVALID_RESPONSE");
     }
     return content;
   }
 
   private parseJsonObject(content: string) {
-    const trimmed = content.trim().replace(/^```json\s*/i, '').replace(/```$/i, '');
+    const trimmed = content
+      .trim()
+      .replace(/^```json\s*/i, "")
+      .replace(/```$/i, "");
     const parsed = JSON.parse(trimmed) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new InternalServerErrorException('MODEL_PROVIDER_JSON_OBJECT_REQUIRED');
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new InternalServerErrorException(
+        "MODEL_PROVIDER_JSON_OBJECT_REQUIRED",
+      );
     }
     return parsed as Record<string, unknown>;
   }
@@ -498,7 +558,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     const intent = this.toIntent(raw.intent);
     const assistantMessage =
       this.toStringOrNull(raw.assistantMessage) ??
-      (intent === 'ask_clarification' ? '我需要更多信息才能继续筛选。' : '已更新筛选条件。');
+      (intent === "ask_clarification"
+        ? "我需要更多信息才能继续筛选。"
+        : "已更新筛选条件。");
 
     return {
       intent,
@@ -508,7 +570,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       assistantMessage,
       confidence: this.clamp01(this.toNumber(raw.confidence, 0.5)),
       raw: {
-        provider: 'openai_compatible_chat',
+        provider: "openai_compatible_chat",
         promptVersion: input.prompt.version,
         schemaVersion: input.profileSchema.version,
         outputSchemaVersion: input.outputSchema.version,
@@ -532,7 +594,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     return {
       trendSummary:
         this.toStringOrNull(raw.trendSummary) ??
-        '已根据公开穿搭内容抽取搭配方向。',
+        "已根据公开穿搭内容抽取搭配方向。",
       outfitCandidates,
       evidenceSources: this.normalizeTrendEvidenceSources(
         raw.evidenceSources,
@@ -548,20 +610,19 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     const keywords = this.toStringArray(raw.keywords).slice(0, 8);
     const targetCategory = this.toStringOrNull(raw.targetCategory);
     const displayCategory = this.toStringOrNull(raw.displayCategory);
-    if (!targetCategory && !displayCategory && keywords.length === 0) return null;
+    if (!targetCategory && !displayCategory && keywords.length === 0)
+      return null;
 
     return {
       targetCategory:
-        targetCategory ?? displayCategory ?? keywords[0] ?? 'accessory',
+        targetCategory ?? displayCategory ?? keywords[0] ?? "accessory",
       displayCategory:
-        displayCategory ?? targetCategory ?? keywords[0] ?? '搭配单品',
+        displayCategory ?? targetCategory ?? keywords[0] ?? "搭配单品",
       keywords,
       styleTags: this.toStringArray(raw.styleTags).slice(0, 8),
       sceneTags: this.toStringArray(raw.sceneTags).slice(0, 8),
       confidence: this.clamp01(this.toNumber(raw.confidence, 0.5)),
-      reason:
-        this.toStringOrNull(raw.reason) ??
-        '公开内容中出现的搭配关系。',
+      reason: this.toStringOrNull(raw.reason) ?? "公开内容中出现的搭配关系。",
     };
   }
 
@@ -584,16 +645,18 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     }));
   }
 
-  private normalizeTrendEvidenceSource(value: unknown): TrendEvidenceSource | null {
+  private normalizeTrendEvidenceSource(
+    value: unknown,
+  ): TrendEvidenceSource | null {
     const raw = this.toObject(value);
     const title = this.toStringOrNull(raw.title);
     const url = this.toStringOrNull(raw.url);
     if (!title || !url) return null;
     return {
       title,
-      snippet: this.toStringOrNull(raw.snippet) ?? '',
+      snippet: this.toStringOrNull(raw.snippet) ?? "",
       url,
-      source: this.toStringOrNull(raw.source) ?? 'public_search',
+      source: this.toStringOrNull(raw.source) ?? "public_search",
     };
   }
 
@@ -601,7 +664,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     raw: Record<string, unknown>,
     source: string,
     schemaVersion?: string,
-    categoryFallback = 'shoe',
+    categoryFallback = "shoe",
   ): ProductProfileResult {
     const tag = this.normalizeTagLike(raw);
     const subjectDetection = this.toObject(raw.subjectDetection);
@@ -617,9 +680,18 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       color: this.toStringOrNull(raw.color) ?? tag.colorFamily,
       styleTags: this.toStringArray(raw.styleTags),
       sceneTags: this.toStringArray(raw.sceneTags),
-      keywords: tag.keywords.length > 0 ? tag.keywords : productCategoryKeywords(category),
+      keywords:
+        tag.keywords.length > 0
+          ? tag.keywords
+          : productCategoryKeywords(category),
       confidence: tag.confidence,
-      raw: { provider: 'openai_compatible_vision', source, schemaVersion, subjectDetection, raw },
+      raw: {
+        provider: "openai_compatible_vision",
+        source,
+        schemaVersion,
+        subjectDetection,
+        raw,
+      },
     };
   }
 
@@ -627,7 +699,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     raw: Record<string, unknown>,
     input: ProductTagInput,
     schemaVersion?: string,
-    categoryFallback = 'shoe',
+    categoryFallback = "shoe",
   ): ProductTagResult {
     const tag = this.normalizeTagLike(raw);
     const category = normalizeProductCategory(tag.category, categoryFallback);
@@ -643,7 +715,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
           ? tag.keywords
           : [input.title, ...productCategoryKeywords(category)],
       confidence: tag.confidence,
-      raw: { provider: 'openai_compatible_vision', schemaVersion, raw },
+      raw: { provider: "openai_compatible_vision", schemaVersion, raw },
     };
   }
 
@@ -671,41 +743,49 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       timeConstraintDays: this.toOptionalNumber(raw.timeConstraintDays),
       color: this.toStringOrNull(raw.color),
       brand: this.toStringOrNull(raw.brand),
-      sortRule: this.toStringOrNull(raw.sortRule) ?? 'relevance_desc',
+      sortRule: this.toStringOrNull(raw.sortRule) ?? "relevance_desc",
     };
   }
 
   private toStringOrNull(value: unknown) {
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+    return typeof value === "string" && value.trim().length > 0
+      ? value.trim()
+      : null;
   }
 
   private toStringArray(value: unknown) {
     if (!Array.isArray(value)) return [];
-    return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    return value.filter(
+      (item): item is string =>
+        typeof item === "string" && item.trim().length > 0,
+    );
   }
 
   private toObject(value: unknown) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     return value as Record<string, unknown>;
   }
 
   private toIntent(value: unknown): ConversationIntent {
     const allowed: ConversationIntent[] = [
-      'refine_filter',
-      'reset_filter',
-      'ask_clarification',
-      'compare_candidates',
-      'explain_result',
-      'shopping_advice',
-      'general_chat',
+      "refine_filter",
+      "reset_filter",
+      "ask_clarification",
+      "compare_candidates",
+      "explain_result",
+      "shopping_advice",
+      "general_chat",
     ];
-    return typeof value === 'string' && allowed.includes(value as ConversationIntent)
+    return typeof value === "string" &&
+      allowed.includes(value as ConversationIntent)
       ? (value as ConversationIntent)
-      : 'ask_clarification';
+      : "ask_clarification";
   }
 
   private toNumber(value: unknown, fallback: number) {
-    return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    return typeof value === "number" && Number.isFinite(value)
+      ? value
+      : fallback;
   }
 
   private clamp01(value: number) {
@@ -715,6 +795,6 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
   }
 
   private toOptionalNumber(value: unknown) {
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
   }
 }
