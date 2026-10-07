@@ -8,6 +8,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         productPool: resolve(__dirname, 'product-pool.html'),
+        catalog: resolve(__dirname, 'catalog.html'),
       },
     },
   },

@@ -63,6 +63,16 @@ pre {
   letter-spacing: 0;
 }
 
+.topbar-links {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.topbar-links .ops-entry-link {
+  margin-left: 0;
+}
+
 .ops-entry-link {
   margin-left: auto;
   border: 1px solid #c8d2cc;
