@@ -25,6 +25,15 @@ export default () => ({
       process.env.PRODUCT_IMPORT_IMAGE_JPEG_QUALITY ?? 88,
     ),
   },
+  productPool: {
+    resumeImportOnStart: parseBoolean(
+      process.env.PRODUCT_POOL_RESUME_IMPORT_ON_START,
+      false,
+    ),
+    resumeImportBatchLimit: Number(
+      process.env.PRODUCT_POOL_RESUME_IMPORT_BATCH_LIMIT ?? 1,
+    ),
+  },
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? "official",
     enabledPlatforms:
@@ -54,6 +63,7 @@ export default () => ({
     provider: process.env.ANN_PROVIDER ?? "sqlite_vec",
     topK: Number(process.env.ANN_TOP_K ?? 50),
     minScore: Number(process.env.ANN_MIN_SCORE ?? 0.68),
+    scanBatchSize: Number(process.env.ANN_SCAN_BATCH_SIZE ?? 500),
   },
   search: {
     pipelineMode: parseSearchPipelineMode(process.env.SEARCH_PIPELINE_MODE),
