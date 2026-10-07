@@ -31,5 +31,6 @@ export interface QueryImageContentAdapter {
     box: NormalizedSubjectBox;
     paddingRatio: number;
     targetSize: number;
+    jpegQuality: number;
   }): Promise<QueryImageCropResult>;
 }

@@ -21,6 +21,7 @@ export class StandardQueryImageContentAdapterService implements QueryImageConten
     box: NormalizedSubjectBox;
     paddingRatio: number;
     targetSize: number;
+    jpegQuality: number;
   }): Promise<QueryImageCropResult> {
     const imageBuffer = await this.fetchImageBuffer(input.signedUrl);
     const image = sharp(imageBuffer, { failOn: 'none' });
@@ -40,7 +41,7 @@ export class StandardQueryImageContentAdapterService implements QueryImageConten
         fit: 'contain',
         background: { r: 245, g: 245, b: 245, alpha: 1 },
       })
-      .jpeg({ quality: 90 })
+      .jpeg({ quality: this.clampInteger(input.jpegQuality, 40, 95), mozjpeg: true })
       .toBuffer();
 
     return {
@@ -86,5 +87,10 @@ export class StandardQueryImageContentAdapterService implements QueryImageConten
 
   private clamp(value: number, min: number, max: number) {
     return Math.min(max, Math.max(min, value));
+  }
+
+  private clampInteger(value: number, min: number, max: number) {
+    if (!Number.isFinite(value)) return min;
+    return Math.floor(this.clamp(value, min, max));
   }
 }

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Product } from "@prisma/client";
+import { Prisma, Product } from "@prisma/client";
 import {
   ProductProfileResult,
   CandidateVisualVerificationResult,
@@ -173,7 +173,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
     });
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
     const filters = this.withProfileBrandScope(input.filters ?? {}, profile);
-    const products = await this.loadVerifiedProducts();
+    const categoryScope =
+      input.category ?? this.toString(filters.categoryScope) ?? profile.category;
+    const products = await this.loadVerifiedProducts({
+      filters,
+      category: categoryScope,
+    });
     if (products.length === 0 || input.queryEmbedding.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
@@ -181,9 +186,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
     const scopedProducts = this.applyCategoryScope(
       filteredByUser,
-      input.category ??
-        this.toString(filters.categoryScope) ??
-        profile.category,
+      categoryScope,
     );
     if (scopedProducts.length === 0) return [];
     const priceStats = this.computePriceStats(scopedProducts);
@@ -255,7 +258,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
     });
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
     const filters = this.withProfileBrandScope(input.filters ?? {}, profile);
-    const products = await this.loadVerifiedProducts();
+    const categoryScope = this.toString(filters.categoryScope) ?? profile.category;
+    const products = await this.loadVerifiedProducts({
+      filters,
+      category: categoryScope,
+    });
     if (products.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
@@ -263,7 +270,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
     const scopedProducts = this.applyCategoryScope(
       filteredByUser,
-      this.toString(filters.categoryScope) ?? profile.category,
+      categoryScope,
     );
     if (scopedProducts.length === 0) return [];
     const priceStats = this.computePriceStats(scopedProducts);
@@ -378,10 +385,14 @@ export class LocalProductSearchProviderService implements SearchProvider {
     }));
   }
 
-  private async loadVerifiedProducts(): Promise<Product[]> {
+  private async loadVerifiedProducts(input?: {
+    filters?: Record<string, unknown>;
+    category?: string | null;
+  }): Promise<Product[]> {
     const take = this.productScanLimit();
+    const where = this.buildProductSearchWhere(input);
     return this.prisma.product.findMany({
-      where: { tagStatus: "verified" },
+      where,
       ...(take
         ? {
             take,
@@ -389,6 +400,38 @@ export class LocalProductSearchProviderService implements SearchProvider {
           }
         : {}),
     });
+  }
+
+  private buildProductSearchWhere(input?: {
+    filters?: Record<string, unknown>;
+    category?: string | null;
+  }): Prisma.ProductWhereInput {
+    const filters = input?.filters ?? {};
+    const where: Prisma.ProductWhereInput = { tagStatus: "verified" };
+    const category = normalizeProductCategoryOrNull(input?.category ?? "");
+    if (category) where.category = category;
+
+    const platform = this.toString(filters.platform);
+    const platformsInclude = this.toStringArray(filters.platformsInclude);
+    if (platform) {
+      where.platform = platform;
+    } else if (platformsInclude.length > 0) {
+      where.platform = { in: platformsInclude };
+    }
+
+    const platformsExclude = this.toStringArray(filters.platformsExclude);
+    if (platformsExclude.length > 0) {
+      const existing = where.platform;
+      where.platform =
+        existing && typeof existing === "object"
+          ? { ...existing, notIn: platformsExclude }
+          : { notIn: platformsExclude };
+    }
+
+    const shopType = this.toString(filters.shopType);
+    if (shopType) where.shopType = shopType;
+    if (filters.stockOnly === true) where.stockStatus = "in_stock";
+    return where;
   }
 
   private async recallByAnn(input: {

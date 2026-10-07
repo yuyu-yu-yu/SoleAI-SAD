@@ -137,6 +137,16 @@ export default () => ({
   queryImagePreprocess: {
     paddingRatio: Number(process.env.QUERY_IMAGE_BBOX_PADDING_RATIO ?? 0.12),
     minConfidence: Number(process.env.QUERY_IMAGE_BBOX_MIN_CONFIDENCE ?? 0.2),
+    targetSize: Number(
+      process.env.QUERY_IMAGE_EMBEDDING_TARGET_SIZE ??
+        process.env.PRODUCT_IMPORT_IMAGE_TARGET_SIZE ??
+        320,
+    ),
+    jpegQuality: Number(process.env.QUERY_IMAGE_CROP_JPEG_QUALITY ?? 82),
+    storeCropInObjectStorage: parseBoolean(
+      process.env.QUERY_IMAGE_STORE_CROP_IN_COS,
+      false,
+    ),
     localCategoryMinConfidence: Number(
       process.env.QUERY_LOCAL_CATEGORY_MIN_CONFIDENCE ?? 0.04,
     ),
