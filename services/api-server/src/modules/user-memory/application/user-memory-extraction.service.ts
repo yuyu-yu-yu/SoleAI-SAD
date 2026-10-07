@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { extractMentionedPlatforms } from '../../../common/platforms/platform-normalization';
 import { UserMemoryService } from './user-memory.service';
 
 interface CreateProposalsFromTurnInput {
@@ -16,15 +17,6 @@ interface MemoryProposalDraft {
   sensitivity?: 'low' | 'medium' | 'high';
   confidence?: number;
 }
-
-const PLATFORM_ALIASES: Array<[string, RegExp]> = [
-  ['taobao', /淘宝|taobao/i],
-  ['tmall', /天猫|tmall/i],
-  ['jd', /京东|jd/i],
-  ['dewu', /得物|dewu/i],
-  ['pdd', /拼多多|pdd/i],
-  ['douyin', /抖音|douyin/i],
-];
 
 const BRAND_ALIASES: Array<[string, RegExp]> = [
   ['Nike', /nike|耐克/i],
@@ -192,7 +184,7 @@ export class UserMemoryExtractionService {
   }
 
   private extractPlatformPreferences(message: string) {
-    const platforms = this.matchAliases(message, PLATFORM_ALIASES);
+    const platforms = extractMentionedPlatforms(message);
     if (platforms.length === 0) return {};
     if (/不要|不看|排除|拉黑|别给我|不想看|以后别|no |not |exclude|block/i.test(message)) {
       return { excludedPlatforms: platforms };

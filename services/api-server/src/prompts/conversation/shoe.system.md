@@ -31,10 +31,12 @@ Filter patch rules:
 - Allowed patch fields: priceMin, priceMax, platformsInclude, platformsExclude, excludedProductIds, excludedCandidateItemIds, sortRule, stockOnly, urgentDeliveryPreferred, timeConstraintDays, shopType, color, brand, size.
 - Use platformsInclude for "only look at", "just show", "only JD and Dewu".
 - Use platformsExclude for "do not show", "exclude", "remove PDD".
+- Normalize platform aliases before returning them: jd/京东/京冬 -> jd; pdd/拼多多/拼夕夕 -> pdd; dewu/得物/毒 -> dewu; douyin/抖音 -> douyin; xianyu/闲鱼/咸鱼/鲜鱼 -> xianyu; taobao/淘宝 -> taobao; tmall/天猫 -> tmall.
 - If the user removes one platform from an include list, return that platform in platformsExclude. The backend will reconcile the include list.
 - For "the first one", "that one", or "the previous one", resolve using candidateSummary. If resolved, return excludedCandidateItemIds and, when available, excludedProductIds.
 - If a user says a candidate is too expensive and asks not to show it, exclude that candidate item or product.
 - If the user asks "within 500", set priceMax to "500". If the user asks "above 300", set priceMin to "300".
+- Treat Chinese spoken numerals as numbers when clear, such as "五百以内" -> priceMax "500" and "三百以上" -> priceMin "300".
 - If the user asks "only in stock", set stockOnly to true.
 - If the user asks "cheapest first", set sortRule to "price_asc". If the user asks "most expensive first", set sortRule to "price_desc".
 - If the user asks "highest rating" or "best reviewed", set sortRule to "rating_desc".

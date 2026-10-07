@@ -6,6 +6,10 @@ import {
   MODEL_ADAPTER,
   ModelAdapter,
 } from "../../../adapters/model/model-adapter.interface";
+import {
+  displayPlatformLabel,
+} from "../../../common/platforms/platform-normalization";
+import { extractShoppingFilterPatch } from "../../../common/shopping/shopping-filter-heuristics";
 import { ConversationIntentAdapter } from "./conversation-intent-adapter.interface";
 
 const INTENTS: ConversationIntent[] = [
@@ -33,6 +37,9 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   async parseTurn(
     input: ConversationTurnParseInput,
   ): Promise<ConversationTurnParseResult> {
+    const deterministicTurn = this.parseDeterministicTurn(input);
+    if (deterministicTurn) return deterministicTurn;
+
     const parsed = this.guardParsedTurn(
       input,
       await this.parseWithFallback(input),
@@ -49,6 +56,51 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       confidence: this.toConfidence(parsed.confidence),
       raw: this.toRecord(parsed.raw),
     };
+  }
+
+  private parseDeterministicTurn(
+    input: ConversationTurnParseInput,
+  ): ConversationTurnParseResult | null {
+    const message = input.latestUserMessage;
+    if (this.isAdviceFirstQuestion(message)) return null;
+
+    const filterPatch = this.extractFilterPatch(message);
+    const hasPatch = Object.keys(filterPatch).length > 0;
+    if (this.isResetRequest(message)) {
+      return {
+        intent: "reset_filter",
+        filterPatch,
+        filterRemove: [],
+        shouldResetPreviousFilters: true,
+        assistantMessage: this.buildFallbackAssistantMessage(filterPatch),
+        confidence: hasPatch ? 0.74 : 0.7,
+        raw: {
+          provider: "local_conversation_fast_path",
+          localClassifier: "reset_filter",
+        },
+      };
+    }
+
+    if (
+      hasPatch &&
+      (this.isExplicitFilterRequest(message) ||
+        this.isProductSearchRequest(message))
+    ) {
+      return {
+        intent: "refine_filter",
+        filterPatch,
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage: this.buildFallbackAssistantMessage(filterPatch),
+        confidence: 0.78,
+        raw: {
+          provider: "local_conversation_fast_path",
+          localClassifier: "deterministic_filter",
+        },
+      };
+    }
+
+    return null;
   }
 
   private async parseWithFallback(
@@ -317,104 +369,7 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   }
 
   private extractFilterPatch(message: string): Record<string, unknown> {
-    const patch: Record<string, unknown> = {};
-    const priceMax = this.extractPriceMax(message);
-    if (priceMax) patch.priceMax = priceMax;
-    if (/有货|现货|可拍/i.test(message)) patch.stockOnly = true;
-    if (/包邮|免邮|free\s*shipping/i.test(message))
-      patch.freeShippingOnly = true;
-    if (/便宜|低价|价格优先|最低|从低到高/i.test(message))
-      patch.sortRule = "price_asc";
-    if (
-      /匹配|匹配度|相似|相似度|最像|相关度|relevance|similarity/i.test(message)
-    ) {
-      patch.sortRule = "relevance_desc";
-    }
-    if (/从高到低|最贵|高价优先/i.test(message)) patch.sortRule = "price_desc";
-    if (/好评|评分|评价/i.test(message)) patch.sortRule = "rating_desc";
-    if (/送达|到货|最快/i.test(message)) patch.sortRule = "delivery_asc";
-    if (/旗舰店|官方店|官方旗舰/i.test(message)) patch.shopType = "flagship";
-
-    const platforms = this.extractPlatforms(message);
-    if (platforms.length > 0) patch.platformsInclude = platforms;
-
-    const brand = this.extractBrand(message);
-    if (brand) patch.brand = brand;
-
-    const color = this.extractColor(message);
-    if (color) patch.color = color;
-
-    const size = this.extractShoeSize(message);
-    if (size) patch.size = size;
-
-    return patch;
-  }
-
-  private extractPriceMax(message: string) {
-    const explicitCurrency = message.match(
-      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)?\s*(\d{2,5})\s*(?:元|块|rmb|RMB|¥)/u,
-    );
-    if (explicitCurrency?.[1]) return explicitCurrency[1];
-
-    const explicitBudget = message.match(
-      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)\D{0,8}(\d{2,5})/u,
-    );
-    if (explicitBudget?.[1]) return explicitBudget[1];
-
-    const rangeLimit = message.match(/(\d{3,5})\s*(?:以内|以下|内)/u);
-    if (rangeLimit?.[1]) return rangeLimit[1];
-
-    return null;
-  }
-
-  private extractPlatforms(message: string) {
-    const platforms: string[] = [];
-    const aliases: Array<[string, RegExp]> = [
-      ["taobao", /淘宝|taobao/i],
-      ["tmall", /天猫|tmall/i],
-      ["jd", /京东|jd/i],
-      ["dewu", /得物|dewu/i],
-      ["pdd", /拼多多|pdd/i],
-    ];
-    for (const [platform, pattern] of aliases) {
-      if (pattern.test(message)) platforms.push(platform);
-    }
-    return [...new Set(platforms)];
-  }
-
-  private extractBrand(message: string) {
-    const aliases: Array<[string, RegExp]> = [
-      ["Nike", /nike|耐克/i],
-      ["Adidas", /adidas|阿迪/i],
-      ["Puma", /puma|彪马/i],
-      ["Anta", /anta|安踏/i],
-      ["Li-Ning", /li[- ]?ning|李宁/i],
-      ["New Balance", /new balance|nb|新百伦/i],
-      ["ASICS", /asics|亚瑟士/i],
-    ];
-    return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
-  }
-
-  private extractColor(message: string) {
-    const aliases: Array<[string, RegExp]> = [
-      ["black_white", /黑白|black\s*white|white\s*black/i],
-      ["white", /白色|白鞋|white/i],
-      ["black", /黑色|黑鞋|black/i],
-      ["gray", /灰色|grey|gray/i],
-      ["blue", /蓝色|blue/i],
-      ["red", /红色|red/i],
-      ["green", /绿色|green/i],
-      ["brown", /棕色|brown/i],
-    ];
-    return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
-  }
-
-  private extractShoeSize(message: string) {
-    return (
-      /(?:鞋码|码数|穿|穿着|平时穿|尺码|size|wear)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
-        message,
-      )?.[1] ?? null
-    );
+    return extractShoppingFilterPatch(message);
   }
 
   private buildFallbackAssistantMessage(filterPatch: Record<string, unknown>) {
@@ -425,11 +380,25 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     if (filterPatch.stockOnly === true) parts.push("只看有货");
     if (filterPatch.freeShippingOnly === true) parts.push("只看包邮");
     if (filterPatch.priceMax) parts.push(`${filterPatch.priceMax}元以内`);
+    if (filterPatch.priceMin) parts.push(`${filterPatch.priceMin}元以上`);
     if (filterPatch.shopType === "flagship") parts.push("优先旗舰店");
     if (Array.isArray(filterPatch.platformsInclude)) {
-      parts.push(`平台限定为 ${filterPatch.platformsInclude.join("、")}`);
+      parts.push(
+        `平台限定为 ${filterPatch.platformsInclude
+          .map((platform) => displayPlatformLabel(platform))
+          .join("、")}`,
+      );
+    }
+    if (Array.isArray(filterPatch.platformsExclude)) {
+      parts.push(
+        `不看 ${filterPatch.platformsExclude
+          .map((platform) => displayPlatformLabel(platform))
+          .join("、")}`,
+      );
     }
     if (filterPatch.sortRule === "price_asc") parts.push("按价格从低到高");
+    if (filterPatch.sortRule === "price_desc") parts.push("按价格从高到低");
+    if (filterPatch.sortRule === "relevance_desc") parts.push("按匹配度优先");
     if (filterPatch.sortRule === "rating_desc") parts.push("按评分优先");
     if (filterPatch.sortRule === "delivery_asc") parts.push("按送达速度优先");
     return parts.length > 0
