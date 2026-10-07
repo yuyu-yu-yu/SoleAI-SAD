@@ -1,31 +1,31 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { CandidateItem } from '@prisma/client';
-import { createId } from '../../../common/utils/id';
+import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { CandidateItem } from "@prisma/client";
+import { createId } from "../../../common/utils/id";
 import {
   SEARCH_PROVIDER,
   SearchProvider,
-} from '../../../adapters/search-provider/search-provider.interface';
-import { PrismaService } from '../../../persistence/prisma/prisma.service';
-import { MoreCandidatesDto } from '../dto/more-candidates.dto';
-import { ShortlistCandidateDto } from '../dto/shortlist-candidate.dto';
-import { TrendOutfitService } from '../../trend-outfit/application/trend-outfit.service';
+} from "../../../adapters/search-provider/search-provider.interface";
+import { PrismaService } from "../../../persistence/prisma/prisma.service";
+import { MoreCandidatesDto } from "../dto/more-candidates.dto";
+import { ShortlistCandidateDto } from "../dto/shortlist-candidate.dto";
+import { TrendOutfitService } from "../../trend-outfit/application/trend-outfit.service";
 import {
   CANDIDATE_CURSOR_ADAPTER,
   CandidateCursorAdapter,
-} from './candidate-cursor-adapter.interface';
+} from "./candidate-cursor-adapter.interface";
 import {
   CANDIDATE_ITEM_ADAPTER,
   CandidateItemAdapter,
-} from './candidate-item-adapter.interface';
+} from "./candidate-item-adapter.interface";
 import {
   CANDIDATE_SEARCH_CONTEXT_ADAPTER,
   CandidateSearchContextAdapter,
-} from './candidate-search-context-adapter.interface';
+} from "./candidate-search-context-adapter.interface";
 import {
   CANDIDATE_VIEW_ADAPTER,
   CandidateViewAdapter,
-} from './candidate-view-adapter.interface';
+} from "./candidate-view-adapter.interface";
 
 @Injectable()
 export class CandidatesService {
@@ -48,39 +48,53 @@ export class CandidatesService {
   ) {}
 
   async getCurrentCandidates(sessionId: string) {
-    const session = await this.prisma.querySession.findUnique({ where: { id: sessionId } });
-    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+    const session = await this.prisma.querySession.findUnique({
+      where: { id: sessionId },
+    });
+    if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
 
     const snapshot = await this.prisma.candidateSnapshot.findFirst({
       where: { sessionId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       include: {
         _count: { select: { items: true } },
         items: {
-          orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
+          orderBy: [{ rank: "asc" }, { amount: "asc" }],
           take: this.initialReturnLimit(),
         },
       },
     });
-    if (!snapshot) throw new NotFoundException('CANDIDATE_SNAPSHOT_NOT_FOUND');
+    if (!snapshot) throw new NotFoundException("CANDIDATE_SNAPSHOT_NOT_FOUND");
 
     const fallbackSnapshot = snapshot.degraded
       ? await this.prisma.fallbackSnapshot.findFirst({
           where: { sessionId },
-          orderBy: { createdAt: 'desc' },
+          orderBy: { createdAt: "desc" },
         })
       : null;
     const items = snapshot.items.map((item, index) =>
-      this.candidateViewAdapter.buildCandidateView(item, snapshot.items, index + 1),
+      this.candidateViewAdapter.buildCandidateView(
+        item,
+        snapshot.items,
+        index + 1,
+      ),
     );
     const cursor = await this.candidateCursorAdapter.findActive(snapshot.id);
 
     return {
       candidateSnapshotId: snapshot.id,
       degraded: snapshot.degraded,
-      appliedFilter: this.candidateViewAdapter.buildAppliedFilterView(snapshot.appliedFilterJson),
-      fallback: snapshot.degraded ? this.candidateViewAdapter.buildFallbackView(fallbackSnapshot?.payloadJson ?? null) : null,
-      cursor: cursor ? this.candidateCursorAdapter.buildCursorSummaryView(cursor) : null,
+      appliedFilter: this.candidateViewAdapter.buildAppliedFilterView(
+        snapshot.appliedFilterJson,
+      ),
+      fallback: snapshot.degraded
+        ? this.candidateViewAdapter.buildFallbackView(
+            fallbackSnapshot?.payloadJson ?? null,
+          )
+        : null,
+      cursor: cursor
+        ? this.candidateCursorAdapter.buildCursorSummaryView(cursor)
+        : null,
       sortOptions: this.candidateViewAdapter.buildSortOptions(),
       searchProgress: this.candidateViewAdapter.buildSearchProgress(
         items as Array<{ platformName: string; candidateItemId: string }>,
@@ -132,6 +146,10 @@ export class CandidatesService {
         profile: context.profile,
         queryEmbedding: context.queryEmbedding,
         queryImageUrl: null,
+        embeddingKind:
+          context.preprocess?.selectionSource === "text_turn"
+            ? "multimodal"
+            : "visual",
         excludeProductKeys: context.excludeProductKeys,
         limit: requestedFallbackCount,
       });
@@ -160,13 +178,16 @@ export class CandidatesService {
                   lt: startRank + createData.length,
                 },
               },
-              orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
+              orderBy: [{ rank: "asc" }, { amount: "asc" }],
             })
           : [];
     }
 
     const allItems = [...context.snapshot.items, ...appendedItems];
-    const returnedItems = [...snapshotPageItems, ...appendedItems].slice(0, limit);
+    const returnedItems = [...snapshotPageItems, ...appendedItems].slice(
+      0,
+      limit,
+    );
     const newOffset = previousOffset + returnedItems.length;
     const exhausted = this.isCursorExhaustedAfterPage({
       cursorWasExhausted: context.cursor.exhausted,
@@ -184,7 +205,8 @@ export class CandidatesService {
       newOffset,
       exhausted,
     });
-    const returnedFromRank = returnedItems.length > 0 ? previousOffset + 1 : newOffset;
+    const returnedFromRank =
+      returnedItems.length > 0 ? previousOffset + 1 : newOffset;
 
     return {
       candidateSnapshotId: context.snapshot.id,
@@ -218,8 +240,7 @@ export class CandidatesService {
     return this.candidateCursorAdapter.createForSnapshot({
       ...input,
       exhausted:
-        input.offset >= totalCandidates &&
-        input.fallbackSearchAllowed !== true,
+        input.offset >= totalCandidates && input.fallbackSearchAllowed !== true,
     });
   }
 
@@ -229,14 +250,16 @@ export class CandidatesService {
       include: {
         snapshot: {
           include: {
-            items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] },
+            items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] },
           },
         },
       },
     });
-    if (!item) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
+    if (!item) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
 
-    const priceRank = item.snapshot.items.findIndex((candidate) => candidate.id === item.id) + 1;
+    const priceRank =
+      item.snapshot.items.findIndex((candidate) => candidate.id === item.id) +
+      1;
     return this.candidateViewAdapter.buildCandidateDetailView(
       item,
       item.snapshot.items,
@@ -246,23 +269,23 @@ export class CandidatesService {
 
   async getSessionCart(sessionId: string) {
     const session = this.toString(sessionId);
-    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+    if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
 
     const exists = await this.prisma.querySession.findUnique({
       where: { id: session },
       select: { id: true },
     });
-    if (!exists) throw new NotFoundException('SESSION_NOT_FOUND');
+    if (!exists) throw new NotFoundException("SESSION_NOT_FOUND");
 
     const cartItems = await this.prisma.sessionCartItem.findMany({
       where: { sessionId: session },
-      orderBy: [{ createdAt: 'asc' }],
+      orderBy: [{ createdAt: "asc" }],
       include: {
         candidateItem: {
           include: {
             snapshot: {
               include: {
-                items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] },
+                items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] },
               },
             },
           },
@@ -292,8 +315,8 @@ export class CandidatesService {
   ) {
     const session = this.toString(sessionId);
     const candidate = this.toString(candidateItemId);
-    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
-    if (!candidate) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
+    if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
+    if (!candidate) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
 
     const item = await this.prisma.candidateItem.findFirst({
       where: {
@@ -306,8 +329,8 @@ export class CandidatesService {
         id: true,
       },
     });
-    if (!item) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
-    const source = this.toString(dto.source) ?? 'unknown';
+    if (!item) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
+    const source = this.toString(dto.source) ?? "unknown";
 
     await this.prisma.sessionCartItem.upsert({
       where: {
@@ -318,7 +341,7 @@ export class CandidatesService {
       },
       update: { source },
       create: {
-        id: createId('cart_item'),
+        id: createId("cart_item"),
         sessionId: session,
         candidateItemId: candidate,
         source,
@@ -343,11 +366,11 @@ export class CandidatesService {
       selected: true,
       source,
       cart: {
-        status: 'stored',
+        status: "stored",
       },
       trendOutfitPrewarm: {
-        status: 'queued',
-        cacheTarget: 'trend:recommend',
+        status: "queued",
+        cacheTarget: "trend:recommend",
       },
     };
   }
@@ -355,8 +378,8 @@ export class CandidatesService {
   async removeFromSessionCart(sessionId: string, candidateItemId: string) {
     const session = this.toString(sessionId);
     const candidate = this.toString(candidateItemId);
-    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
-    if (!candidate) throw new NotFoundException('CANDIDATE_ITEM_NOT_FOUND');
+    if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
+    if (!candidate) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
 
     const deleted = await this.prisma.sessionCartItem.deleteMany({
       where: {
@@ -373,38 +396,46 @@ export class CandidatesService {
     };
   }
 
-  private async buildMoreContext(sessionId: string, cursorId: string | undefined, limit: number) {
+  private async buildMoreContext(
+    sessionId: string,
+    cursorId: string | undefined,
+    limit: number,
+  ) {
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
       include: {
         profileSnapshot: true,
-        filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
-        queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
-        candidateSnapshots: {
-          orderBy: { createdAt: 'desc' },
+        filterSnapshots: { orderBy: { createdAt: "desc" }, take: 1 },
+        queryImagePreprocessSnapshots: {
+          orderBy: { createdAt: "desc" },
           take: 1,
-          include: { items: { orderBy: [{ rank: 'asc' }, { amount: 'asc' }] } },
+        },
+        candidateSnapshots: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          include: { items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] } },
         },
       },
     });
-    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+    if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
 
     const snapshot = session.candidateSnapshots[0];
-    if (!snapshot) throw new NotFoundException('CANDIDATE_SNAPSHOT_NOT_FOUND');
+    if (!snapshot) throw new NotFoundException("CANDIDATE_SNAPSHOT_NOT_FOUND");
 
     const preprocess = session.queryImagePreprocessSnapshots[0] ?? null;
     const queryEmbedding =
-      preprocess && preprocess.status === 'ready'
+      preprocess && preprocess.status === "ready"
         ? this.candidateSearchContextAdapter.toQueryEmbedding(preprocess)
         : [];
 
     const activeFilter = session.filterSnapshots[0] ?? null;
-    const filterRaw = this.candidateSearchContextAdapter.toFilterRaw(activeFilter);
+    const filterRaw =
+      this.candidateSearchContextAdapter.toFilterRaw(activeFilter);
     const fallbackSearchAllowed = Boolean(
       this.searchProvider.searchMoreShoes &&
-        preprocess &&
-        preprocess.status === 'ready' &&
-        queryEmbedding.length > 0,
+      preprocess &&
+      preprocess.status === "ready" &&
+      queryEmbedding.length > 0,
     );
     const usableCursor = await this.candidateCursorAdapter.resolveForSnapshot({
       cursorId,
@@ -417,7 +448,9 @@ export class CandidatesService {
       sortRule: this.toString(filterRaw.sortRule),
     });
 
-    const profile = this.candidateSearchContextAdapter.toProfile(session.profileSnapshot);
+    const profile = this.candidateSearchContextAdapter.toProfile(
+      session.profileSnapshot,
+    );
     const keywords = this.candidateSearchContextAdapter.toKeywords(
       session.profileSnapshot,
     );
@@ -431,7 +464,9 @@ export class CandidatesService {
       keywords,
       filterRaw,
       queryEmbedding,
-      excludeProductKeys: this.candidateItemAdapter.extractReturnedProductKeys(snapshot.items),
+      excludeProductKeys: this.candidateItemAdapter.extractReturnedProductKeys(
+        snapshot.items,
+      ),
       fallbackSearchAllowed,
     };
   }
@@ -464,14 +499,17 @@ export class CandidatesService {
   }
 
   private initialReturnLimit() {
-    const configured = this.config.get<number>('search.initialReturnLimit') ?? 30;
+    const configured =
+      this.config.get<number>("search.initialReturnLimit") ?? 30;
     const parsed = Number(configured);
     if (!Number.isFinite(parsed) || parsed <= 0) return 30;
     return Math.floor(parsed);
   }
 
   private toString(value: unknown) {
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+    return typeof value === "string" && value.trim().length > 0
+      ? value.trim()
+      : null;
   }
 
   private normalizeTrendLimit(value: unknown) {
