@@ -319,6 +319,8 @@ export class SessionsService {
 
     let detailedProfileStarted = false;
     let categoryPromise: Promise<string> | null = null;
+    let detailedProfilePromise: Promise<ProductProfileResult | null> | null =
+      null;
     const startCropDrivenJobs = (event: {
       queryImageUrl: string;
       selectedBox?: unknown;
@@ -341,13 +343,14 @@ export class SessionsService {
             imageUrl: event.queryImageUrl,
             categoryHint: category,
           });
-      void this.runDetailedProfileJob({
+      detailedProfilePromise = this.runDetailedProfileJob({
         sessionId,
         asset,
         categoryHint: category,
         queryImageUrl: event.queryImageUrl,
         box: event.selectedBox,
       });
+      void detailedProfilePromise;
     };
 
     const preprocess = await this.queryImagePreprocess.createUserSelection({
@@ -385,6 +388,7 @@ export class SessionsService {
             asset,
             categoryHint: annCategory,
             box: initialSubjectSelection,
+            profilePromise: detailedProfilePromise,
             queryEmbedding: preprocess.queryEmbedding,
             queryImageUrl: preprocess.queryImageUrl,
             filters: fastFilter,
@@ -1209,6 +1213,7 @@ export class SessionsService {
     asset: Pick<ImageAsset, "id" | "bucketGroup" | "objectKey">;
     categoryHint: string;
     box?: unknown;
+    profilePromise?: Promise<ProductProfileResult | null> | null;
     queryEmbedding: number[];
     queryImageUrl?: string | null;
     filters: Record<string, unknown>;
@@ -1218,6 +1223,7 @@ export class SessionsService {
       asset: input.asset,
       categoryHint: input.categoryHint,
       box: input.box,
+      profilePromise: input.profilePromise,
       queryImageUrl: input.queryImageUrl,
     });
     const keywords =
@@ -1250,6 +1256,7 @@ export class SessionsService {
     categoryHint: string;
     queryImageUrl?: string | null;
     box?: unknown;
+    profilePromise?: Promise<ProductProfileResult | null> | null;
   }): Promise<ProductProfileResult> {
     const fallbackProfile = this.buildPendingImageProfile(input.categoryHint);
     if (!input.queryImageUrl) return fallbackProfile;
@@ -1269,11 +1276,23 @@ export class SessionsService {
       return cached;
     }
 
-    const readyProfile = await this.waitForDetailedProfile(
-      input.sessionId,
-      this.initialDetailedProfileWaitMs(),
-    );
-    if (readyProfile) return readyProfile;
+    if (input.profilePromise) {
+      try {
+        const profile = await this.withTimeout(
+          input.profilePromise,
+          this.lightweightProfileWaitMs(),
+        );
+        if (profile) return profile;
+      } catch {
+        // Keep the first screen bounded; the background profile job continues.
+      }
+    } else {
+      const readyProfile = await this.waitForDetailedProfile(
+        input.sessionId,
+        this.lightweightProfileWaitMs(),
+      );
+      if (readyProfile) return readyProfile;
+    }
 
     return {
       ...fallbackProfile,
@@ -1362,7 +1381,7 @@ export class SessionsService {
     categoryHint: string;
     queryImageUrl: string;
     box?: unknown;
-  }) {
+  }): Promise<ProductProfileResult | null> {
     try {
       await this.markDetailedProfileStatus(input.sessionId, "running", {
         sourceImage: "query_crop",
@@ -1395,6 +1414,7 @@ export class SessionsService {
         detailedProfileStatus: "ready",
         sourceImage: "query_crop",
       });
+      return profile;
     } catch (error) {
       try {
         await this.markDetailedProfileStatus(input.sessionId, "failed", {
@@ -1404,6 +1424,7 @@ export class SessionsService {
       } catch {
         // The fast ANN result must remain usable even if the background status update fails.
       }
+      return null;
     }
   }
 
@@ -1643,6 +1664,15 @@ export class SessionsService {
     return Number.isFinite(configured) && configured > 0
       ? Math.floor(configured)
       : 1500;
+  }
+
+  private lightweightProfileWaitMs() {
+    const configured =
+      this.config.get<number>("search.lightweightProfileWaitMs") ??
+      this.initialDetailedProfileWaitMs();
+    return Number.isFinite(configured) && configured > 0
+      ? Math.max(1000, Math.floor(configured))
+      : this.initialDetailedProfileWaitMs();
   }
 
   private detailedProfileTimeoutMs() {
