@@ -15,6 +15,7 @@ import { HealthModule } from './modules/health/health.module';
 import { ProductPoolModule } from './modules/product-pool/product-pool.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UserMemoryModule } from './modules/user-memory/user-memory.module';
+import { TrendOutfitModule } from './modules/trend-outfit/trend-outfit.module';
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { UserMemoryModule } from './modules/user-memory/user-memory.module';
     CandidatesModule,
     TurnsModule,
     SuggestionsModule,
+    TrendOutfitModule,
     DetailsModule,
     FallbackModule,
     HealthModule,

@@ -27,6 +27,7 @@ export interface CandidateCursorAdapter {
     offset: number;
     limit?: number;
     sortRule?: string | null;
+    exhausted?: boolean;
   }): Promise<CandidatePaginationCursor>;
   resolveForSnapshot(input: {
     cursorId?: string;
@@ -43,6 +44,7 @@ export interface CandidateCursorAdapter {
     requestedLimit: number;
     returnedCount: number;
     newOffset: number;
+    exhausted?: boolean;
   }): Promise<CandidatePaginationCursor>;
   buildCursorView(
     cursor: CandidatePaginationCursor,

@@ -12,7 +12,12 @@ export const SESSION_VIEW_ADAPTER = Symbol('SESSION_VIEW_ADAPTER');
 export type SessionViewRecord = QuerySession & {
   profileSnapshot: ProductProfileSnapshot | null;
   filterSnapshots: FilterSnapshot[];
-  candidateSnapshots: Array<CandidateSnapshot & { items: CandidateItem[] }>;
+  candidateSnapshots: Array<
+    CandidateSnapshot & {
+      items: CandidateItem[];
+      _count?: { items: number };
+    }
+  >;
   queryImagePreprocessSnapshots: QueryImagePreprocessSnapshot[];
 };
 

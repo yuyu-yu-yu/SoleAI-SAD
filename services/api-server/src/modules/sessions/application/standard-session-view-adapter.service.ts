@@ -1,13 +1,13 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { fromJson } from '../../../common/utils/json';
+import { Inject, Injectable } from "@nestjs/common";
+import { fromJson } from "../../../common/utils/json";
 import {
   QUERY_IMAGE_PREPROCESS_ADAPTER,
   QueryImagePreprocessAdapter,
-} from './query-image-preprocess-adapter.interface';
+} from "./query-image-preprocess-adapter.interface";
 import {
   SessionViewAdapter,
   SessionViewRecord,
-} from './session-view-adapter.interface';
+} from "./session-view-adapter.interface";
 
 @Injectable()
 export class StandardSessionViewAdapterService implements SessionViewAdapter {
@@ -44,17 +44,21 @@ export class StandardSessionViewAdapterService implements SessionViewAdapter {
             category: profile.category,
             brand: profile.brand,
             modelLine:
-              typeof profileRaw.modelLine === 'string'
+              typeof profileRaw.modelLine === "string"
                 ? profileRaw.modelLine
                 : null,
             colorFamily:
-              typeof profileRaw.colorFamily === 'string'
+              typeof profileRaw.colorFamily === "string"
                 ? profileRaw.colorFamily
                 : null,
             colorway:
-              typeof profileRaw.colorway === 'string' ? profileRaw.colorway : null,
+              typeof profileRaw.colorway === "string"
+                ? profileRaw.colorway
+                : null,
             shoeType:
-              typeof profileRaw.shoeType === 'string' ? profileRaw.shoeType : null,
+              typeof profileRaw.shoeType === "string"
+                ? profileRaw.shoeType
+                : null,
             size: profile.size,
             color: profile.color,
             styleTags: fromJson<string[]>(profile.styleTagsJson, []),
@@ -93,13 +97,18 @@ export class StandardSessionViewAdapterService implements SessionViewAdapter {
             brand: activeFilter.brand,
             platform: activeFilter.platform,
             sortRule: activeFilter.sortRule,
+            searchPipelineMode:
+              typeof activeFilterRaw.searchPipelineMode === "string"
+                ? activeFilterRaw.searchPipelineMode
+                : "current_ann_then_refine",
             raw: activeFilterRaw,
           }
         : null,
       candidateSummary: candidateSnapshot
         ? {
             candidateSnapshotId: candidateSnapshot.id,
-            candidateCount: candidateSnapshot.items.length,
+            candidateCount:
+              candidateSnapshot._count?.items ?? candidateSnapshot.items.length,
           }
         : null,
     };
@@ -108,7 +117,7 @@ export class StandardSessionViewAdapterService implements SessionViewAdapter {
   private toStringArray(value: unknown) {
     if (!Array.isArray(value)) return [];
     return value.filter(
-      (item): item is string => typeof item === 'string' && item.length > 0,
+      (item): item is string => typeof item === "string" && item.length > 0,
     );
   }
 }

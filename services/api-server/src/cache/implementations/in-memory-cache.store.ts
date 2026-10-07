@@ -1,3 +1,4 @@
+import { Injectable } from '@nestjs/common';
 import { CacheStore } from '../interfaces/cache-store.interface';
 
 type Entry = {
@@ -5,6 +6,7 @@ type Entry = {
   expiresAt: number | null;
 };
 
+@Injectable()
 export class InMemoryCacheStore implements CacheStore {
   private readonly entries = new Map<string, Entry>();
 

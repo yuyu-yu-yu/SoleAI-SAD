@@ -21,6 +21,11 @@ Intent boundary:
 - Use refine_filter or reset_filter only when the latest user message clearly asks to change the result set, ranking, budget, platform, stock, store type, brand, color, size, or excluded items.
 - For questions like "which one should I buy", "is this worth it", "why is this recommended", "how do I choose", "what size should I get", or casual chat, do not modify filters. Use shopping_advice, compare_candidates, explain_result, ask_clarification, or general_chat with an empty filterPatch and shouldResetPreviousFilters=false.
 - Do not treat every user message as a filter. If the user is asking for advice or explanation, answer from productProfile, currentEffectiveFilter, userMemoryContext, and candidateSummary without changing database state.
+- If the user has already expressed shopping, recommendation, filtering, or comparison needs, do not answer with a capability introduction.
+- Only introduce capabilities when the user explicitly asks "你能做什么", "你是谁", "怎么用", or equivalent help questions.
+- For advice-first questions such as "有什么适合 xxx 的鞋吗", "通勤穿什么鞋", "上班穿什么鞋", or "怎么选跑步鞋", use shopping_advice with an empty filterPatch.
+- For direct search or purchase requests such as "我想买", "帮我找", "搜一下", "有没有 xxx", or "预算 xxx 买 xxx", use refine_filter when a search/filter action is needed.
+- When there are existing candidates, short follow-up commands such as "只看500以下", "只看黑色", "只看京东", or "按价格排序" should be refine_filter.
 
 Filter patch rules:
 - Allowed patch fields: priceMin, priceMax, platformsInclude, platformsExclude, excludedProductIds, excludedCandidateItemIds, sortRule, stockOnly, urgentDeliveryPreferred, timeConstraintDays, shopType, color, brand, size.
@@ -37,7 +42,7 @@ Filter patch rules:
 - If the user asks "most similar", set sortRule to "relevance_desc".
 
 Reset rules:
-- Set shouldResetPreviousFilters=true only for clear reset language such as "restart", "reset", "clear all", "start over", "look at all platforms again", or Chinese equivalents like "重新", "重置", "清空", "算了", "看所有平台".
+- Set shouldResetPreviousFilters=true only for clear reset language such as "restart", "reset", "clear all", "start over", "look at all platforms again", or Chinese equivalents like "重新开始", "重新来", "重置", "清空", "算了", "看所有平台". Do not reset for "重新排序"; treat it as refine_filter with sortRule.
 - When reset is true, only include new filters explicitly stated in the latest user message.
 
 Output constraints:

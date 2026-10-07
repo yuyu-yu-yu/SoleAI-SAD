@@ -1,7 +1,11 @@
-import { Injectable } from '@nestjs/common';
-import { FilterSnapshot } from '@prisma/client';
-import { ConversationTurnParseResult } from '../../../adapters/model/model-adapter.interface';
-import { fromJson, toJsonString } from '../../../common/utils/json';
+import { Injectable } from "@nestjs/common";
+import { FilterSnapshot } from "@prisma/client";
+import { ConversationTurnParseResult } from "../../../adapters/model/model-adapter.interface";
+import {
+  PRODUCT_SEARCH_PIPELINE_MODES,
+  ProductSearchPipelineMode,
+} from "../../../adapters/search-provider/search-provider.interface";
+import { fromJson, toJsonString } from "../../../common/utils/json";
 
 export interface EffectiveFilterState {
   [key: string]: unknown;
@@ -13,12 +17,14 @@ export interface EffectiveFilterState {
   excludedCandidateItemIds: string[];
   sortRule: string;
   stockOnly: boolean;
+  freeShippingOnly: boolean;
   urgentDeliveryPreferred: boolean;
   timeConstraintDays: number | null;
   shopType: string | null;
   color: string | null;
   brand: string | null;
   size: string | null;
+  searchPipelineMode: ProductSearchPipelineMode;
 }
 
 export interface FilterMergeMeta {
@@ -34,41 +40,43 @@ export interface FilterMergeResult {
 }
 
 const ALLOWED_PATCH_FIELDS = new Set([
-  'priceMin',
-  'priceMax',
-  'platformsInclude',
-  'platformsExclude',
-  'excludedProductIds',
-  'excludedCandidateItemIds',
-  'sortRule',
-  'stockOnly',
-  'urgentDeliveryPreferred',
-  'timeConstraintDays',
-  'shopType',
-  'color',
-  'brand',
-  'size',
-  'platform',
+  "priceMin",
+  "priceMax",
+  "platformsInclude",
+  "platformsExclude",
+  "excludedProductIds",
+  "excludedCandidateItemIds",
+  "sortRule",
+  "stockOnly",
+  "freeShippingOnly",
+  "urgentDeliveryPreferred",
+  "timeConstraintDays",
+  "shopType",
+  "color",
+  "brand",
+  "size",
+  "platform",
+  "searchPipelineMode",
 ]);
 
 const PLATFORM_VALUES = new Set([
-  'taobao',
-  'tmall',
-  'jd',
-  'vipshop',
-  'suning',
-  'dewu',
-  'pdd',
-  'douyin',
-  'xianyu',
-  'manual',
+  "taobao",
+  "tmall",
+  "jd",
+  "vipshop",
+  "suning",
+  "dewu",
+  "pdd",
+  "douyin",
+  "xianyu",
+  "manual",
 ]);
 const SORT_RULE_VALUES = new Set([
-  'price_asc',
-  'price_desc',
-  'relevance_desc',
-  'rating_desc',
-  'delivery_asc',
+  "price_asc",
+  "price_desc",
+  "relevance_desc",
+  "rating_desc",
+  "delivery_asc",
 ]);
 
 @Injectable()
@@ -81,18 +89,22 @@ export class FilterStateService {
       platformsExclude: [],
       excludedProductIds: [],
       excludedCandidateItemIds: [],
-      sortRule: 'price_asc',
+      sortRule: "relevance_desc",
       stockOnly: false,
+      freeShippingOnly: false,
       urgentDeliveryPreferred: false,
       timeConstraintDays: null,
       shopType: null,
       color: null,
       brand: null,
       size: null,
+      searchPipelineMode: "current_ann_then_refine",
     };
   }
 
-  fromSnapshot(snapshot: FilterSnapshot | null | undefined): EffectiveFilterState {
+  fromSnapshot(
+    snapshot: FilterSnapshot | null | undefined,
+  ): EffectiveFilterState {
     if (!snapshot) return this.defaultState();
     const raw = fromJson<Record<string, unknown>>(snapshot.rawJson, {});
     return this.normalizeState({
@@ -125,7 +137,9 @@ export class FilterStateService {
       this.removeField(state, field);
     }
 
-    for (const [field, value] of Object.entries(parseResult.filterPatch ?? {})) {
+    for (const [field, value] of Object.entries(
+      parseResult.filterPatch ?? {},
+    )) {
       if (!ALLOWED_PATCH_FIELDS.has(field)) {
         droppedFields.push(field);
         continue;
@@ -175,7 +189,8 @@ export class FilterStateService {
       shopType: state.shopType,
       color: state.color,
       brand: state.brand,
-      platform: state.platformsInclude.length === 1 ? state.platformsInclude[0] : null,
+      platform:
+        state.platformsInclude.length === 1 ? state.platformsInclude[0] : null,
       sortRule: state.sortRule,
       rawJson: toJsonString(input.rawJson),
     };
@@ -188,7 +203,8 @@ export class FilterStateService {
     const platformsInclude = this.toPlatformArray(value.platformsInclude);
     const platformsExclude = this.toPlatformArray(value.platformsExclude);
     const legacyPlatform = this.toPlatform(value.platform);
-    if (legacyPlatform && platformsInclude.length === 0) platformsInclude.push(legacyPlatform);
+    if (legacyPlatform && platformsInclude.length === 0)
+      platformsInclude.push(legacyPlatform);
 
     return {
       priceMin,
@@ -196,37 +212,50 @@ export class FilterStateService {
       platformsInclude: [...new Set(platformsInclude)],
       platformsExclude: [...new Set(platformsExclude)],
       excludedProductIds: this.toStringArray(value.excludedProductIds),
-      excludedCandidateItemIds: this.toStringArray(value.excludedCandidateItemIds),
+      excludedCandidateItemIds: this.toStringArray(
+        value.excludedCandidateItemIds,
+      ),
       sortRule: this.toSortRule(value.sortRule) ?? defaults.sortRule,
       stockOnly: value.stockOnly === true,
+      freeShippingOnly: value.freeShippingOnly === true,
       urgentDeliveryPreferred: value.urgentDeliveryPreferred === true,
       timeConstraintDays: this.toNullableInteger(value.timeConstraintDays),
       shopType: this.toNullableString(value.shopType),
       color: this.toNullableString(value.color),
       brand: this.toNullableString(value.brand),
       size: this.toNullableString(value.size),
+      searchPipelineMode:
+        this.toSearchPipelineMode(value.searchPipelineMode) ??
+        defaults.searchPipelineMode,
     };
   }
 
   private removeField(state: EffectiveFilterState, field: string) {
-    if (field === 'platform') {
+    if (field === "platform") {
       state.platformsInclude = [];
       state.platformsExclude = [];
       return;
     }
-    if (field === 'sortRule') {
+    if (field === "sortRule") {
       state.sortRule = this.defaultState().sortRule;
       return;
     }
-    if (field === 'stockOnly' || field === 'urgentDeliveryPreferred') {
+    if (
+      field === "stockOnly" ||
+      field === "freeShippingOnly" ||
+      field === "urgentDeliveryPreferred"
+    ) {
       state[field] = false;
       return;
     }
-    if (field === 'platformsInclude' || field === 'platformsExclude') {
+    if (field === "platformsInclude" || field === "platformsExclude") {
       state[field] = [];
       return;
     }
-    if (field === 'excludedProductIds' || field === 'excludedCandidateItemIds') {
+    if (
+      field === "excludedProductIds" ||
+      field === "excludedCandidateItemIds"
+    ) {
       state[field] = [];
       return;
     }
@@ -241,7 +270,7 @@ export class FilterStateService {
     value: unknown,
     droppedFields: string[],
   ) {
-    if (field === 'platform') {
+    if (field === "platform") {
       const platform = this.toPlatform(value);
       if (!platform) {
         droppedFields.push(field);
@@ -250,15 +279,20 @@ export class FilterStateService {
       state.platformsInclude = [platform];
       return;
     }
-    if (field === 'platformsInclude' || field === 'platformsExclude') {
+    if (field === "platformsInclude" || field === "platformsExclude") {
       state[field] = this.toPlatformArray(value);
       return;
     }
-    if (field === 'excludedProductIds' || field === 'excludedCandidateItemIds') {
-      state[field] = [...new Set([...state[field], ...this.toStringArray(value)])];
+    if (
+      field === "excludedProductIds" ||
+      field === "excludedCandidateItemIds"
+    ) {
+      state[field] = [
+        ...new Set([...state[field], ...this.toStringArray(value)]),
+      ];
       return;
     }
-    if (field === 'sortRule') {
+    if (field === "sortRule") {
       const sortRule = this.toSortRule(value);
       if (!sortRule) {
         droppedFields.push(field);
@@ -267,22 +301,43 @@ export class FilterStateService {
       state.sortRule = sortRule;
       return;
     }
-    if (field === 'stockOnly' || field === 'urgentDeliveryPreferred') {
+    if (field === "searchPipelineMode") {
+      const mode = this.toSearchPipelineMode(value);
+      if (!mode) {
+        droppedFields.push(field);
+        return;
+      }
+      state.searchPipelineMode = mode;
+      return;
+    }
+    if (
+      field === "stockOnly" ||
+      field === "freeShippingOnly" ||
+      field === "urgentDeliveryPreferred"
+    ) {
       state[field] = value === true;
       return;
     }
-    if (field === 'timeConstraintDays') {
+    if (field === "timeConstraintDays") {
       state.timeConstraintDays = this.toNullableInteger(value);
       return;
     }
-    if (field === 'priceMin' || field === 'priceMax' || field === 'shopType' || field === 'color' || field === 'brand' || field === 'size') {
+    if (
+      field === "priceMin" ||
+      field === "priceMax" ||
+      field === "shopType" ||
+      field === "color" ||
+      field === "brand" ||
+      field === "size"
+    ) {
       state[field] = this.toNullableString(value);
     }
   }
 
   private toNullableString(value: unknown) {
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
-    if (typeof value !== 'string') return null;
+    if (typeof value === "number" && Number.isFinite(value))
+      return String(value);
+    if (typeof value !== "string") return null;
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
   }
@@ -295,7 +350,9 @@ export class FilterStateService {
   }
 
   private toPlatformArray(value: unknown) {
-    return this.toStringArray(value).filter((item) => PLATFORM_VALUES.has(item));
+    return this.toStringArray(value).filter((item) =>
+      PLATFORM_VALUES.has(item),
+    );
   }
 
   private toPlatform(value: unknown) {
@@ -308,9 +365,19 @@ export class FilterStateService {
     return sortRule && SORT_RULE_VALUES.has(sortRule) ? sortRule : null;
   }
 
+  private toSearchPipelineMode(
+    value: unknown,
+  ): ProductSearchPipelineMode | null {
+    const mode = this.toNullableString(value);
+    return mode &&
+      PRODUCT_SEARCH_PIPELINE_MODES.includes(mode as ProductSearchPipelineMode)
+      ? (mode as ProductSearchPipelineMode)
+      : null;
+  }
+
   private toNullableInteger(value: unknown) {
-    if (typeof value === 'number' && Number.isInteger(value)) return value;
-    if (typeof value === 'string' && value.trim().length > 0) {
+    if (typeof value === "number" && Number.isInteger(value)) return value;
+    if (typeof value === "string" && value.trim().length > 0) {
       const parsed = Number(value);
       return Number.isInteger(parsed) ? parsed : null;
     }

@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import threading
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,15 +109,20 @@ class ModelRegistry:
     def model_name_for_api(self) -> str:
         return f"open_clip:{self.embedding_model_name}:{self.embedding_pretrained}"
 
+    def warmup_detector(self) -> None:
+        with self.detector_lock:
+            self._detector(self._det_classes(None, "query"))
+
     def detect_subject(
         self,
         image: Image.Image,
         options: ExtractSubjectOptions | None = None,
+        role: str | None = None,
     ) -> SubjectCrop:
         original = ImageOps.exif_transpose(image).convert("RGB")
         width, height = original.size
-        classes = self._det_classes(options)
-        detection_conf = self._det_conf(options)
+        classes = self._det_classes(options, role)
+        detection_conf = self._det_conf(options, role)
         crop_padding = self._crop_padding(options)
         pad_color = self._square_pad_color(options)
         output_size = self._output_size(options)
@@ -164,12 +170,40 @@ class ModelRegistry:
                 result_boxes = results[0].boxes
                 xyxy = result_boxes.xyxy.detach().cpu().tolist()
                 confs = result_boxes.conf.detach().cpu().tolist()
-                for bbox, conf in zip(xyxy, confs):
+                class_ids = result_boxes.cls.detach().cpu().tolist()
+                names = getattr(results[0], "names", {})
+                for bbox, conf, class_id in zip(xyxy, confs, class_ids):
                     x1, y1, x2, y2 = [float(v) for v in bbox]
                     area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-                    boxes.append((conf * max(area, 1.0), conf, [x1, y1, x2, y2]))
+                    class_index = int(class_id)
+                    selected_class = (
+                        names.get(class_index)
+                        if isinstance(names, dict)
+                        else names[class_index]
+                    )
+                    boxes.append(
+                        (
+                            conf * max(area, 1.0),
+                            conf,
+                            [x1, y1, x2, y2],
+                            class_index,
+                            str(selected_class),
+                        )
+                    )
             if boxes:
-                _, confidence, bbox = max(boxes, key=lambda item: item[0])
+                ranked_boxes = sorted(boxes, key=lambda item: item[0], reverse=True)
+                _, confidence, bbox, class_index, selected_class = ranked_boxes[0]
+                same_class_min_confidence = max(
+                    detection_conf,
+                    float(confidence) * 0.35,
+                )
+                same_class_boxes = [
+                    item[2]
+                    for item in ranked_boxes
+                    if item[4] == selected_class
+                    and float(item[1]) >= same_class_min_confidence
+                ]
+                bbox = self._union_bboxes(same_class_boxes or [bbox])
                 crop, bbox_px = self._crop_with_padding(original, bbox, crop_padding)
                 return SubjectCrop(
                     image=self._standardize_output(self._square_pad(crop, pad_color), output_size),
@@ -183,7 +217,23 @@ class ModelRegistry:
                         round(bbox_px[2] / width, 6),
                         round(bbox_px[3] / height, 6),
                     ],
-                    metadata=option_metadata,
+                    metadata={
+                        **option_metadata,
+                        "selectedClass": selected_class,
+                        "selectedClassIndex": class_index,
+                        "combinedDetectionCount": len(same_class_boxes) or 1,
+                        "detections": [
+                            {
+                                "class": item[4],
+                                "classIndex": item[3],
+                                "confidence": round(float(item[1]), 6),
+                                "bboxPx": [
+                                    round(float(value), 2) for value in item[2]
+                                ],
+                            }
+                            for item in ranked_boxes[:5]
+                        ],
+                    },
                 )
         except Exception as exc:  # fallback is explicit and observable
             return self._original_subject(
@@ -275,7 +325,11 @@ class ModelRegistry:
             self.embedding_tokenizer = open_clip.get_tokenizer(self.embedding_model_name)
         return self.embedding_model, self.embedding_preprocess, self.embedding_tokenizer
 
-    def _det_classes(self, options: ExtractSubjectOptions | None = None) -> list[str]:
+    def _det_classes(
+        self,
+        options: ExtractSubjectOptions | None = None,
+        role: str | None = None,
+    ) -> list[str]:
         if options and options.detectionClasses:
             raw_option = options.detectionClasses
             if isinstance(raw_option, str):
@@ -285,16 +339,31 @@ class ModelRegistry:
             classes = [str(item).strip() for item in items if str(item).strip()]
             if classes:
                 return classes
-        raw = os.getenv(
-            "IMAGE_WORKER_DETECTION_CLASSES",
-            "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device,clothing,shirt,t-shirt,pants,jacket,coat,dress,uniform,food,snack,drink,beverage,bottle,can,box,package,product,object,container",
-        )
+        if role == "query":
+            raw = os.getenv(
+                "IMAGE_WORKER_QUERY_DETECTION_CLASSES",
+                "shoe,camera,headphones,smartwatch,mobile phone,laptop,tablet,keyboard,computer mouse,electronics",
+            )
+        else:
+            raw = os.getenv(
+                "IMAGE_WORKER_DETECTION_CLASSES",
+                "shoe,sneaker,boot,sandal,camera,headphones,earphones,earbuds,headset,watch,smartwatch,cell phone,mobile phone,smartphone,laptop,computer,tablet,keyboard,computer keyboard,computer mouse,mouse,electronics,digital device,clothing,shirt,t-shirt,pants,jacket,coat,dress,uniform,food,snack,drink,beverage,bottle,can,box,package,product,object,container",
+            )
         return [item.strip() for item in raw.split(",") if item.strip()]
 
-    def _det_conf(self, options: ExtractSubjectOptions | None = None) -> float:
+    def _det_conf(
+        self,
+        options: ExtractSubjectOptions | None = None,
+        role: str | None = None,
+    ) -> float:
+        default_conf = (
+            float(os.getenv("IMAGE_WORKER_QUERY_DETECTION_CONF", "0.02"))
+            if role == "query"
+            else float(os.getenv("IMAGE_WORKER_DETECTION_CONF", "0.08"))
+        )
         return self._bounded_float(
             options.detectionConf if options else None,
-            float(os.getenv("IMAGE_WORKER_DETECTION_CONF", "0.08")),
+            default_conf,
             0.0,
             1.0,
         )
@@ -366,6 +435,14 @@ class ModelRegistry:
         bottom = min(height, int(y2 + pad))
         return image.crop((left, top, right, bottom)), [left, top, right, bottom]
 
+    def _union_bboxes(self, boxes: list[list[float]]) -> list[float]:
+        return [
+            min(box[0] for box in boxes),
+            min(box[1] for box in boxes),
+            max(box[2] for box in boxes),
+            max(box[3] for box in boxes),
+        ]
+
     def _square_pad(self, image: Image.Image, color: tuple[int, int, int]) -> Image.Image:
         target = max(image.size)
         background = Image.new("RGB", (target, target), color)
@@ -414,7 +491,20 @@ class ModelRegistry:
 
 
 registry = ModelRegistry()
-app = FastAPI(title="Shopping Assistant Local Image Worker", version="0.1.0")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if os.getenv("IMAGE_WORKER_WARMUP_DETECTOR", "true").lower() == "true":
+        registry.warmup_detector()
+    yield
+
+
+app = FastAPI(
+    title="Shopping Assistant Local Image Worker",
+    version="0.1.0",
+    lifespan=lifespan,
+)
 
 
 @app.get("/v1/health")
@@ -425,7 +515,7 @@ def health() -> dict[str, Any]:
 @app.post("/v1/images/extract-subject", response_model=ExtractSubjectResponse)
 def extract_subject(payload: ImagePayload) -> ExtractSubjectResponse:
     image = load_image(payload)
-    subject = registry.detect_subject(image, payload.debugOptions)
+    subject = registry.detect_subject(image, payload.debugOptions, payload.role)
     encoded = encode_jpeg_base64(subject.image, registry.jpeg_quality(payload.debugOptions))
     width, height = image.size
     return ExtractSubjectResponse(

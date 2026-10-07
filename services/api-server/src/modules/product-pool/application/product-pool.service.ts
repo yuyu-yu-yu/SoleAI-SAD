@@ -156,6 +156,10 @@ export class ProductPoolService implements OnApplicationBootstrap {
   ) {}
 
   onApplicationBootstrap() {
+    const resumeOnStart =
+      this.config.get<boolean>('productPool.resumeImportOnStart') ?? false;
+    if (!resumeOnStart) return;
+
     setTimeout(() => {
       void this.resumePendingImportBatches();
     }, 0);
@@ -1040,10 +1044,14 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   private async resumePendingImportBatches() {
+    const limit =
+      this.config.get<number>('productPool.resumeImportBatchLimit') ?? 1;
+    if (limit <= 0) return;
+
     const batches = await this.prisma.productImportBatch.findMany({
       where: { status: { in: ['queued', 'processing'] } },
       orderBy: { createdAt: 'asc' },
-      take: this.config.get<number>('productPool.resumeImportBatchLimit') ?? 5,
+      take: limit,
     });
     for (const batch of batches) {
       this.scheduleImportBatch(batch.id);

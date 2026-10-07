@@ -4,48 +4,54 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
-} from '@nestjs/common';
-import { createHash } from 'crypto';
-import { PrismaService } from '../../../persistence/prisma/prisma.service';
-import { createId } from '../../../common/utils/id';
-import { toJsonString } from '../../../common/utils/json';
-import { normalizeProductCategory } from '../../../common/catalog/product-categories';
+} from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { createHash } from "crypto";
+import { CandidateItem } from "@prisma/client";
+import { PrismaService } from "../../../persistence/prisma/prisma.service";
+import { createId } from "../../../common/utils/id";
+import { fromJson, toJsonString } from "../../../common/utils/json";
+import { normalizeProductCategory } from "../../../common/catalog/product-categories";
 import {
   ConversationTurnParseResult,
   ProductProfileResult,
-} from '../../../adapters/model/model-adapter.interface';
+} from "../../../adapters/model/model-adapter.interface";
 import {
   CandidateSeed,
+  ProductSearchPipelineMode,
   SEARCH_PROVIDER,
   SearchProvider,
-} from '../../../adapters/search-provider/search-provider.interface';
-import { FallbackService } from '../../fallback/application/fallback.service';
-import { CandidatesService } from '../../candidates/application/candidates.service';
+} from "../../../adapters/search-provider/search-provider.interface";
+import { FallbackService } from "../../fallback/application/fallback.service";
+import { CandidatesService } from "../../candidates/application/candidates.service";
 import {
   CANDIDATE_ITEM_ADAPTER,
   CandidateItemAdapter,
-} from '../../candidates/application/candidate-item-adapter.interface';
+} from "../../candidates/application/candidate-item-adapter.interface";
 import {
   CANDIDATE_SEARCH_CONTEXT_ADAPTER,
   CandidateSearchContextAdapter,
-} from '../../candidates/application/candidate-search-context-adapter.interface';
-import { SuggestionsService } from '../../suggestions/application/suggestions.service';
-import { ConversationContextService } from '../../conversation/application/conversation-context.service';
-import { FilterStateService } from '../../conversation/application/filter-state.service';
+} from "../../candidates/application/candidate-search-context-adapter.interface";
+import { SuggestionsService } from "../../suggestions/application/suggestions.service";
+import { ConversationContextService } from "../../conversation/application/conversation-context.service";
+import {
+  FilterMergeResult,
+  FilterStateService,
+} from "../../conversation/application/filter-state.service";
 import {
   SEARCH_QUERY_EMBEDDING_ADAPTER,
   SearchQueryEmbeddingAdapter,
-} from '../../product-pool/application/search-query-embedding-adapter.interface';
-import { UserMemoryExtractionService } from '../../user-memory/application/user-memory-extraction.service';
-import { CreateTurnDto } from '../dto/create-turn.dto';
+} from "../../product-pool/application/search-query-embedding-adapter.interface";
+import { UserMemoryExtractionService } from "../../user-memory/application/user-memory-extraction.service";
+import { CreateTurnDto } from "../dto/create-turn.dto";
 import {
   CONVERSATION_INTENT_ADAPTER,
   ConversationIntentAdapter,
-} from './conversation-intent-adapter.interface';
+} from "./conversation-intent-adapter.interface";
 
 interface SearchResult {
   candidates: CandidateSeed[];
-  fallback: ReturnType<FallbackService['buildFallbackReason']> | null;
+  fallback: ReturnType<FallbackService["buildFallbackReason"]> | null;
 }
 
 @Injectable()
@@ -68,6 +74,7 @@ export class TurnsService {
     @Inject(SEARCH_QUERY_EMBEDDING_ADAPTER)
     private readonly searchQueryEmbeddingAdapter: SearchQueryEmbeddingAdapter,
     private readonly userMemoryExtraction: UserMemoryExtractionService,
+    private readonly config: ConfigService,
   ) {}
 
   async createTurn(sessionId: string, dto: CreateTurnDto) {
@@ -77,13 +84,16 @@ export class TurnsService {
       where: { id: sessionId },
       include: {
         profileSnapshot: true,
-        queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
+        queryImagePreprocessSnapshots: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
       },
     });
-    if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
+    if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
 
     const nextTurnIndex = session.currentTurnIndex + 1;
-    const turnId = createId('turn');
+    const turnId = createId("turn");
     const keywords = this.candidateSearchContextAdapter.toKeywords(
       session.profileSnapshot,
     );
@@ -93,9 +103,9 @@ export class TurnsService {
     await this.conversationContext.createMessage({
       sessionId,
       turnIndex: nextTurnIndex,
-      role: 'user',
+      role: "user",
       content: dto.message,
-      metadata: { source: 'turn_api' },
+      metadata: { source: "turn_api" },
     });
 
     const context = await this.conversationContext.buildContext({
@@ -108,7 +118,9 @@ export class TurnsService {
       dto.message,
       await this.conversationIntentAdapter.parseTurn(context),
     );
-    const currentFilter = this.filterState.normalizeState(context.effectiveFilter);
+    const currentFilter = this.filterState.normalizeState(
+      context.effectiveFilter,
+    );
     const stateChangingTurn = this.isStateChangingTurn(parsedTurn);
 
     if (!stateChangingTurn) {
@@ -129,10 +141,10 @@ export class TurnsService {
 
         await tx.conversationMessage.create({
           data: {
-            id: createId('conv_msg'),
+            id: createId("conv_msg"),
             sessionId,
             turnIndex: nextTurnIndex,
-            role: 'assistant',
+            role: "assistant",
             content: parsedTurn.assistantMessage,
             metadataJson: toJsonString({
               intent: parsedTurn.intent,
@@ -170,8 +182,10 @@ export class TurnsService {
           })
         : [];
 
-      const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
-      const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
+      const updatedCandidates =
+        await this.candidatesService.getCurrentCandidates(sessionId);
+      const updatedSuggestions =
+        await this.suggestionsService.getSuggestions(sessionId);
 
       return {
         turn: {
@@ -188,7 +202,9 @@ export class TurnsService {
           outputSchemaVersion: context.outputSchema.version,
           summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
           recentMessageCount: context.recentMessages.length,
-          userMemoryContextIncluded: context.userMemoryContext !== null && context.userMemoryContext !== undefined,
+          userMemoryContextIncluded:
+            context.userMemoryContext !== null &&
+            context.userMemoryContext !== undefined,
           stateChangingTurn: false,
         },
         memoryProposals: {
@@ -212,6 +228,20 @@ export class TurnsService {
       schemaVersion: context.profileSchema.version,
       outputSchemaVersion: context.outputSchema.version,
     });
+    this.applyExplicitTurnFilters(filterMerge, dto.filters);
+    if (this.isSnapshotOnlySortTurn(parsedTurn)) {
+      const sortOnlyResult = await this.createSnapshotOnlySortTurn({
+        sessionId,
+        nextTurnIndex,
+        turnId,
+        message: dto.message,
+        session,
+        context,
+        parsedTurn,
+        filterMerge,
+      });
+      if (sortOnlyResult) return sortOnlyResult;
+    }
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
     const searchProfile = this.buildTurnSearchProfile(
       profile,
@@ -226,46 +256,61 @@ export class TurnsService {
     filterMerge.effectiveFilter.categoryScope ??= searchProfile.category;
     const existingQueryEmbedding =
       this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess);
-    const generatedQueryEmbedding = existingQueryEmbedding.length > 0
-      ? []
-      : await this.searchQueryEmbeddingAdapter.buildQueryEmbedding({
-          keywords: searchKeywords,
-          profile: searchProfile,
-          queryImageUrl: null,
-        });
+    const generatedQueryEmbedding =
+      existingQueryEmbedding.length > 0
+        ? []
+        : await this.searchQueryEmbeddingAdapter.buildQueryEmbedding({
+            keywords: searchKeywords,
+            profile: searchProfile,
+            queryImageUrl: null,
+          });
     const queryEmbedding =
-      existingQueryEmbedding.length > 0 ? existingQueryEmbedding : generatedQueryEmbedding;
+      existingQueryEmbedding.length > 0
+        ? existingQueryEmbedding
+        : generatedQueryEmbedding;
     const searchResult = await this.searchShoesWithFallback({
       keywords: searchKeywords,
       filters: filterMerge.effectiveFilter,
       profile: searchProfile,
       assetId: session.assetId,
       queryEmbedding: queryEmbedding.length > 0 ? queryEmbedding : undefined,
+      embeddingKind: existingQueryEmbedding.length > 0 ? "visual" : undefined,
     });
     const { candidates, fallback } = searchResult;
-    const candidateSnapshotId = createId('cand_snap');
+    const assistantMessage = this.buildPostSearchAssistantMessage({
+      message: dto.message,
+      parsedTurn,
+      candidates,
+      fallback,
+      effectiveFilter: filterMerge.effectiveFilter,
+    });
+    const finalParsedTurn = {
+      ...parsedTurn,
+      assistantMessage,
+    };
+    const candidateSnapshotId = createId("cand_snap");
     let preprocessSnapshotId = latestPreprocess?.id ?? null;
 
     await this.prisma.$transaction(async (tx) => {
       if (!preprocessSnapshotId && queryEmbedding.length > 0) {
-        preprocessSnapshotId = createId('query_pre');
+        preprocessSnapshotId = createId("query_pre");
         await tx.queryImagePreprocessSnapshot.create({
           data: {
             id: preprocessSnapshotId,
             sessionId,
             assetId: session.assetId,
-            selectedBoxJson: '{}',
-            detectedBoxesJson: '[]',
-            selectionSource: 'text_turn',
-            status: 'ready',
-            embeddingProvider: 'search_query_adapter',
-            embeddingModel: 'text_query_turn',
+            selectedBoxJson: "{}",
+            detectedBoxesJson: "[]",
+            selectionSource: "text_turn",
+            status: "ready",
+            embeddingProvider: "search_query_adapter",
+            embeddingModel: "text_query_turn",
             embeddingDimension: queryEmbedding.length,
             embeddingVectorHash: this.hashVector(queryEmbedding),
             embeddingVectorJson: toJsonString(queryEmbedding),
-            cropImageRefJson: '{}',
+            cropImageRefJson: "{}",
             rawJson: toJsonString({
-              source: 'turn_text_query',
+              source: "turn_text_query",
               message: dto.message,
               keywords: searchKeywords,
               profile: searchProfile,
@@ -281,7 +326,7 @@ export class TurnsService {
           turnIndex: nextTurnIndex,
           message: dto.message,
           parsedFilterJson: toJsonString({
-            ...parsedTurn,
+            ...finalParsedTurn,
             effectiveFilter: filterMerge.effectiveFilter,
           }),
         },
@@ -289,7 +334,7 @@ export class TurnsService {
 
       await tx.filterSnapshot.create({
         data: {
-          id: createId('filter_snap'),
+          id: createId("filter_snap"),
           ...this.filterState.toSnapshotData({
             sessionId,
             turnIndex: nextTurnIndex,
@@ -314,7 +359,7 @@ export class TurnsService {
               this.candidateItemAdapter.toCandidateItemData({
                 item,
                 rank: index + 1,
-                pageIndex: 0,
+                pageIndex: Math.floor(index / this.initialReturnLimit()),
               }),
             ),
           },
@@ -323,11 +368,11 @@ export class TurnsService {
 
       await tx.conversationMessage.create({
         data: {
-          id: createId('conv_msg'),
+          id: createId("conv_msg"),
           sessionId,
           turnIndex: nextTurnIndex,
-          role: 'assistant',
-          content: parsedTurn.assistantMessage,
+          role: "assistant",
+          content: assistantMessage,
           metadataJson: toJsonString({
             intent: parsedTurn.intent,
             confidence: parsedTurn.confidence,
@@ -344,8 +389,8 @@ export class TurnsService {
         where: { id: sessionId },
         data: {
           currentTurnIndex: nextTurnIndex,
-          status: fallback ? 'degraded_ready' : 'ready',
-          stage: 'candidate_ready',
+          status: fallback ? "degraded_ready" : "ready",
+          stage: "candidate_ready",
           degraded: fallback !== null,
         },
       });
@@ -353,7 +398,7 @@ export class TurnsService {
       if (fallback) {
         await tx.fallbackSnapshot.create({
           data: {
-            id: createId('fallback_snap'),
+            id: createId("fallback_snap"),
             sessionId,
             reason: fallback.reason,
             payloadJson: toJsonString(fallback),
@@ -368,7 +413,10 @@ export class TurnsService {
         candidateSnapshotId,
         preprocessSnapshotId,
         filter: filterMerge.rawJson,
-        offset: candidates.length,
+        offset: this.initialConsumedOffset(candidates.length),
+        limit: this.initialReturnLimit(),
+        totalCandidates: candidates.length,
+        fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
         sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
       });
     }
@@ -390,26 +438,30 @@ export class TurnsService {
         })
       : [];
 
-    const updatedCandidates = await this.candidatesService.getCurrentCandidates(sessionId);
-    const updatedSuggestions = await this.suggestionsService.getSuggestions(sessionId);
+    const updatedCandidates =
+      await this.candidatesService.getCurrentCandidates(sessionId);
+    const updatedSuggestions =
+      await this.suggestionsService.getSuggestions(sessionId);
 
     return {
       turn: {
         turnId,
         turnIndex: nextTurnIndex,
         message: dto.message,
-        parsedFilter: parsedTurn,
+        parsedFilter: finalParsedTurn,
       },
-      assistantMessage: parsedTurn.assistantMessage,
+      assistantMessage,
       effectiveFilter: filterMerge.effectiveFilter,
       conversationState: {
         promptVersion: context.prompt.version,
-          schemaVersion: context.profileSchema.version,
-          outputSchemaVersion: context.outputSchema.version,
-          summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
-          recentMessageCount: context.recentMessages.length,
-          userMemoryContextIncluded: context.userMemoryContext !== null && context.userMemoryContext !== undefined,
-          stateChangingTurn: true,
+        schemaVersion: context.profileSchema.version,
+        outputSchemaVersion: context.outputSchema.version,
+        summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+        recentMessageCount: context.recentMessages.length,
+        userMemoryContextIncluded:
+          context.userMemoryContext !== null &&
+          context.userMemoryContext !== undefined,
+        stateChangingTurn: true,
       },
       memoryProposals: {
         createdCount: memoryProposals.length,
@@ -417,8 +469,8 @@ export class TurnsService {
       },
       session: {
         sessionId,
-        status: fallback ? 'degraded_ready' : 'ready',
-        stage: 'candidate_ready',
+        status: fallback ? "degraded_ready" : "ready",
+        stage: "candidate_ready",
         degraded: fallback !== null,
       },
       candidates: updatedCandidates,
@@ -433,7 +485,10 @@ export class TurnsService {
     filterRemove?: string[];
     shouldResetPreviousFilters?: boolean;
   }) {
-    if (parsedTurn.intent === 'refine_filter' || parsedTurn.intent === 'reset_filter') {
+    if (
+      parsedTurn.intent === "refine_filter" ||
+      parsedTurn.intent === "reset_filter"
+    ) {
       return true;
     }
     if (parsedTurn.shouldResetPreviousFilters === true) return true;
@@ -441,13 +496,423 @@ export class TurnsService {
     return (parsedTurn.filterRemove ?? []).length > 0;
   }
 
+  private applyExplicitTurnFilters(
+    filterMerge: FilterMergeResult,
+    filters?: Record<string, unknown>,
+  ) {
+    const mode = this.toSearchPipelineMode(filters?.searchPipelineMode);
+    if (!mode) return;
+    filterMerge.effectiveFilter.searchPipelineMode = mode;
+    filterMerge.rawJson.searchPipelineMode = mode;
+  }
+
+  private toSearchPipelineMode(
+    value: unknown,
+  ): ProductSearchPipelineMode | null {
+    const mode = this.toString(value);
+    if (mode === "current_ann_then_refine" || mode === "light_tag_ann_fusion") {
+      return mode;
+    }
+    return null;
+  }
+
+  private isSnapshotOnlySortTurn(parsedTurn: {
+    filterPatch?: Record<string, unknown>;
+    filterRemove?: string[];
+    shouldResetPreviousFilters?: boolean;
+  }) {
+    if (parsedTurn.shouldResetPreviousFilters === true) return false;
+    if ((parsedTurn.filterRemove ?? []).length > 0) return false;
+    const patchKeys = Object.keys(parsedTurn.filterPatch ?? {});
+    return patchKeys.length === 1 && patchKeys[0] === "sortRule";
+  }
+
+  private async createSnapshotOnlySortTurn(input: {
+    sessionId: string;
+    nextTurnIndex: number;
+    turnId: string;
+    message: string;
+    session: {
+      status: string;
+      stage: string;
+      degraded: boolean;
+      userId: string | null;
+      queryImagePreprocessSnapshots: Array<{
+        id: string;
+        status: string;
+        embeddingVectorJson: string;
+      }>;
+    };
+    context: Awaited<ReturnType<ConversationContextService["buildContext"]>>;
+    parsedTurn: ConversationTurnParseResult;
+    filterMerge: FilterMergeResult;
+  }) {
+    const sourceSnapshot = await this.prisma.candidateSnapshot.findFirst({
+      where: { sessionId: input.sessionId },
+      orderBy: { createdAt: "desc" },
+      include: { items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] } },
+    });
+    if (!sourceSnapshot || sourceSnapshot.items.length === 0) return null;
+
+    const sourceCursor = await this.prisma.candidatePaginationCursor.findFirst({
+      where: {
+        candidateSnapshotId: sourceSnapshot.id,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { updatedAt: "desc" },
+    });
+    const consumedCount = Math.min(
+      Math.max(
+        sourceCursor?.offset ?? this.initialReturnLimit(),
+        this.initialReturnLimit(),
+      ),
+      sourceSnapshot.items.length,
+    );
+    const sortRule =
+      this.toString(input.filterMerge.effectiveFilter.sortRule) ??
+      "relevance_desc";
+    const sortedItems = [
+      ...this.sortSnapshotItems(
+        sourceSnapshot.items.slice(0, consumedCount),
+        sortRule,
+      ),
+      ...sourceSnapshot.items.slice(consumedCount),
+    ];
+    const candidateSnapshotId = createId("cand_snap");
+    const assistantMessage =
+      this.buildRefineResultMessage(
+        input.parsedTurn.filterPatch ?? {},
+        input.filterMerge.effectiveFilter,
+        sortedItems.length,
+      ) ?? `好的，已在当前 ${sortedItems.length} 个候选商品内重新排序。`;
+    const finalParsedTurn = {
+      ...input.parsedTurn,
+      assistantMessage,
+    };
+    const preprocess = input.session.queryImagePreprocessSnapshots[0] ?? null;
+    const queryEmbedding =
+      this.candidateSearchContextAdapter.toQueryEmbedding(preprocess);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.sessionTurn.create({
+        data: {
+          id: input.turnId,
+          sessionId: input.sessionId,
+          turnIndex: input.nextTurnIndex,
+          message: input.message,
+          parsedFilterJson: toJsonString({
+            ...finalParsedTurn,
+            effectiveFilter: input.filterMerge.effectiveFilter,
+            stateChangingTurn: true,
+            snapshotOnlySort: true,
+          }),
+        },
+      });
+
+      await tx.filterSnapshot.create({
+        data: {
+          id: createId("filter_snap"),
+          ...this.filterState.toSnapshotData({
+            sessionId: input.sessionId,
+            turnIndex: input.nextTurnIndex,
+            effectiveFilter: input.filterMerge.effectiveFilter,
+            rawJson: input.filterMerge.rawJson,
+          }),
+        },
+      });
+
+      await tx.candidateSnapshot.create({
+        data: {
+          id: candidateSnapshotId,
+          sessionId: input.sessionId,
+          turnIndex: input.nextTurnIndex,
+          degraded: sourceSnapshot.degraded,
+          appliedFilterJson: toJsonString({
+            ...input.filterMerge.rawJson,
+            snapshotOnlySort: true,
+            sourceCandidateSnapshotId: sourceSnapshot.id,
+          }),
+          items: {
+            create: sortedItems.map((item, index) =>
+              this.cloneCandidateItemForSnapshot(
+                item,
+                index + 1,
+                Math.floor(index / this.initialReturnLimit()),
+              ),
+            ),
+          },
+        },
+      });
+
+      await tx.conversationMessage.create({
+        data: {
+          id: createId("conv_msg"),
+          sessionId: input.sessionId,
+          turnIndex: input.nextTurnIndex,
+          role: "assistant",
+          content: assistantMessage,
+          metadataJson: toJsonString({
+            intent: input.parsedTurn.intent,
+            confidence: input.parsedTurn.confidence,
+            promptVersion: input.context.prompt.version,
+            schemaVersion: input.context.profileSchema.version,
+            outputSchemaVersion: input.context.outputSchema.version,
+            droppedFields: input.filterMerge.droppedFields,
+            stateChangingTurn: true,
+            snapshotOnlySort: true,
+          }),
+        },
+      });
+
+      await tx.querySession.update({
+        where: { id: input.sessionId },
+        data: {
+          currentTurnIndex: input.nextTurnIndex,
+          status: sourceSnapshot.degraded ? "degraded_ready" : "ready",
+          stage: "candidate_ready",
+          degraded: sourceSnapshot.degraded,
+        },
+      });
+    });
+
+    await this.candidatesService.createPaginationCursorForSnapshot({
+      sessionId: input.sessionId,
+      candidateSnapshotId,
+      preprocessSnapshotId: preprocess?.id ?? null,
+      filter: input.filterMerge.rawJson,
+      offset: consumedCount,
+      limit: sourceCursor?.limit ?? this.initialReturnLimit(),
+      totalCandidates: sortedItems.length,
+      fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
+      sortRule,
+    });
+
+    const summary = await this.conversationContext.maybeUpdateSummary({
+      sessionId: input.sessionId,
+      turnIndex: input.nextTurnIndex,
+      effectiveFilter: input.filterMerge.effectiveFilter,
+      promptVersion: input.context.prompt.version,
+      schemaVersion: input.context.profileSchema.version,
+      outputSchemaVersion: input.context.outputSchema.version,
+    });
+    const memoryProposals = input.session.userId
+      ? await this.userMemoryExtraction.createProposalsFromTurn({
+          userId: input.session.userId,
+          sessionId: input.sessionId,
+          turnIndex: input.nextTurnIndex,
+          message: input.message,
+        })
+      : [];
+    const updatedCandidates = await this.candidatesService.getCurrentCandidates(
+      input.sessionId,
+    );
+    const updatedSuggestions = await this.suggestionsService.getSuggestions(
+      input.sessionId,
+    );
+
+    return {
+      turn: {
+        turnId: input.turnId,
+        turnIndex: input.nextTurnIndex,
+        message: input.message,
+        parsedFilter: finalParsedTurn,
+      },
+      assistantMessage,
+      effectiveFilter: input.filterMerge.effectiveFilter,
+      conversationState: {
+        promptVersion: input.context.prompt.version,
+        schemaVersion: input.context.profileSchema.version,
+        outputSchemaVersion: input.context.outputSchema.version,
+        summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+        recentMessageCount: input.context.recentMessages.length,
+        userMemoryContextIncluded:
+          input.context.userMemoryContext !== null &&
+          input.context.userMemoryContext !== undefined,
+        stateChangingTurn: true,
+        snapshotOnlySort: true,
+      },
+      memoryProposals: {
+        createdCount: memoryProposals.length,
+        items: memoryProposals,
+      },
+      session: {
+        sessionId: input.sessionId,
+        status: sourceSnapshot.degraded ? "degraded_ready" : "ready",
+        stage: "candidate_ready",
+        degraded: sourceSnapshot.degraded,
+      },
+      candidates: updatedCandidates,
+      suggestions: updatedSuggestions,
+      fallback: null,
+    };
+  }
+
+  private cloneCandidateItemForSnapshot(
+    item: CandidateItem,
+    rank: number,
+    pageIndex: number,
+  ) {
+    return {
+      id: createId("item"),
+      title: item.title,
+      platformName: item.platformName,
+      amount: item.amount,
+      currency: item.currency,
+      shopName: item.shopName,
+      shopType: item.shopType,
+      stockStatus: item.stockStatus,
+      coverImageUrl: item.coverImageUrl,
+      productUrl: item.productUrl,
+      matchSummaryJson: item.matchSummaryJson,
+      normalizedAttributesJson: item.normalizedAttributesJson,
+      rawPayloadJson: item.rawPayloadJson,
+      recommendationReasonJson: item.recommendationReasonJson,
+      rank,
+      pageIndex,
+      productPoolKey: item.productPoolKey,
+    };
+  }
+
+  private sortSnapshotItems(items: CandidateItem[], sortRule: string) {
+    return [...items].sort((left, right) => {
+      if (sortRule === "price_asc") {
+        return this.compareSnapshotItemsByPrice(left, right, "asc");
+      }
+      if (sortRule === "price_desc") {
+        return this.compareSnapshotItemsByPrice(left, right, "desc");
+      }
+      if (sortRule === "rating_desc") {
+        return this.compareSnapshotItemsByRating(left, right);
+      }
+      if (sortRule === "delivery_asc") {
+        return this.compareSnapshotItemsByDelivery(left, right);
+      }
+      return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+    });
+  }
+
+  private compareSnapshotItemsByPrice(
+    left: CandidateItem,
+    right: CandidateItem,
+    direction: "asc" | "desc",
+  ) {
+    const priceDelta = this.itemPrice(left) - this.itemPrice(right);
+    if (Number.isFinite(priceDelta) && priceDelta !== 0) {
+      return direction === "asc" ? priceDelta : -priceDelta;
+    }
+    return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+  }
+
+  private compareSnapshotItemsByRelevanceThenPrice(
+    left: CandidateItem,
+    right: CandidateItem,
+  ) {
+    const scoreDelta =
+      this.itemRelevanceScore(right) - this.itemRelevanceScore(left);
+    if (Math.abs(scoreDelta) > 0.1) return scoreDelta;
+
+    const priceDelta = this.itemPrice(left) - this.itemPrice(right);
+    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
+    if (scoreDelta !== 0) return scoreDelta;
+    return (left.rank ?? 0) - (right.rank ?? 0);
+  }
+
+  private compareSnapshotItemsByRating(
+    left: CandidateItem,
+    right: CandidateItem,
+  ) {
+    const ratingDelta =
+      this.itemRatingScore(right) - this.itemRatingScore(left);
+    if (Number.isFinite(ratingDelta) && ratingDelta !== 0) return ratingDelta;
+    return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+  }
+
+  private compareSnapshotItemsByDelivery(
+    left: CandidateItem,
+    right: CandidateItem,
+  ) {
+    const deliveryDelta =
+      this.itemDeliveryDays(left) - this.itemDeliveryDays(right);
+    if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0)
+      return deliveryDelta;
+    return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+  }
+
+  private itemRelevanceScore(item: CandidateItem) {
+    const summary = fromJson<Record<string, unknown>>(
+      item.matchSummaryJson,
+      {},
+    );
+    return (
+      this.toNumber(summary.displayScore) ??
+      this.toNumber(summary.matchScore) ??
+      this.toNumber(summary.visualMatchConfidence) ??
+      this.toNumber(summary.finalScore) ??
+      this.toNumber(summary.annScore) ??
+      0
+    );
+  }
+
+  private itemPrice(item: CandidateItem) {
+    const price = Number(item.amount);
+    return Number.isFinite(price) ? price : Number.POSITIVE_INFINITY;
+  }
+
+  private itemRatingScore(item: CandidateItem) {
+    const rawPayload = this.itemProductRawPayload(item);
+    const shop = this.asRecord(rawPayload.shop);
+    const ratings = this.asRecord(shop.ratings);
+    return this.toNumber(ratings.overall) ?? 0;
+  }
+
+  private itemDeliveryDays(item: CandidateItem) {
+    const rawPayload = this.itemProductRawPayload(item);
+    const fulfillment = this.asRecord(rawPayload.fulfillment);
+    const text = [
+      this.toString(fulfillment.deliveryTimeText),
+      this.toString(fulfillment.shipTimeText),
+      ...this.toStringArray(fulfillment.serviceLabels),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (!text) return 99;
+    if (/明日|次日|24\s*小时|24小时/.test(text)) return 1;
+    const match = text.match(/(\d+)\s*天/);
+    return match ? Number(match[1]) : 99;
+  }
+
+  private itemProductRawPayload(item: CandidateItem) {
+    const raw = fromJson<Record<string, unknown>>(item.rawPayloadJson, {});
+    const productRawPayload = this.asRecord(raw.productRawPayload);
+    return Object.keys(productRawPayload).length > 0 ? productRawPayload : raw;
+  }
+
+  private toNumber(value: unknown) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim().length > 0) {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  }
+
   private validateCreateTurnDto(dto: CreateTurnDto) {
-    if (!dto || typeof dto !== 'object') {
-      throw new BadRequestException('TURN_BODY_REQUIRED');
+    if (!dto || typeof dto !== "object") {
+      throw new BadRequestException("TURN_BODY_REQUIRED");
     }
 
-    if (!dto.message || typeof dto.message !== 'string' || dto.message.trim().length === 0) {
-      throw new BadRequestException('TURN_MESSAGE_REQUIRED');
+    if (
+      !dto.message ||
+      typeof dto.message !== "string" ||
+      dto.message.trim().length === 0
+    ) {
+      throw new BadRequestException("TURN_MESSAGE_REQUIRED");
     }
   }
 
@@ -457,35 +922,86 @@ export class TurnsService {
     profile?: ProductProfileResult | null;
     assetId?: string;
     queryEmbedding?: number[];
+    embeddingKind?: "visual" | "multimodal";
+    limit?: number;
   }): Promise<SearchResult> {
     try {
-      const candidates = await this.searchProvider.searchShoes(input);
+      const candidates = await this.searchProvider.searchShoes({
+        ...input,
+        limit: input.limit ?? this.searchPrefetchLimit(),
+      });
       if (candidates.length > 0) {
         return { candidates, fallback: null };
       }
 
-      const fallback = this.fallbackService.buildFallbackReason('NO_CANDIDATES_AFTER_FILTER');
+      const fallback = this.fallbackService.buildFallbackReason(
+        "NO_CANDIDATES_AFTER_FILTER",
+      );
       return {
         candidates: [],
         fallback,
       };
     } catch (error) {
       if (error instanceof Error) throw error;
-      throw new InternalServerErrorException('SEARCH_PROVIDER_UNAVAILABLE');
+      throw new InternalServerErrorException("SEARCH_PROVIDER_UNAVAILABLE");
     }
   }
 
   private toString(value: unknown) {
-    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+    return typeof value === "string" && value.trim().length > 0
+      ? value.trim()
+      : null;
+  }
+
+  private toStringArray(value: unknown) {
+    if (!Array.isArray(value)) return [];
+    return value.filter(
+      (item): item is string => typeof item === "string" && item.length > 0,
+    );
+  }
+
+  private initialReturnLimit() {
+    const configured =
+      this.config.get<number>("search.initialReturnLimit") ?? 30;
+    return this.normalizePositiveLimit(configured, 30);
+  }
+
+  private searchPrefetchLimit() {
+    const configured = this.config.get<number>("search.prefetchLimit") ?? 120;
+    return this.normalizePositiveLimit(configured, 120);
+  }
+
+  private initialConsumedOffset(candidateCount: number) {
+    return Math.min(this.initialReturnLimit(), candidateCount);
+  }
+
+  private searchMoreFallbackAllowed(queryEmbedding?: number[] | null) {
+    return Boolean(
+      this.searchProvider.searchMoreShoes &&
+      queryEmbedding &&
+      queryEmbedding.length > 0,
+    );
+  }
+
+  private normalizePositiveLimit(value: unknown, fallback: number) {
+    const parsed = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    return Math.floor(parsed);
   }
 
   private forceProductSearchTurn(
     message: string,
     parsedTurn: ConversationTurnParseResult,
   ): ConversationTurnParseResult {
+    if (this.isAdviceFirstQuestion(message)) {
+      return parsedTurn;
+    }
     const localPatch = this.buildLocalFilterPatch(message);
     const hasLocalPatch = Object.keys(localPatch).length > 0;
-    if (parsedTurn.intent === 'refine_filter' || parsedTurn.intent === 'reset_filter') {
+    if (
+      parsedTurn.intent === "refine_filter" ||
+      parsedTurn.intent === "reset_filter"
+    ) {
       if (!hasLocalPatch) return parsedTurn;
       const filterPatch = {
         ...(parsedTurn.filterPatch ?? {}),
@@ -500,7 +1016,7 @@ export class TurnsService {
         ),
         raw: {
           ...(parsedTurn.raw ?? {}),
-          mergedLocalPatchBy: 'turns_service_product_search_guard',
+          mergedLocalPatchBy: "turns_service_product_search_guard",
         },
       };
     }
@@ -516,10 +1032,11 @@ export class TurnsService {
     };
     return {
       ...parsedTurn,
-      intent: 'refine_filter',
+      intent: "refine_filter",
       filterPatch,
       filterRemove: parsedTurn.filterRemove ?? [],
-      shouldResetPreviousFilters: parsedTurn.shouldResetPreviousFilters === true,
+      shouldResetPreviousFilters:
+        parsedTurn.shouldResetPreviousFilters === true,
       assistantMessage: this.buildLocalFilterAssistantMessage(
         filterPatch,
         parsedTurn.assistantMessage,
@@ -527,7 +1044,7 @@ export class TurnsService {
       confidence: Math.max(parsedTurn.confidence ?? 0, 0.66),
       raw: {
         ...(parsedTurn.raw ?? {}),
-        forcedBy: 'turns_service_product_search_guard',
+        forcedBy: "turns_service_product_search_guard",
       },
     };
   }
@@ -539,12 +1056,20 @@ export class TurnsService {
     if (/有货|现货|可拍|库存|in\s*stock|available/i.test(message)) {
       patch.stockOnly = true;
     }
-    if (/便宜|低价|价格优先|最低|从低到高/i.test(message)) {
-      patch.sortRule = 'price_asc';
+    if (/包邮|免邮|free\s*shipping/i.test(message)) {
+      patch.freeShippingOnly = true;
     }
-    if (/好评|评分|评价/i.test(message)) patch.sortRule = 'rating_desc';
-    if (/送达|到货|最快/i.test(message)) patch.sortRule = 'delivery_asc';
-    if (/旗舰店|官方店|官方旗舰/i.test(message)) patch.shopType = 'flagship';
+    if (/便宜|低价|价格优先|最低|从低到高/i.test(message)) {
+      patch.sortRule = "price_asc";
+    }
+    if (
+      /匹配|匹配度|相似|相似度|最像|相关度|relevance|similarity/i.test(message)
+    ) {
+      patch.sortRule = "relevance_desc";
+    }
+    if (/好评|评分|评价/i.test(message)) patch.sortRule = "rating_desc";
+    if (/送达|到货|最快/i.test(message)) patch.sortRule = "delivery_asc";
+    if (/旗舰店|官方店|官方旗舰/i.test(message)) patch.shopType = "flagship";
     const platforms = this.extractPlatforms(message);
     if (platforms.length > 0) patch.platformsInclude = platforms;
     const brand = this.extractBrand(message);
@@ -557,21 +1082,36 @@ export class TurnsService {
   }
 
   private isProductSearchRequest(message: string) {
+    if (this.isAdviceFirstQuestion(message)) return false;
     return /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐一双|推荐.*鞋|买一双|只看|仅看|筛选).*(?:鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士|淘宝|天猫|京东|得物|拼多多)|(?:男鞋|女鞋|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoes)|(?:Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士).*(?:预算|以内|以下|有货|现货|只看|鞋)/i.test(
       message,
     );
   }
 
+  private isAdviceFirstQuestion(message: string) {
+    const normalized = message.trim();
+    const advicePattern =
+      /有什么适合|适合.*吗|穿什么|怎么选|推荐哪类|哪种.*适合|通勤|上班|上课|约会|日常穿|日常.*鞋|穿搭|跑步.*怎么|篮球.*怎么|休闲.*怎么/i;
+    const directSearchPattern =
+      /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|只看|仅看|筛选|预算|价位|不超过|低于|少于|最多|最高|以内|以下|\d{2,5}\s*(元|块|rmb|RMB|¥)/i;
+
+    return (
+      advicePattern.test(normalized) && !directSearchPattern.test(normalized)
+    );
+  }
+
   private isExplicitFilterRequest(message: string) {
-    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|排除|不要|不看|去掉|改成|换成|想看|看.*鞋|找.*鞋|搜索.*鞋|搜.*鞋|买.*鞋|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|filter|only|under|below|exclude|sort/i.test(
+    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|排除|不要|不看|去掉|改成|换成|想看|看.*鞋|找.*鞋|搜索.*鞋|搜.*鞋|买.*鞋|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
       message,
     );
   }
 
   private isAdviceOnlyQuestion(message: string) {
-    return /[?？]|为什么|为何|怎么|如何|哪个|哪双|哪一个|推荐|建议|值不值|值得|适合|能不能|可不可以|好吗|行吗|靠谱吗/i.test(
-      message,
-    ) && !this.isExplicitFilterRequest(message);
+    return (
+      /[?？]|为什么|为何|怎么|如何|哪个|哪双|哪一个|推荐|建议|值不值|值得|适合|能不能|可不可以|好吗|行吗|靠谱吗/i.test(
+        message,
+      ) && !this.isExplicitFilterRequest(message)
+    );
   }
 
   private buildLocalFilterAssistantMessage(
@@ -582,17 +1122,153 @@ export class TurnsService {
     if (filterPatch.brand) parts.push(`品牌为 ${filterPatch.brand}`);
     if (filterPatch.color) parts.push(`颜色为 ${filterPatch.color}`);
     if (filterPatch.size) parts.push(`尺码为 ${filterPatch.size}`);
-    if (filterPatch.stockOnly === true) parts.push('只看有货');
+    if (filterPatch.stockOnly === true) parts.push("只看有货");
     if (filterPatch.priceMax) parts.push(`${filterPatch.priceMax}元以内`);
-    if (filterPatch.shopType === 'flagship') parts.push('优先旗舰店');
+    if (filterPatch.shopType === "flagship") parts.push("优先旗舰店");
     if (Array.isArray(filterPatch.platformsInclude)) {
-      parts.push(`平台限定为 ${filterPatch.platformsInclude.join('、')}`);
+      parts.push(`平台限定为 ${filterPatch.platformsInclude.join("、")}`);
     }
-    if (filterPatch.sortRule === 'price_asc') parts.push('按价格从低到高');
-    if (filterPatch.sortRule === 'rating_desc') parts.push('按评分优先');
-    if (filterPatch.sortRule === 'delivery_asc') parts.push('按送达速度优先');
-    if (parts.length > 0) return `好的，已为您${parts.join('，')}筛选。`;
-    return modelMessage?.trim() || '收到，我会按这条要求继续收拢商品池。';
+    if (filterPatch.sortRule === "price_asc") parts.push("按价格从低到高");
+    if (filterPatch.sortRule === "rating_desc") parts.push("按评分优先");
+    if (filterPatch.sortRule === "delivery_asc") parts.push("按送达速度优先");
+    if (parts.length > 0) return `好的，已为您${parts.join("，")}筛选。`;
+    return modelMessage?.trim() || "收到，我会按这条要求继续收拢商品池。";
+  }
+
+  private buildPostSearchAssistantMessage(input: {
+    message: string;
+    parsedTurn: ConversationTurnParseResult;
+    candidates: CandidateSeed[];
+    fallback: SearchResult["fallback"];
+    effectiveFilter: Record<string, unknown>;
+  }): string {
+    if (input.fallback || input.candidates.length === 0) {
+      return "已按你的要求更新筛选，但当前条件下暂时没有找到合适商品。你可以放宽预算、平台或颜色条件试试。";
+    }
+
+    if (input.parsedTurn.intent === "reset_filter") {
+      return `好的，已为您重置筛选，当前找到 ${input.candidates.length} 个结果。`;
+    }
+
+    if (this.isDirectProductSearchRequest(input.message)) {
+      const subject = this.buildSearchSubject(
+        input.message,
+        input.effectiveFilter,
+      );
+      return `好的，已为您搜索 ${subject}，找到 ${input.candidates.length} 个结果。你可以继续说“只看500元以下”“只看黑色”“按价格从低到高”。`;
+    }
+
+    const updateMessage = this.buildRefineResultMessage(
+      input.parsedTurn.filterPatch ?? {},
+      input.effectiveFilter,
+      input.candidates.length,
+    );
+    return (
+      updateMessage ??
+      `好的，已为您更新商品，当前保留 ${input.candidates.length} 个结果。`
+    );
+  }
+
+  private isDirectProductSearchRequest(message: string): boolean {
+    if (this.isAdviceFirstQuestion(message)) return false;
+    return (
+      /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|买一双|推荐一双/i.test(
+        message,
+      ) &&
+      /鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|亚瑟士/i.test(
+        message,
+      )
+    );
+  }
+
+  private buildRefineResultMessage(
+    filterPatch: Record<string, unknown>,
+    effectiveFilter: Record<string, unknown>,
+    candidateCount: number,
+  ): string | null {
+    const sortRule = this.toString(filterPatch.sortRule);
+    if (sortRule === "price_asc") {
+      return "好的，已为您按价格从低到高重新排序。";
+    }
+    if (sortRule === "price_desc") {
+      return "好的，已为您按价格从高到低重新排序。";
+    }
+    if (sortRule === "relevance_desc") {
+      return "好的，已为您按匹配度重新排序；匹配度相差 10% 以内时，价格更低的会排在前面。";
+    }
+    if (sortRule === "rating_desc") {
+      return "好的，已为您按评分从高到低重新排序。";
+    }
+    if (sortRule === "delivery_asc") {
+      return "好的，已为您按送达速度优先重新排序。";
+    }
+
+    const parts: string[] = [];
+    const priceMax = this.toString(
+      filterPatch.priceMax ?? effectiveFilter.priceMax,
+    );
+    if (priceMax) {
+      parts.push(`当前保留 ${candidateCount} 个 ${priceMax}元以下的结果`);
+    }
+    const platforms = this.toStringArray(
+      filterPatch.platformsInclude ?? effectiveFilter.platformsInclude,
+    );
+    if (platforms.length > 0) {
+      parts.push(
+        `只看${platforms.map((platform) => this.displayPlatform(platform)).join("、")}平台的结果`,
+      );
+    }
+    const color = this.toString(filterPatch.color ?? effectiveFilter.color);
+    if (color) parts.push(`只看${this.displayColor(color)}的结果`);
+    const brand = this.toString(filterPatch.brand ?? effectiveFilter.brand);
+    if (brand) parts.push(`只看 ${brand} 相关鞋款`);
+    if (filterPatch.stockOnly === true || effectiveFilter.stockOnly === true) {
+      parts.push("只看有货的结果");
+    }
+    if (
+      filterPatch.freeShippingOnly === true ||
+      effectiveFilter.freeShippingOnly === true
+    ) {
+      parts.push("只看包邮的结果");
+    }
+
+    if (parts.length === 0) return null;
+    return `好的，已为您更新商品，${parts.join("，")}。`;
+  }
+
+  private buildSearchSubject(message: string, filter: Record<string, unknown>) {
+    const brand = this.extractBrand(message) ?? this.toString(filter.brand);
+    if (brand) return `${brand} 相关鞋款`;
+    if (/篮球鞋|basketball/i.test(message)) return "篮球鞋";
+    if (/跑鞋|跑步|running/i.test(message)) return "跑步鞋";
+    if (/板鞋|skate/i.test(message)) return "板鞋";
+    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return "休闲通勤鞋";
+    if (/鞋|shoe|sneaker/i.test(message)) return "相关鞋款";
+    return "相关商品";
+  }
+
+  private displayPlatform(platform: string) {
+    const normalized = platform.trim().toLowerCase();
+    if (normalized === "taobao") return "淘宝";
+    if (normalized === "tmall") return "天猫";
+    if (normalized === "jd") return "京东";
+    if (normalized === "dewu") return "得物";
+    if (normalized === "pdd") return "拼多多";
+    if (normalized === "douyin") return "抖音";
+    return platform;
+  }
+
+  private displayColor(color: string) {
+    const normalized = color.trim().toLowerCase();
+    if (normalized === "black_white") return "黑白色";
+    if (normalized === "white") return "白色";
+    if (normalized === "black") return "黑色";
+    if (normalized === "gray" || normalized === "grey") return "灰色";
+    if (normalized === "blue") return "蓝色";
+    if (normalized === "red") return "红色";
+    if (normalized === "green") return "绿色";
+    if (normalized === "brown") return "棕色";
+    return color;
   }
 
   private buildTurnSearchProfile(
@@ -616,8 +1292,9 @@ export class TurnsService {
       this.toString(effectiveFilter.size) ??
       baseProfile?.size ??
       null;
-    const shoeType = this.extractShoeType(message) ?? baseProfile?.shoeType ?? null;
-    const category = normalizeProductCategory(baseProfile?.category, 'shoe');
+    const shoeType =
+      this.extractShoeType(message) ?? baseProfile?.shoeType ?? null;
+    const category = normalizeProductCategory(baseProfile?.category, "shoe");
     const gender = this.extractGender(message);
 
     return {
@@ -646,7 +1323,7 @@ export class TurnsService {
       confidence: Math.max(baseProfile?.confidence ?? 0, 0.68),
       raw: {
         ...(baseProfile?.raw ?? {}),
-        source: 'turn_text_query',
+        source: "turn_text_query",
         latestUserMessage: message,
         gender,
       },
@@ -662,7 +1339,8 @@ export class TurnsService {
       .split(/[\s,，。；;、.!?？]+/u)
       .map((token) => token.trim())
       .filter((token) => token.length >= 2);
-    const gender = typeof profile.raw?.gender === 'string' ? profile.raw.gender : null;
+    const gender =
+      typeof profile.raw?.gender === "string" ? profile.raw.gender : null;
     return [
       message,
       ...baseKeywords,
@@ -673,11 +1351,14 @@ export class TurnsService {
       profile.color,
       profile.shoeType,
       profile.size ? `${profile.size}码` : null,
-      gender === 'male' ? '男鞋' : null,
-      gender === 'female' ? '女鞋' : null,
-      '鞋',
+      gender === "male" ? "男鞋" : null,
+      gender === "female" ? "女鞋" : null,
+      "鞋",
     ]
-      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0,
+      )
       .map((item) => item.trim())
       .filter((item, index, items) => items.indexOf(item) === index)
       .slice(0, 16);
@@ -685,58 +1366,69 @@ export class TurnsService {
 
   private extractBrand(message: string) {
     const aliases: Array<[string, RegExp]> = [
-      ['Nike', /nike|耐克/i],
-      ['Adidas', /adidas|阿迪/i],
-      ['Puma', /puma|彪马/i],
-      ['Anta', /anta|安踏/i],
-      ['Li-Ning', /li[- ]?ning|李宁/i],
-      ['New Balance', /new balance|nb|新百伦/i],
-      ['ASICS', /asics|亚瑟士/i],
+      ["Nike", /nike|耐克/i],
+      ["Adidas", /adidas|阿迪/i],
+      ["Puma", /puma|彪马/i],
+      ["Anta", /anta|安踏/i],
+      ["Li-Ning", /li[- ]?ning|李宁/i],
+      ["New Balance", /new balance|nb|新百伦/i],
+      ["ASICS", /asics|亚瑟士/i],
     ];
     return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
   }
 
   private extractColor(message: string) {
     const aliases: Array<[string, RegExp]> = [
-      ['black_white', /黑白|black\s*white|white\s*black/i],
-      ['white', /白色|白鞋|white/i],
-      ['black', /黑色|黑鞋|black/i],
-      ['gray', /灰色|grey|gray/i],
-      ['blue', /蓝色|blue/i],
-      ['red', /红色|red/i],
-      ['green', /绿色|green/i],
-      ['brown', /棕色|brown/i],
+      ["black_white", /黑白|black\s*white|white\s*black/i],
+      ["white", /白色|白鞋|white/i],
+      ["black", /黑色|黑鞋|black/i],
+      ["gray", /灰色|grey|gray/i],
+      ["blue", /蓝色|blue/i],
+      ["red", /红色|red/i],
+      ["green", /绿色|green/i],
+      ["brown", /棕色|brown/i],
     ];
     return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
   }
 
   private extractShoeType(message: string) {
-    if (/跑鞋|running/i.test(message)) return 'running';
-    if (/篮球鞋|basketball/i.test(message)) return 'basketball';
-    if (/板鞋|滑板|skate/i.test(message)) return 'skate';
-    if (/足球鞋|football/i.test(message)) return 'football';
-    if (/训练鞋|training/i.test(message)) return 'training';
-    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return 'lifestyle';
+    if (/跑鞋|running/i.test(message)) return "running";
+    if (/篮球鞋|basketball/i.test(message)) return "basketball";
+    if (/板鞋|滑板|skate/i.test(message)) return "skate";
+    if (/足球鞋|football/i.test(message)) return "football";
+    if (/训练鞋|training/i.test(message)) return "training";
+    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return "lifestyle";
     return null;
   }
 
   private extractShoeSize(message: string) {
-    return /(?:鞋码|码数|穿|穿着|平时穿|尺码|size|wear)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
-      message,
-    )?.[1] ?? null;
+    return (
+      /(?:鞋码|码数|穿|穿着|平时穿|尺码|size|wear)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
+        message,
+      )?.[1] ?? null
+    );
   }
 
   private extractPriceMax(message: string) {
-    const explicitCurrency = /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)?\s*(\d{2,5})\s*(?:元|块|rmb|RMB|¥)/u.exec(message);
+    const explicitCurrency =
+      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)?\s*(\d{2,5})\s*(?:元|块|rmb|RMB|¥)/u.exec(
+        message,
+      );
     if (explicitCurrency?.[1]) return explicitCurrency[1];
 
-    const explicitBudget = /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)\D{0,8}(\d{2,5})/u.exec(message);
+    const explicitBudget =
+      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)\D{0,8}(\d{2,5})/u.exec(
+        message,
+      );
     if (explicitBudget?.[1]) return explicitBudget[1];
 
     const rangeLimit = /(\d{3,5})\s*(?:以内|以下|内)/u.exec(message);
     if (rangeLimit?.[1]) return rangeLimit[1];
 
-    const englishBudget = /(?:under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,12}(\d{2,5})/i.exec(message);
+    const englishBudget =
+      /(?:under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,12}(\d{2,5})/i.exec(
+        message,
+      );
     if (englishBudget?.[1]) return englishBudget[1];
 
     return null;
@@ -747,23 +1439,23 @@ export class TurnsService {
     const add = (platform: string) => {
       if (!platforms.includes(platform)) platforms.push(platform);
     };
-    if (/淘宝|taobao/i.test(message)) add('taobao');
-    if (/天猫|tmall/i.test(message)) add('tmall');
-    if (/京东|jd/i.test(message)) add('jd');
-    if (/得物|dewu/i.test(message)) add('dewu');
-    if (/拼多多|pdd/i.test(message)) add('pdd');
-    if (/抖音|douyin/i.test(message)) add('douyin');
+    if (/淘宝|taobao/i.test(message)) add("taobao");
+    if (/天猫|tmall/i.test(message)) add("tmall");
+    if (/京东|jd/i.test(message)) add("jd");
+    if (/得物|dewu/i.test(message)) add("dewu");
+    if (/拼多多|pdd/i.test(message)) add("pdd");
+    if (/抖音|douyin/i.test(message)) add("douyin");
     return platforms;
   }
 
   private extractGender(message: string) {
-    if (/男鞋|男子|男款|男士|男生|male|men'?s/i.test(message)) return 'male';
-    if (/女鞋|女子|女款|女士|女生|female|women'?s/i.test(message)) return 'female';
+    if (/男鞋|男子|男款|男士|男生|male|men'?s/i.test(message)) return "male";
+    if (/女鞋|女子|女款|女士|女生|female|women'?s/i.test(message))
+      return "female";
     return null;
   }
 
   private hashVector(vector: number[]) {
-    return createHash('sha256').update(JSON.stringify(vector)).digest('hex');
+    return createHash("sha256").update(JSON.stringify(vector)).digest("hex");
   }
-
 }

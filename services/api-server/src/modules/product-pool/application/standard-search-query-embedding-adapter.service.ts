@@ -39,14 +39,18 @@ export class StandardSearchQueryEmbeddingAdapterService
 
     const tags = input.profile.raw ?? {};
     const embeddingKind = this.searchQueryEmbeddingKind();
-    const embedding =
-      input.queryImageUrl && !input.queryImageUrl.startsWith('mock://')
-        ? await this.embedQueryImage(input.queryImageUrl, textHint, tags, embeddingKind)
-        : await this.embeddingProvider.embedText({
-            text: textHint,
-            tags: { ...tags, embeddingKind: 'multimodal' },
-          });
-    return embedding.vector;
+    try {
+      const embedding =
+        input.queryImageUrl && !input.queryImageUrl.startsWith('mock://')
+          ? await this.embedQueryImage(input.queryImageUrl, textHint, tags, embeddingKind)
+          : await this.embeddingProvider.embedText({
+              text: textHint,
+              tags: { ...tags, embeddingKind: 'multimodal' },
+            });
+      return embedding.vector;
+    } catch {
+      return [];
+    }
   }
 
   private async embedQueryImage(

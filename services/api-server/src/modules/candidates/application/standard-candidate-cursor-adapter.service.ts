@@ -1,4 +1,5 @@
 import { BadRequestException, GoneException, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { CandidatePaginationCursor } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { createId } from '../../../common/utils/id';
@@ -10,10 +11,15 @@ type JsonRecord = Record<string, unknown>;
 
 @Injectable()
 export class StandardCandidateCursorAdapterService implements CandidateCursorAdapter {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config: ConfigService,
+  ) {}
 
   normalizeLimit(value: unknown) {
-    if (value === undefined || value === null) return 30;
+    if (value === undefined || value === null) {
+      return this.initialReturnLimit();
+    }
     const parsed = Number(value);
     if (!Number.isInteger(parsed) || parsed <= 0) {
       throw new BadRequestException('INVALID_CANDIDATE_MORE_LIMIT');
@@ -39,6 +45,7 @@ export class StandardCandidateCursorAdapterService implements CandidateCursorAda
     offset: number;
     limit?: number;
     sortRule?: string | null;
+    exhausted?: boolean;
   }) {
     const limit = this.normalizeLimit(input.limit);
     await this.prisma.candidatePaginationCursor.deleteMany({
@@ -54,7 +61,7 @@ export class StandardCandidateCursorAdapterService implements CandidateCursorAda
         offset: input.offset,
         limit,
         sortRule: input.sortRule ?? this.toString(input.filter.sortRule),
-        exhausted: input.offset < limit,
+        exhausted: input.exhausted ?? false,
         expiresAt: this.cursorExpiresAt(),
         rawJson: toJsonString({
           createdBy: 'CandidateCursorAdapter.createForSnapshot',
@@ -105,8 +112,9 @@ export class StandardCandidateCursorAdapterService implements CandidateCursorAda
     requestedLimit: number;
     returnedCount: number;
     newOffset: number;
+    exhausted?: boolean;
   }) {
-    const exhausted = input.returnedCount < input.requestedLimit;
+    const exhausted = input.exhausted ?? input.returnedCount < input.requestedLimit;
     return this.prisma.candidatePaginationCursor.update({
       where: { id: input.cursor.id },
       data: {
@@ -202,5 +210,12 @@ export class StandardCandidateCursorAdapterService implements CandidateCursorAda
 
   private toString(value: unknown) {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  }
+
+  private initialReturnLimit() {
+    const configured = this.config.get<number>('search.initialReturnLimit') ?? 30;
+    const parsed = Number(configured);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 30;
+    return Math.floor(parsed);
   }
 }

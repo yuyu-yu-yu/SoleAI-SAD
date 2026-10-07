@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CacheModule } from '../../cache/cache.module';
 import { AssetsModule } from '../assets/assets.module';
 import { AuthModule } from '../auth/auth.module';
 import { ProductProfileModule } from '../product-profile/product-profile.module';
@@ -7,6 +8,7 @@ import { ProductPoolModule } from '../product-pool/product-pool.module';
 import { SearchModule } from '../search/search.module';
 import { FallbackModule } from '../fallback/fallback.module';
 import { CandidatesModule } from '../candidates/candidates.module';
+import { SuggestionsModule } from '../suggestions/suggestions.module';
 import { UserMemoryModule } from '../user-memory/user-memory.module';
 import { SessionsService } from './application/sessions.service';
 import { SearchEventsService } from './application/search-events.service';
@@ -27,6 +29,7 @@ import { SearchDebugController } from './controllers/search-debug.controller';
 
 @Module({
   imports: [
+    CacheModule,
     AuthModule,
     AssetsModule,
     ProductProfileModule,
@@ -35,6 +38,7 @@ import { SearchDebugController } from './controllers/search-debug.controller';
     SearchModule,
     FallbackModule,
     CandidatesModule,
+    SuggestionsModule,
     UserMemoryModule,
   ],
   controllers: [SessionsController, SearchDebugController],
