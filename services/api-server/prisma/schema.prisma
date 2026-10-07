@@ -19,6 +19,9 @@ model ImageAsset {
   createdAt                 DateTime       @default(now())
   sessions                  QuerySession[]
   queryImagePreprocessSnapshots QueryImagePreprocessSnapshot[]
+
+  @@index([bucketGroup, objectKey])
+  @@index([assetGroupId, variantType])
 }
 
 model User {
@@ -98,6 +101,7 @@ model QueryImagePreprocessSnapshot {
   asset               ImageAsset   @relation(fields: [assetId], references: [id])
 
   @@index([sessionId, createdAt])
+  @@index([sessionId, status, createdAt])
   @@index([assetId])
 }
 
@@ -394,7 +398,11 @@ model Product {
   embeddings         ProductImageEmbedding[]
 
   @@index([platform])
+  @@index([platform, externalId])
   @@index([tagStatus])
+  @@index([tagStatus, category])
+  @@index([tagStatus, platform])
+  @@index([tagStatus, updatedAt])
   @@index([category])
   @@index([brand, category])
   @@index([modelLine])
@@ -441,6 +449,8 @@ model ProductImageEmbedding {
   @@index([productId, embeddingKind])
   @@index([embeddingKind])
   @@index([embeddingKind, provider, dimension])
+  @@index([embeddingKind, provider, dimension, id])
+  @@index([embeddingKind, provider, dimension, productId])
   @@index([provider])
 }
 
