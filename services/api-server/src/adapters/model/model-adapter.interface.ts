@@ -1,3 +1,8 @@
+import type {
+  TrendOutfitExtractionInput,
+  TrendOutfitExtractionResult,
+} from '../../modules/trend-outfit/application/trend-outfit.types';
+
 export const MODEL_ADAPTER = Symbol('MODEL_ADAPTER');
 
 export interface ProductProfileResult {
@@ -146,6 +151,9 @@ export interface ModelAdapter {
   }): Promise<ProductCategoryResult>;
   parseRefineMessage(input: { message: string }): Promise<Record<string, unknown>>;
   parseConversationTurn(input: ConversationTurnParseInput): Promise<ConversationTurnParseResult>;
+  extractTrendOutfit(
+    input: TrendOutfitExtractionInput,
+  ): Promise<TrendOutfitExtractionResult>;
   tagProduct(input: ProductTagInput): Promise<ProductTagResult>;
   verifyCandidateVisualMatch(
     input: CandidateVisualVerificationInput,

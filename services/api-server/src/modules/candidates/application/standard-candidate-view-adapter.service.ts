@@ -8,7 +8,7 @@ type JsonRecord = Record<string, unknown>;
 
 @Injectable()
 export class StandardCandidateViewAdapterService implements CandidateViewAdapter {
-  buildCandidateView(item: CandidateItem, sortedItems: CandidateItem[], priceRank: number) {
+  buildCandidateView(item: CandidateItem, sortedItems: CandidateItem[], backendRank: number) {
     const matchSummary = fromJson<JsonRecord>(item.matchSummaryJson, {});
     const normalizedAttributes = fromJson<JsonRecord>(item.normalizedAttributesJson, {});
     const rawPayload = fromJson<JsonRecord>(item.rawPayloadJson, {});
@@ -17,11 +17,12 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
       item.productUrl,
     );
     const commerceMeta = this.buildCommerceMeta(item, rawPayload);
-    const sortSignals = this.buildSortSignals(item, priceRank, matchSummary, commerceMeta);
+    const priceRank = this.priceRank(item, sortedItems);
+    const sortSignals = this.buildSortSignals(item, backendRank, matchSummary, commerceMeta);
 
     return {
       candidateItemId: item.id,
-      rank: item.rank ?? priceRank,
+      rank: item.rank ?? backendRank,
       pageIndex: item.pageIndex,
       title: item.title,
       platformName: item.platformName,
@@ -175,6 +176,7 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
     matchSummary: JsonRecord,
     commerceMeta: ReturnType<StandardCandidateViewAdapterService['buildCommerceMeta']>,
   ) {
+    const displayScore = this.toNumberOrNull(matchSummary.displayScore);
     const visualMatchConfidence = this.toNumberOrNull(matchSummary.visualMatchConfidence);
     const annScore = this.toNumberOrNull(matchSummary.annScore);
     const ratingScore = commerceMeta.rating.overall;
@@ -183,7 +185,8 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
     return {
       backendRank: priceRank,
       priceAmount: Number(item.amount),
-      relevanceScore: visualMatchConfidence ?? annScore ?? null,
+      relevanceScore: displayScore ?? visualMatchConfidence ?? annScore ?? null,
+      displayScore,
       visualMatchConfidence,
       annScore,
       ratingScore,
@@ -216,8 +219,9 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
     sortedItems: CandidateItem[],
     commerceMeta: ReturnType<StandardCandidateViewAdapterService['buildCommerceMeta']>,
   ) {
-    const priceRank = sortedItems.findIndex((candidate) => candidate.id === item.id) + 1;
-    const lowest = sortedItems[0] ?? item;
+    const priceSortedItems = this.sortByPrice(sortedItems);
+    const priceRank = priceSortedItems.findIndex((candidate) => candidate.id === item.id) + 1;
+    const lowest = priceSortedItems[0] ?? item;
     const priceDelta = Number(item.amount) - Number(lowest.amount);
     const deliveryText = commerceMeta.delivery.deliveryTimeText;
     const availableSizes = commerceMeta.sku.availableSizes;
@@ -257,6 +261,20 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
     if (item.stockStatus === 'in_stock') return '当前有货，但价格不是最低。';
     if (priceRank === 1) return '价格最低，但库存状态需要确认。';
     return '可作为备选结果继续比较。';
+  }
+
+  private priceRank(item: CandidateItem, items: CandidateItem[]) {
+    const sorted = this.sortByPrice(items);
+    const rank = sorted.findIndex((candidate) => candidate.id === item.id) + 1;
+    return rank > 0 ? rank : 1;
+  }
+
+  private sortByPrice(items: CandidateItem[]) {
+    return [...items].sort((left, right) => {
+      const delta = Number(left.amount) - Number(right.amount);
+      if (Number.isFinite(delta) && delta !== 0) return delta;
+      return (left.rank ?? 0) - (right.rank ?? 0);
+    });
   }
 
   private resolveAvailableSizes(attributes: JsonRecord, skuOptions: JsonRecord) {

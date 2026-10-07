@@ -144,8 +144,94 @@ class ShoppingApiClient {
     return _getJson('/api/v1/candidates/$candidateItemId');
   }
 
+  Future<CandidateListResponse> getSessionCart(String sessionId) async {
+    final data = await _getJson('/api/v1/sessions/$sessionId/cart');
+    return CandidateListResponse.fromJson(data);
+  }
+
+  Future<Map<String, dynamic>> shortlistCandidate({
+    required String sessionId,
+    required String candidateItemId,
+    String source = 'mobile_left_swipe',
+    int limit = 4,
+  }) {
+    return _postJson(
+      '/api/v1/sessions/$sessionId/candidates/$candidateItemId/shortlist',
+      {
+        'source': source,
+        'limit': limit,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> removeCartCandidate({
+    required String sessionId,
+    required String candidateItemId,
+  }) {
+    return _deleteJson('/api/v1/sessions/$sessionId/cart/$candidateItemId');
+  }
+
+  Future<Map<String, dynamic>> getTrendOutfitRecommendations({
+    required String sessionId,
+    required String candidateItemId,
+    int limit = 4,
+  }) {
+    return _postJson(
+      '/api/v1/recommendations/trend-outfit',
+      {
+        'sessionId': sessionId,
+        'candidateItemId': candidateItemId,
+        'limit': limit,
+      },
+    );
+  }
+
   Future<Map<String, dynamic>> getSuggestions(String sessionId) {
     return _getJson('/api/v1/sessions/$sessionId/suggestions');
+  }
+
+  Future<UserProfileResponse> getUserProfile() async {
+    final data = await _getJson('/api/v1/users/me/profile');
+    return UserProfileResponse.fromJson(data);
+  }
+
+  Future<UserProfileBlock> createUserProfileBlock({
+    required String blockType,
+    required String scope,
+    required Map<String, dynamic> payload,
+    String source = 'user_edit',
+    double confidence = 1,
+    String? sensitivity,
+  }) async {
+    final data = await _postJson('/api/v1/users/me/profile/blocks', {
+      'blockType': blockType,
+      'scope': scope,
+      'payload': payload,
+      'source': source,
+      'confidence': confidence,
+      if (sensitivity != null) 'sensitivity': sensitivity,
+    });
+    return UserProfileBlock.fromJson(data);
+  }
+
+  Future<UserProfileBlock> updateUserProfileBlock({
+    required String blockId,
+    required String blockType,
+    required String scope,
+    required Map<String, dynamic> payload,
+    String? sensitivity,
+  }) async {
+    final data = await _patchJson('/api/v1/users/me/profile/blocks/$blockId', {
+      'blockType': blockType,
+      'scope': scope,
+      'payload': payload,
+      if (sensitivity != null) 'sensitivity': sensitivity,
+    });
+    return UserProfileBlock.fromJson(data);
+  }
+
+  Future<void> deleteUserProfileBlock(String blockId) async {
+    await _deleteJson('/api/v1/users/me/profile/blocks/$blockId');
   }
 
   Future<String?> getShoeSizePreference(
@@ -211,9 +297,31 @@ class ShoppingApiClient {
     return _decodeData(response);
   }
 
+  Future<Map<String, dynamic>> _patchJson(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final headers = await _jsonHeaders();
+    final response = await _httpClient
+        .patch(
+          endpoint(path),
+          headers: headers,
+          body: jsonEncode(body),
+        )
+        .timeout(timeout);
+    return _decodeData(response);
+  }
+
   Future<Map<String, dynamic>> _getJson(String path) async {
     final response = await _httpClient
         .get(endpoint(path), headers: await _authHeaders())
+        .timeout(timeout);
+    return _decodeData(response);
+  }
+
+  Future<Map<String, dynamic>> _deleteJson(String path) async {
+    final response = await _httpClient
+        .delete(endpoint(path), headers: await _authHeaders())
         .timeout(timeout);
     return _decodeData(response);
   }
@@ -420,7 +528,9 @@ class CreateSessionResponse {
   factory CreateSessionResponse.fromJson(Map<String, dynamic> json) {
     final session = _asMap(json['session']);
     final textQuery = _asMap(json['textQuery']);
-    final stateChangingTurn = textQuery['stateChangingTurn'];
+    final conversationState = _asMap(json['conversationState']);
+    final stateChangingTurn = conversationState['stateChangingTurn'] ??
+        textQuery['stateChangingTurn'];
     return CreateSessionResponse(
       sessionId: session['sessionId']?.toString() ?? '',
       assistantMessage: json['assistantMessage']?.toString(),
@@ -478,6 +588,74 @@ class TurnSubmitResponse {
       stateChangingTurn: stateChangingTurn is bool
           ? stateChangingTurn
           : intent == 'refine_filter' || intent == 'reset_filter',
+    );
+  }
+}
+
+class UserProfileResponse {
+  const UserProfileResponse({
+    required this.userId,
+    required this.blocks,
+  });
+
+  final String userId;
+  final List<UserProfileBlock> blocks;
+
+  factory UserProfileResponse.empty() {
+    return const UserProfileResponse(userId: '', blocks: []);
+  }
+
+  factory UserProfileResponse.fromJson(Map<String, dynamic> json) {
+    final blocks = _asList(json['blocks']);
+    return UserProfileResponse(
+      userId: json['userId']?.toString() ?? '',
+      blocks: [
+        for (var index = 0; index < blocks.length; index += 1)
+          UserProfileBlock.fromJson(_asMap(blocks[index])),
+      ],
+    );
+  }
+
+  UserProfileBlock? findBlock(String blockType, String scope) {
+    for (final block in blocks) {
+      if (block.blockType == blockType &&
+          block.scope == scope &&
+          block.status == 'active') {
+        return block;
+      }
+    }
+    return null;
+  }
+}
+
+class UserProfileBlock {
+  const UserProfileBlock({
+    required this.blockId,
+    required this.blockType,
+    required this.scope,
+    required this.payload,
+    required this.sensitivity,
+    required this.status,
+    this.updatedAt,
+  });
+
+  final String blockId;
+  final String blockType;
+  final String scope;
+  final Map<String, dynamic> payload;
+  final String sensitivity;
+  final String status;
+  final String? updatedAt;
+
+  factory UserProfileBlock.fromJson(Map<String, dynamic> json) {
+    return UserProfileBlock(
+      blockId: json['blockId']?.toString() ?? '',
+      blockType: json['blockType']?.toString() ?? '',
+      scope: json['scope']?.toString() ?? 'global',
+      payload: _asMap(json['payload']),
+      sensitivity: json['sensitivity']?.toString() ?? 'low',
+      status: json['status']?.toString() ?? 'active',
+      updatedAt: json['updatedAt']?.toString(),
     );
   }
 }

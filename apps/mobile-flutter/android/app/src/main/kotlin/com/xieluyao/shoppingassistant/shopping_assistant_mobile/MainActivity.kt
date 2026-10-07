@@ -3,25 +3,45 @@ package com.xieluyao.shoppingassistant.shopping_assistant_mobile
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.Cursor
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 
 class MainActivity : FlutterActivity() {
     private val voiceChannelName = "shopping_assistant/voice"
     private val locationChannelName = "shopping_assistant/location"
+    private val latestScreenshotChannelName = "shopping_assistant/latest_screenshot"
+    private val readMediaImagesPermission = "android.permission.READ_MEDIA_IMAGES"
+    private val readMediaVisualUserSelectedPermission = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+    private val readExternalStoragePermission = "android.permission.READ_EXTERNAL_STORAGE"
+    private val screenshotKeywords = listOf(
+        "screenshot",
+        "screenshots",
+        "screen_shot",
+        "screencap",
+        "截图",
+        "截屏",
+        "屏幕截图"
+    )
     private val recordAudioRequestCode = 7301
     private val speechActivityRequestCode = 7302
     private val locationRequestCode = 7303
@@ -45,6 +65,13 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "currentCity" -> resolveCurrentCity(result)
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, latestScreenshotChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "findLatestScreenshot" -> findLatestScreenshot(call.arguments, result)
                     else -> result.notImplemented()
                 }
             }
@@ -93,6 +120,239 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), recordAudioRequestCode)
         }
+    }
+
+    private fun findLatestScreenshot(arguments: Any?, result: MethodChannel.Result) {
+        if (!hasImageReadPermission()) {
+            result.success(null)
+            return
+        }
+
+        val args = arguments as? Map<*, *>
+        val maxAgeMs = (args?.get("maxAgeMs") as? Number)?.toLong() ?: 180_000L
+        val limit = ((args?.get("limit") as? Number)?.toInt() ?: 20).coerceIn(1, 50)
+        val minSizeBytes = (args?.get("minSizeBytes") as? Number)?.toLong() ?: 20_480L
+
+        val screenshot = try {
+            queryLatestScreenshot(maxAgeMs, limit, minSizeBytes)
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+        result.success(screenshot)
+    }
+
+    private fun hasImageReadPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasFullAccess =
+                checkSelfPermission(readMediaImagesPermission) == PackageManager.PERMISSION_GRANTED
+            val hasSelectedAccess =
+                Build.VERSION.SDK_INT >= 34 &&
+                    checkSelfPermission(readMediaVisualUserSelectedPermission) ==
+                    PackageManager.PERMISSION_GRANTED
+            return hasFullAccess || hasSelectedAccess
+        }
+        return checkSelfPermission(readExternalStoragePermission) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun queryLatestScreenshot(
+        maxAgeMs: Long,
+        limit: Int,
+        minSizeBytes: Long
+    ): Map<String, Any>? {
+        val projection = recentImageProjection()
+        val cursor = queryRecentImages(projection, limit) ?: return null
+        val nowMs = System.currentTimeMillis()
+        cursor.use {
+            var checked = 0
+            while (it.moveToNext() && checked < limit) {
+                checked += 1
+                val id = it.getLongOrZero(MediaStore.Images.Media._ID)
+                if (id <= 0L) continue
+
+                val displayName = it.getStringOrEmpty(MediaStore.Images.Media.DISPLAY_NAME)
+                val mimeType = it.getStringOrEmpty(MediaStore.Images.Media.MIME_TYPE)
+                val sizeBytes = it.getLongOrZero(MediaStore.Images.Media.SIZE)
+                val dateAddedMs = normalizeDateAddedMs(
+                    it.getLongOrZero(MediaStore.Images.Media.DATE_ADDED)
+                )
+                val dateTakenMs = it.getLongOrZero(MediaStore.Images.Media.DATE_TAKEN)
+                val relativePath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    it.getStringOrEmpty(MediaStore.Images.Media.RELATIVE_PATH)
+                } else {
+                    ""
+                }
+                val legacyPath = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    @Suppress("DEPRECATION")
+                    it.getStringOrEmpty(MediaStore.Images.Media.DATA)
+                } else {
+                    ""
+                }
+
+                if (!mimeType.startsWith("image/")) continue
+                if (sizeBytes < minSizeBytes) continue
+                if (!isRecentMedia(nowMs, maxAgeMs, dateAddedMs, dateTakenMs)) continue
+                if (!looksLikeScreenshot(displayName, relativePath, legacyPath)) continue
+
+                val uri = ContentUris.withAppendedId(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    id
+                )
+                val cacheFile = copyScreenshotToCache(uri, displayName, mimeType, id)
+                    ?: continue
+                cleanLatestScreenshotCache()
+                return mapOf(
+                    "uri" to uri.toString(),
+                    "cachePath" to cacheFile.absolutePath,
+                    "displayName" to displayName,
+                    "relativePath" to relativePath.ifBlank { legacyPath },
+                    "dateAddedMs" to dateAddedMs,
+                    "dateTakenMs" to dateTakenMs,
+                    "sizeBytes" to sizeBytes
+                )
+            }
+        }
+        return null
+    }
+
+    private fun recentImageProjection(): Array<String> {
+        val columns = mutableListOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.Images.Media.SIZE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            columns.add(MediaStore.Images.Media.RELATIVE_PATH)
+        } else {
+            @Suppress("DEPRECATION")
+            columns.add(MediaStore.Images.Media.DATA)
+        }
+        return columns.toTypedArray()
+    }
+
+    private fun queryRecentImages(projection: Array<String>, limit: Int): Cursor? {
+        val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val args = Bundle().apply {
+                putStringArray(
+                    ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                    arrayOf(MediaStore.Images.Media.DATE_ADDED)
+                )
+                putInt(
+                    ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                    ContentResolver.QUERY_SORT_DIRECTION_DESCENDING
+                )
+                putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+            }
+            contentResolver.query(uri, projection, args, null)
+        } else {
+            contentResolver.query(
+                uri,
+                projection,
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_ADDED} DESC LIMIT $limit"
+            )
+        }
+    }
+
+    private fun normalizeDateAddedMs(value: Long): Long {
+        if (value <= 0L) return 0L
+        return if (value > 10_000_000_000L) value else value * 1000L
+    }
+
+    private fun isRecentMedia(
+        nowMs: Long,
+        maxAgeMs: Long,
+        dateAddedMs: Long,
+        dateTakenMs: Long
+    ): Boolean {
+        val mediaTimeMs = listOf(dateAddedMs, dateTakenMs)
+            .filter { it > 0L }
+            .maxOrNull()
+            ?: return false
+        if (mediaTimeMs - nowMs > 60_000L) return false
+        return nowMs - mediaTimeMs <= maxAgeMs
+    }
+
+    private fun looksLikeScreenshot(
+        displayName: String,
+        relativePath: String,
+        legacyPath: String
+    ): Boolean {
+        val source = "$displayName $relativePath $legacyPath".lowercase(Locale.ROOT)
+        return screenshotKeywords.any { keyword -> source.contains(keyword) }
+    }
+
+    private fun copyScreenshotToCache(
+        uri: Uri,
+        displayName: String,
+        mimeType: String,
+        id: Long
+    ): File? {
+        val extension = imageExtension(displayName, mimeType)
+        val target = File(
+            cacheDir,
+            "latest_screenshot_${System.currentTimeMillis()}_$id.$extension"
+        )
+        return try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(target).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            if (!target.exists() || target.length() <= 0L) {
+                target.delete()
+                null
+            } else {
+                target
+            }
+        } catch (_: Exception) {
+            target.delete()
+            null
+        }
+    }
+
+    private fun imageExtension(displayName: String, mimeType: String): String {
+        val nameExtension = displayName.substringAfterLast('.', "")
+            .lowercase(Locale.ROOT)
+        val allowed = setOf("jpg", "jpeg", "png", "webp", "heic", "heif")
+        if (nameExtension in allowed) return nameExtension
+        return when (mimeType.lowercase(Locale.ROOT)) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            else -> "jpg"
+        }
+    }
+
+    private fun cleanLatestScreenshotCache() {
+        val files = cacheDir.listFiles { file ->
+            file.isFile && file.name.startsWith("latest_screenshot_")
+        } ?: return
+        files
+            .sortedByDescending { it.lastModified() }
+            .drop(6)
+            .forEach { file -> runCatching { file.delete() } }
+    }
+
+    private fun Cursor.getStringOrEmpty(column: String): String {
+        val index = getColumnIndex(column)
+        if (index < 0 || isNull(index)) return ""
+        return getString(index).orEmpty()
+    }
+
+    private fun Cursor.getLongOrZero(column: String): Long {
+        val index = getColumnIndex(column)
+        if (index < 0 || isNull(index)) return 0L
+        return getLong(index)
     }
 
     private fun resolveCurrentCity(result: MethodChannel.Result) {

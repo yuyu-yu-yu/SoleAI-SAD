@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { CacheModule } from '../../cache/cache.module';
 import { AssetsModule } from '../assets/assets.module';
 import { ProductProfileModule } from '../product-profile/product-profile.module';
 import { ProductPoolController } from './controllers/product-pool.controller';
@@ -56,7 +57,7 @@ import { StandardProductViewAdapterService } from './application/standard-produc
 import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengine-doubao-embedding-provider.service';
 
 @Module({
-  imports: [AssetsModule, ProductProfileModule],
+  imports: [CacheModule, AssetsModule, ProductProfileModule],
   controllers: [ProductPoolController],
   providers: [
     ProductPoolService,
@@ -167,7 +168,10 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
         localGpuProvider: LocalGpuEmbeddingProviderService,
       ): EmbeddingProvider => {
         const provider = config.get<string>('embedding.provider') ?? 'hash';
-        if (provider === 'local_gpu_worker') return localGpuProvider;
+        const localWorkerEnabled = config.get<boolean>('embedding.localWorkerEnabled') === true;
+        if (provider === 'local_gpu_worker') {
+          return localWorkerEnabled ? localGpuProvider : doubaoProvider;
+        }
         const allowMockProviders = config.get<boolean>('runtime.allowMockProviders') === true;
         if (provider === 'volcengine_doubao_vision') return doubaoProvider;
         if (provider === 'hash' && allowMockProviders) return hashProvider;
@@ -190,7 +194,10 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
         localGpuPreprocessor: LocalGpuImagePreprocessorService,
       ): ImageEmbeddingPreprocessor => {
         const preprocessor = config.get<string>('embedding.imagePreprocessor') ?? 'none';
-        if (preprocessor === 'local_gpu_worker') return localGpuPreprocessor;
+        const localWorkerEnabled = config.get<boolean>('embedding.localWorkerEnabled') === true;
+        if (preprocessor === 'local_gpu_worker') {
+          return localWorkerEnabled ? localGpuPreprocessor : noopPreprocessor;
+        }
         if (preprocessor === 'none') return noopPreprocessor;
         throw new Error(`UNSUPPORTED_IMAGE_EMBEDDING_PREPROCESSOR:${preprocessor}`);
       },

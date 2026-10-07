@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS "FilterSnapshot" (
     "color" TEXT,
     "brand" TEXT,
     "platform" TEXT,
-    "sortRule" TEXT NOT NULL DEFAULT 'price_asc',
+    "sortRule" TEXT NOT NULL DEFAULT 'relevance_desc',
     "rawJson" TEXT NOT NULL DEFAULT '{}',
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "FilterSnapshot_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id") ON DELETE RESTRICT ON UPDATE CASCADE

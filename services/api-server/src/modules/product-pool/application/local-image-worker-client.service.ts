@@ -6,7 +6,7 @@ export class LocalImageWorkerClientService {
   constructor(private readonly config: ConfigService) {}
 
   async post<T>(path: string, body: Record<string, unknown>): Promise<T> {
-    const baseUrl = this.config.get<string>('embedding.localWorkerBaseUrl') ?? 'http://127.0.0.1:7800';
+    const baseUrl = this.baseUrl();
     const timeoutMs = this.config.get<number>('embedding.localWorkerTimeoutMs') ?? 60000;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -33,7 +33,7 @@ export class LocalImageWorkerClientService {
   }
 
   async health() {
-    const baseUrl = this.config.get<string>('embedding.localWorkerBaseUrl') ?? 'http://127.0.0.1:7800';
+    const baseUrl = this.baseUrl();
     const timeoutMs = Math.min(this.config.get<number>('embedding.localWorkerTimeoutMs') ?? 60000, 5000);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -49,5 +49,13 @@ export class LocalImageWorkerClientService {
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private baseUrl() {
+    const baseUrl = this.config.get<string>('embedding.localWorkerBaseUrl')?.trim();
+    if (!baseUrl) {
+      throw new InternalServerErrorException('LOCAL_IMAGE_WORKER_BASE_URL_REQUIRED');
+    }
+    return baseUrl.replace(/\/+$/g, '');
   }
 }

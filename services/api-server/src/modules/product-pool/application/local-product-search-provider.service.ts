@@ -13,6 +13,9 @@ import {
 } from '../../../adapters/search-provider/search-provider.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
 import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
+import { CACHE_STORE } from '../../../cache/cache.constants';
+import { stableHash } from '../../../cache/cache-key.util';
+import { CacheStore } from '../../../cache/interfaces/cache-store.interface';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { ANN_SEARCH_PORT, AnnSearchPort, AnnSearchResult } from './ann-search-port.interface';
 import {
@@ -65,6 +68,10 @@ interface PriceStats {
   max: number;
 }
 
+const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
+const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
+const RELEVANCE_PRICE_TIE_THRESHOLD = 0.1;
+
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
   constructor(
@@ -81,6 +88,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
     private readonly visualVerificationAdapter: CandidateVisualVerificationAdapter,
     @Inject(OBJECT_STORAGE_ADAPTER)
     private readonly storage: StorageAdapter,
+    @Inject(CACHE_STORE)
+    private readonly cache: CacheStore,
     private readonly config: ConfigService,
   ) {}
 
@@ -92,20 +101,51 @@ export class LocalProductSearchProviderService implements SearchProvider {
     queryImageUrl?: string | null;
     assetId?: string;
     embeddingKind?: 'visual' | 'multimodal';
+    limit?: number;
   }): Promise<CandidateSeed[]> {
-    return this.searchInternal({
+    const searchInput = {
       ...input,
       excludeProductKeys: [],
-      limit: this.globalCandidateLimit(),
-    });
+      limit: input.limit ?? this.globalCandidateLimit(),
+    };
+    if (this.shouldBypassSearchResultCache(input)) {
+      return this.searchInternal(searchInput);
+    }
+    return this.withCandidateCache(
+      this.searchResultsCacheKey('search:shoes', {
+        keywords: input.keywords,
+        filters: input.filters ?? {},
+        profile: input.profile ?? null,
+        embeddingKind:
+          input.embeddingKind ??
+          (input.queryImageUrl ? this.annEmbeddingKind() : 'multimodal'),
+        queryEmbedding: input.queryEmbedding,
+        excludeProductKeys: [],
+        limit: this.normalizeResultLimit(searchInput.limit),
+      }),
+      () => this.searchInternal(searchInput),
+    );
   }
 
   async searchFastAnnShoes(input: FastAnnSearchInput): Promise<CandidateSeed[]> {
-    return this.searchAnnOnly({
+    const searchInput = {
       ...input,
       excludeProductKeys: input.excludeProductKeys ?? [],
       limit: input.limit ?? this.globalCandidateLimit(),
-    });
+    };
+    return this.withCandidateCache(
+      this.searchResultsCacheKey('search:fast-ann-shoes', {
+        keywords: input.keywords,
+        filters: input.filters ?? {},
+        profile: input.profile ?? null,
+        embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
+        queryEmbedding: input.queryEmbedding,
+        excludeProductKeys: searchInput.excludeProductKeys,
+        limit: this.normalizeResultLimit(searchInput.limit),
+        category: input.category ?? null,
+      }),
+      () => this.searchAnnOnly(searchInput),
+    );
   }
 
   async searchMoreShoes(input: SearchMoreInput): Promise<CandidateSeed[]> {
@@ -115,15 +155,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private async searchAnnOnly(input: FastAnnSearchInput): Promise<CandidateSeed[]> {
     const resultLimit = this.normalizeResultLimit(input.limit);
     const excludedKeys = new Set(input.excludeProductKeys ?? []);
-    const recallWindow = Math.max(
-      this.annTopK(),
-      resultLimit + excludedKeys.size + this.globalCandidateLimit(),
-    );
-    const filters = input.filters ?? {};
-    const products = await this.prisma.product.findMany({
-      where: { tagStatus: 'verified' },
-      take: this.productScanLimit(),
+    const recallWindow = this.recallWindow({
+      resultLimit,
+      excludedCount: excludedKeys.size,
+      imageSearch: true,
     });
+    const filters = input.filters ?? {};
+    const products = await this.loadVerifiedProducts();
     if (products.length === 0 || input.queryEmbedding.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
@@ -142,14 +180,17 @@ export class LocalProductSearchProviderService implements SearchProvider {
       topK: recallWindow,
       embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
     });
+    const tagResults = this.hasMeaningfulProfile(profile)
+      ? this.recallByTags(scopedProducts, profile, priceStats, recallWindow)
+      : [];
     const fusedCandidates = this.fuseCandidates({
       products: scopedProducts,
-      tagResults: [],
+      tagResults,
       annResults,
       priceStats,
     })
       .filter((candidate) => !excludedKeys.has(this.fusionKey(candidate.product.id, candidate.styleId)))
-      .sort((a, b) => b.annScore - a.annScore || b.initialScore - a.initialScore)
+      .sort((a, b) => b.initialScore - a.initialScore || b.annScore - a.annScore)
       .slice(0, resultLimit);
 
     const fastPath = await Promise.all(
@@ -175,24 +216,26 @@ export class LocalProductSearchProviderService implements SearchProvider {
   }): Promise<CandidateSeed[]> {
     const resultLimit = this.normalizeResultLimit(input.limit);
     const excludedKeys = new Set(input.excludeProductKeys ?? []);
-    const recallWindow = Math.max(
-      this.annTopK(),
-      resultLimit + excludedKeys.size + this.globalCandidateLimit(),
-    );
-    const filters = input.filters ?? {};
-    const products = await this.prisma.product.findMany({
-      where: { tagStatus: 'verified' },
-      take: this.productScanLimit(),
+    const queryImageUrl = input.queryImageUrl ?? (input.assetId
+      ? await this.getImageUrlForAsset(input.assetId)
+      : null);
+    const recallWindow = this.recallWindow({
+      resultLimit,
+      excludedCount: excludedKeys.size,
+      imageSearch: Boolean(
+        queryImageUrl ||
+          input.assetId ||
+          input.embeddingKind === 'visual',
+      ),
     });
+    const filters = input.filters ?? {};
+    const products = await this.loadVerifiedProducts();
     if (products.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
     if (filteredByUser.length === 0) return [];
 
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
-    const queryImageUrl = input.queryImageUrl ?? (input.assetId
-      ? await this.getImageUrlForAsset(input.assetId)
-      : null);
     const scopedProducts = this.applyCategoryScope(
       filteredByUser,
       this.toString(filters.categoryScope) ?? profile.category,
@@ -290,6 +333,22 @@ export class LocalProductSearchProviderService implements SearchProvider {
       ...candidate,
       initialScore: this.scoreInitial(candidate),
     }));
+  }
+
+  private async loadVerifiedProducts(): Promise<Product[]> {
+    const take = this.productScanLimit();
+    return this.prisma.product.findMany({
+      where: { tagStatus: 'verified' },
+      ...(take
+        ? {
+            take,
+            orderBy: [
+              { updatedAt: 'desc' as const },
+              { id: 'asc' as const },
+            ],
+          }
+        : {}),
+    });
   }
 
   private async recallByAnn(input: {
@@ -567,8 +626,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
     b: VerifiedCandidate,
     filters: Record<string, unknown>,
   ) {
-    const sortRule = this.toString(filters.sortRule) ?? 'price_asc';
-    if (sortRule === 'relevance_desc') return b.finalScore - a.finalScore;
+    const sortRule = this.toString(filters.sortRule) ?? 'relevance_desc';
+    if (sortRule === 'relevance_desc') {
+      return this.compareByRelevanceThenPrice(a, b);
+    }
     if (sortRule === 'rating_desc') {
       const ratingDelta =
         this.productSignals.deriveSignals(b.product, { min: 0, max: 0 })
@@ -578,7 +639,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (Number.isFinite(ratingDelta) && ratingDelta !== 0) {
         return ratingDelta;
       }
-      return b.finalScore - a.finalScore;
+      return this.compareByRelevanceThenPrice(a, b);
     }
     if (sortRule === 'delivery_asc') {
       const deliveryDelta =
@@ -589,7 +650,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0) {
         return deliveryDelta;
       }
-      return b.finalScore - a.finalScore;
+      return this.compareByRelevanceThenPrice(a, b);
     }
 
     const priceA = Number(a.product.priceAmount);
@@ -603,7 +664,23 @@ export class LocalProductSearchProviderService implements SearchProvider {
       return -priceDelta;
     }
     if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
-    return b.finalScore - a.finalScore;
+    return this.compareByRelevanceThenPrice(a, b);
+  }
+
+  private compareByRelevanceThenPrice(
+    a: Pick<VerifiedCandidate, 'finalScore' | 'product'>,
+    b: Pick<VerifiedCandidate, 'finalScore' | 'product'>,
+  ) {
+    const scoreDelta = b.finalScore - a.finalScore;
+    if (Math.abs(scoreDelta) > RELEVANCE_PRICE_TIE_THRESHOLD) {
+      return scoreDelta;
+    }
+
+    const priceA = Number(a.product.priceAmount);
+    const priceB = Number(b.product.priceAmount);
+    const priceDelta = priceA - priceB;
+    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
+    return scoreDelta;
   }
 
   private scoreTagMatch(product: Product, profile: ProductProfileResult) {
@@ -702,7 +779,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
   }
 
   private productScanLimit() {
-    return this.config.get<number>('search.productScanLimit') ?? 1000;
+    const configured = this.config.get<number>('search.productScanLimit');
+    if (!Number.isFinite(configured) || !configured || configured <= 0) {
+      return undefined;
+    }
+    return Math.floor(configured);
   }
 
   private annTopK() {
@@ -723,6 +804,54 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return this.config.get<number>('search.globalCandidateLimit') ?? 30;
   }
 
+  private prefetchLimit() {
+    return this.config.get<number>('search.prefetchLimit') ?? 120;
+  }
+
+  private recallWindow(input: {
+    resultLimit: number;
+    excludedCount: number;
+    imageSearch: boolean;
+  }) {
+    const baseWindow = Math.max(
+      this.annTopK(),
+      input.resultLimit + input.excludedCount + this.globalCandidateLimit(),
+    );
+    if (!input.imageSearch) return baseWindow;
+
+    const multipliedWindow = Math.ceil(
+      input.resultLimit * this.imageAnnRecallMultiplier(),
+    );
+    const widenedWindow = Math.max(
+      baseWindow,
+      multipliedWindow,
+      this.imageAnnRecallMinCandidates(),
+    );
+    return Math.min(widenedWindow, this.imageAnnRecallMaxCandidates());
+  }
+
+  private imageAnnRecallMultiplier() {
+    const configured = this.config.get<number>('search.imageAnnRecallMultiplier') ?? 4;
+    if (!Number.isFinite(configured) || configured < 1) return 1;
+    return configured;
+  }
+
+  private imageAnnRecallMinCandidates() {
+    const configured =
+      this.config.get<number>('search.imageAnnRecallMinCandidates') ?? 360;
+    if (!Number.isFinite(configured) || configured <= 0) return this.annTopK();
+    return Math.floor(configured);
+  }
+
+  private imageAnnRecallMaxCandidates() {
+    const configured =
+      this.config.get<number>('search.imageAnnRecallMaxCandidates') ?? 800;
+    if (!Number.isFinite(configured) || configured <= 0) {
+      return Math.max(this.annTopK(), this.prefetchLimit());
+    }
+    return Math.max(this.annTopK(), Math.floor(configured));
+  }
+
   private visualVerifyMaxCandidates(resultLimit = this.globalCandidateLimit()) {
     const configured = this.config.get<number>('search.visualVerifyMaxCandidates') ?? 3;
     return Math.max(0, Math.min(resultLimit, configured));
@@ -733,8 +862,25 @@ export class LocalProductSearchProviderService implements SearchProvider {
     if (!normalized) {
       return products;
     }
-    return products.filter((product) =>
-      productCategoryMatches(product.category, normalized),
+    return products.filter((product) => {
+      if (!productCategoryMatches(product.category, normalized)) return false;
+      if (normalized === 'shoe') return this.hasShoeTextSignal(product);
+      return true;
+    });
+  }
+
+  private hasShoeTextSignal(product: Product) {
+    const haystack = [
+      product.title,
+      product.category,
+      product.modelLine,
+      product.shoeType,
+      product.keywordsJson,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return /鞋|靴|sneaker|sneakers|shoe|shoes|boot|boots|sandal|trainer|trainers|runner|running|skate|basketball/i.test(
+      haystack,
     );
   }
 
@@ -746,7 +892,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
           ? Number(value)
           : this.globalCandidateLimit();
     if (!Number.isFinite(parsed) || parsed <= 0) return this.globalCandidateLimit();
-    return Math.max(1, Math.min(100, Math.floor(parsed)));
+    return Math.max(1, Math.min(this.maxResultLimit(), Math.floor(parsed)));
+  }
+
+  private maxResultLimit() {
+    return Math.max(100, this.prefetchLimit());
   }
 
   private visualVerifyConcurrency() {
@@ -818,5 +968,76 @@ export class LocalProductSearchProviderService implements SearchProvider {
     if (value < 0) return 0;
     if (value > 1) return 1;
     return value;
+  }
+
+  private shouldBypassSearchResultCache(input: {
+    queryEmbedding?: number[];
+    queryImageUrl?: string | null;
+  }) {
+    return Boolean(
+      input.queryImageUrl &&
+        (!input.queryEmbedding || input.queryEmbedding.length === 0),
+    );
+  }
+
+  private searchResultsCacheKey(
+    namespace: 'search:shoes' | 'search:fast-ann-shoes',
+    input: {
+      keywords: string[];
+      filters: Record<string, unknown>;
+      profile: ProductProfileResult | null;
+      embeddingKind: 'visual' | 'multimodal';
+      queryEmbedding?: number[];
+      excludeProductKeys: string[];
+      limit: number;
+      category?: string | null;
+    },
+  ) {
+    return `${namespace}:${stableHash({
+      keywords: input.keywords.map((keyword) => keyword.trim()),
+      filters: input.filters,
+      profile: input.profile,
+      embeddingKind: input.embeddingKind,
+      queryEmbeddingHash: input.queryEmbedding
+        ? stableHash(input.queryEmbedding)
+        : null,
+      excludeProductKeys: [...new Set(input.excludeProductKeys)].sort(),
+      limit: input.limit,
+      category: input.category ?? null,
+    })}`;
+  }
+
+  private async withCandidateCache(
+    key: string,
+    buildCandidates: () => Promise<CandidateSeed[]>,
+  ) {
+    const cached = await this.safeGet<CandidateSeed[]>(key);
+    if (cached !== null) return cached;
+
+    const candidates = await buildCandidates();
+    await this.safeSet(
+      key,
+      candidates,
+      candidates.length === 0
+        ? EMPTY_SEARCH_RESULTS_TTL_SECONDS
+        : SEARCH_RESULTS_TTL_SECONDS,
+    );
+    return candidates;
+  }
+
+  private async safeGet<T>(key: string): Promise<T | null> {
+    try {
+      return await this.cache.get<T>(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private async safeSet<T>(key: string, value: T, ttlSeconds: number) {
+    try {
+      await this.cache.set(key, value, ttlSeconds);
+    } catch {
+      // Cache is an acceleration layer; searches must continue without it.
+    }
   }
 }

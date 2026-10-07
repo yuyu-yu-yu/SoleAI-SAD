@@ -25,6 +25,7 @@ export class MarketplaceAggregateSearchProviderService implements SearchProvider
   async searchShoes(input: {
     keywords: string[];
     filters?: Record<string, unknown>;
+    limit?: number;
   }): Promise<CandidateSeed[]> {
     const mode = this.getMode();
     const platforms = this.getEnabledPlatforms(input.filters);
@@ -44,7 +45,13 @@ export class MarketplaceAggregateSearchProviderService implements SearchProvider
     return products
       .map((product) => this.toCandidateSeed(product))
       .sort((left, right) => Number(left.amount) - Number(right.amount))
-      .slice(0, 30);
+      .slice(0, this.normalizeLimit(input.limit));
+  }
+
+  private normalizeLimit(value: unknown) {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 30;
+    return Math.max(1, Math.min(120, Math.floor(parsed)));
   }
 
   private async searchPlatform(

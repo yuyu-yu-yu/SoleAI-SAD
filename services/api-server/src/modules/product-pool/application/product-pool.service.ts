@@ -276,6 +276,18 @@ export class ProductPoolService implements OnApplicationBootstrap {
           count: group._count._all,
         }))
         .sort((a, b) => b.count - a.count),
+      platformGroups: platformGroups
+        .map((group) => ({
+          platform: group.platform,
+          count: group._count._all,
+        }))
+        .sort((a, b) => b.count - a.count),
+      tagStatusGroups: tagStatusGroups
+        .map((group) => ({
+          status: group.tagStatus,
+          count: group._count._all,
+        }))
+        .sort((a, b) => b.count - a.count),
       recentBatches: batches.map((batch) =>
         this.productBatchViewAdapter.toRecentBatch(batch),
       ),

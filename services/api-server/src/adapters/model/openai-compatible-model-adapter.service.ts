@@ -15,6 +15,12 @@ import {
   ProductTagInput,
   ProductTagResult,
 } from './model-adapter.interface';
+import type {
+  TrendEvidenceSource,
+  TrendOutfitCandidate,
+  TrendOutfitExtractionInput,
+  TrendOutfitExtractionResult,
+} from '../../modules/trend-outfit/application/trend-outfit.types';
 import { ProfileSchemaRegistryService } from '../../modules/prompt-assets/application/profile-schema-registry.service';
 import { PromptRegistryService } from '../../modules/prompt-assets/application/prompt-registry.service';
 import {
@@ -230,6 +236,55 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     });
 
     return this.normalizeConversationParseResult(result, input);
+  }
+
+  async extractTrendOutfit(
+    input: TrendOutfitExtractionInput,
+  ): Promise<TrendOutfitExtractionResult> {
+    const chat = this.resolveChatConfig();
+    if (!chat) {
+      throw new InternalServerErrorException('CHAT_MODEL_PROVIDER_NOT_CONFIGURED');
+    }
+
+    const result = await this.callJsonCompletion({
+      ...chat,
+      maxTokens: 1200,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'You extract fashion outfit pairing relationships from public content search snippets.',
+            'Return strict JSON only. Do not choose local products.',
+            'Only infer target product categories, keywords, style tags, scene tags, confidence, and short reasons.',
+            'Ignore appraisal, unboxing, review, proxy shopping, and price-only content.',
+            'Output schema: { trendSummary: string, outfitCandidates: [{ targetCategory, displayCategory, keywords, styleTags, sceneTags, confidence, reason }], evidenceSources: [{ title, snippet, url, source }] }.',
+          ].join('\n'),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            task: 'extract_trend_outfit_pairs',
+            baseProduct: input.baseProduct,
+            searchResults: input.searchResults.map((result) => ({
+              title: result.title,
+              snippet: result.snippet,
+              url: result.url,
+              source: result.source,
+            })),
+            rules: [
+              'Prefer high-frequency complementary items mentioned across multiple snippets.',
+              'targetCategory should be a concise machine-readable category such as bottom, top, socks, bag, outerwear, accessory.',
+              'displayCategory should be user-facing Chinese when possible.',
+              'keywords should describe product terms that can be matched against a local product title or tags.',
+              'Do not recommend products similar to the base product unless the content clearly describes them as a styling companion.',
+              'confidence must be between 0 and 1.',
+            ],
+          }),
+        },
+      ],
+    });
+
+    return this.normalizeTrendOutfitExtraction(result, input);
   }
 
   async tagProduct(input: ProductTagInput): Promise<ProductTagResult> {
@@ -459,6 +514,86 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
         outputSchemaVersion: input.outputSchema.version,
         modelResult: raw,
       },
+    };
+  }
+
+  private normalizeTrendOutfitExtraction(
+    raw: Record<string, unknown>,
+    input: TrendOutfitExtractionInput,
+  ): TrendOutfitExtractionResult {
+    const rawCandidates = Array.isArray(raw.outfitCandidates)
+      ? raw.outfitCandidates
+      : [];
+    const outfitCandidates = rawCandidates
+      .map((item) => this.normalizeTrendOutfitCandidate(item))
+      .filter((item): item is TrendOutfitCandidate => Boolean(item))
+      .slice(0, 8);
+
+    return {
+      trendSummary:
+        this.toStringOrNull(raw.trendSummary) ??
+        '已根据公开穿搭内容抽取搭配方向。',
+      outfitCandidates,
+      evidenceSources: this.normalizeTrendEvidenceSources(
+        raw.evidenceSources,
+        input,
+      ),
+    };
+  }
+
+  private normalizeTrendOutfitCandidate(
+    value: unknown,
+  ): TrendOutfitCandidate | null {
+    const raw = this.toObject(value);
+    const keywords = this.toStringArray(raw.keywords).slice(0, 8);
+    const targetCategory = this.toStringOrNull(raw.targetCategory);
+    const displayCategory = this.toStringOrNull(raw.displayCategory);
+    if (!targetCategory && !displayCategory && keywords.length === 0) return null;
+
+    return {
+      targetCategory:
+        targetCategory ?? displayCategory ?? keywords[0] ?? 'accessory',
+      displayCategory:
+        displayCategory ?? targetCategory ?? keywords[0] ?? '搭配单品',
+      keywords,
+      styleTags: this.toStringArray(raw.styleTags).slice(0, 8),
+      sceneTags: this.toStringArray(raw.sceneTags).slice(0, 8),
+      confidence: this.clamp01(this.toNumber(raw.confidence, 0.5)),
+      reason:
+        this.toStringOrNull(raw.reason) ??
+        '公开内容中出现的搭配关系。',
+    };
+  }
+
+  private normalizeTrendEvidenceSources(
+    value: unknown,
+    input: TrendOutfitExtractionInput,
+  ): TrendEvidenceSource[] {
+    const rawSources = Array.isArray(value) ? value : [];
+    const normalized = rawSources
+      .map((item) => this.normalizeTrendEvidenceSource(item))
+      .filter((item): item is TrendEvidenceSource => Boolean(item))
+      .slice(0, 12);
+    if (normalized.length > 0) return normalized;
+
+    return input.searchResults.slice(0, 12).map((result) => ({
+      title: result.title,
+      snippet: result.snippet,
+      url: result.url,
+      source: result.source,
+    }));
+  }
+
+  private normalizeTrendEvidenceSource(value: unknown): TrendEvidenceSource | null {
+    const raw = this.toObject(value);
+    const title = this.toStringOrNull(raw.title);
+    const url = this.toStringOrNull(raw.url);
+    if (!title || !url) return null;
+    return {
+      title,
+      snippet: this.toStringOrNull(raw.snippet) ?? '',
+      url,
+      source: this.toStringOrNull(raw.source) ?? 'public_search',
     };
   }
 

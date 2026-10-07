@@ -50,6 +50,21 @@ export default () => ({
   },
   search: {
     globalCandidateLimit: Number(process.env.SEARCH_GLOBAL_CANDIDATE_LIMIT ?? 30),
+    initialReturnLimit: Number(process.env.SEARCH_INITIAL_RETURN_LIMIT ?? 30),
+    prefetchLimit: Number(process.env.SEARCH_PREFETCH_LIMIT ?? 120),
+    productScanLimit: parseOptionalPositiveInteger(
+      process.env.SEARCH_PRODUCT_SCAN_LIMIT,
+    ),
+    imageAnnRecallMultiplier: Number(process.env.IMAGE_ANN_RECALL_MULTIPLIER ?? 4),
+    imageAnnRecallMinCandidates: Number(
+      process.env.IMAGE_ANN_RECALL_MIN_CANDIDATES ?? 360,
+    ),
+    imageAnnRecallMaxCandidates: Number(
+      process.env.IMAGE_ANN_RECALL_MAX_CANDIDATES ?? 800,
+    ),
+    initialDetailedProfileWaitMs: Number(
+      process.env.SEARCH_INITIAL_DETAILED_PROFILE_WAIT_MS ?? 1500,
+    ),
     visualVerifyMaxCandidates: Number(
       process.env.VISUAL_VERIFY_MAX_CANDIDATES ??
         process.env.LOCAL_PRODUCT_VISUAL_VERIFY_TOP_K ??
@@ -66,6 +81,7 @@ export default () => ({
   embedding: {
     provider: process.env.EMBEDDING_PROVIDER ?? 'volcengine_doubao_vision',
     imagePreprocessor: process.env.IMAGE_EMBEDDING_PREPROCESSOR ?? 'none',
+    localWorkerEnabled: parseBoolean(process.env.ENABLE_LOCAL_IMAGE_WORKER, false),
     productEmbeddingKinds: parseCsv(
       process.env.PRODUCT_EMBEDDING_KINDS ?? 'visual',
     ),
@@ -77,12 +93,43 @@ export default () => ({
     baseUrl: process.env.EMBEDDING_API_BASE_URL,
     apiKey: process.env.EMBEDDING_API_KEY,
     dimension: Number(process.env.EMBEDDING_DIMENSION ?? 1024),
-    localWorkerBaseUrl: process.env.LOCAL_IMAGE_WORKER_BASE_URL ?? 'http://127.0.0.1:7800',
+    localWorkerBaseUrl: optionalString(process.env.LOCAL_IMAGE_WORKER_BASE_URL),
     localWorkerTimeoutMs: Number(process.env.LOCAL_IMAGE_WORKER_TIMEOUT_MS ?? 60000),
   },
   queryImagePreprocess: {
     paddingRatio: Number(process.env.QUERY_IMAGE_BBOX_PADDING_RATIO ?? 0.12),
     minConfidence: Number(process.env.QUERY_IMAGE_BBOX_MIN_CONFIDENCE ?? 0.2),
+    localCategoryMinConfidence: Number(
+      process.env.QUERY_LOCAL_CATEGORY_MIN_CONFIDENCE ?? 0.04,
+    ),
+  },
+  contentSearch: {
+    provider: process.env.CONTENT_SEARCH_PROVIDER ?? 'noop',
+    providerChain: process.env.CONTENT_SEARCH_PROVIDER_CHAIN ?? 'serper,serpapi',
+    timeoutMs: Number(process.env.CONTENT_SEARCH_TIMEOUT_MS ?? 5000),
+    maxResultsPerQuery: Number(
+      process.env.CONTENT_SEARCH_MAX_RESULTS_PER_QUERY ?? 8,
+    ),
+    totalResultLimit: Number(process.env.CONTENT_SEARCH_TOTAL_RESULT_LIMIT ?? 12),
+    earlyResultMinCount: Number(
+      process.env.CONTENT_SEARCH_EARLY_RESULT_MIN_COUNT ?? 3,
+    ),
+    serper: {
+      apiKey: process.env.SERPER_API_KEY,
+      baseUrl: process.env.SERPER_API_BASE_URL ?? 'https://google.serper.dev',
+    },
+    serpapi: {
+      apiKey: process.env.SERPAPI_API_KEY,
+      baseUrl: process.env.SERPAPI_API_BASE_URL ?? 'https://serpapi.com/search',
+      engine: process.env.SERPAPI_ENGINE ?? 'google',
+    },
+  },
+  trendOutfit: {
+    contentSearch: {
+      baseUrl: process.env.CONTENT_SEARCH_API_BASE_URL,
+      apiKey: process.env.CONTENT_SEARCH_API_KEY,
+      timeoutMs: Number(process.env.CONTENT_SEARCH_TIMEOUT_MS ?? 8000),
+    },
   },
   modelProviders: {
     vision: {
@@ -121,4 +168,24 @@ function parseCsv(value: string) {
     .split(',')
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
+}
+
+function parseBoolean(value: string | undefined, fallback: boolean) {
+  if (value === undefined) return fallback;
+  const normalized = value.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+  return fallback;
+}
+
+function optionalString(value: string | undefined) {
+  const normalized = value?.trim();
+  return normalized ? normalized : undefined;
+}
+
+function parseOptionalPositiveInteger(value: string | undefined) {
+  if (value === undefined || value.trim().length === 0) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return Math.floor(parsed);
 }

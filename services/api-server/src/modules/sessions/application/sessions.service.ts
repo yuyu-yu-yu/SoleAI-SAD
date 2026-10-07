@@ -5,7 +5,12 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
+import { ImageAsset } from '@prisma/client';
+import { CACHE_STORE } from '../../../cache/cache.constants';
+import { stableHash } from '../../../cache/cache-key.util';
+import { CacheStore } from '../../../cache/interfaces/cache-store.interface';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { createId } from '../../../common/utils/id';
 import { fromJson, toJsonArrayString, toJsonString } from '../../../common/utils/json';
@@ -21,6 +26,7 @@ import {
 } from '../../../adapters/search-provider/search-provider.interface';
 import { FallbackService } from '../../fallback/application/fallback.service';
 import { CandidatesService } from '../../candidates/application/candidates.service';
+import { SuggestionsService } from '../../suggestions/application/suggestions.service';
 import {
   CANDIDATE_ITEM_ADAPTER,
   CandidateItemAdapter,
@@ -41,7 +47,10 @@ import {
 } from '../../product-pool/application/search-query-embedding-adapter.interface';
 import { CreateSessionDto } from '../dto/create-session.dto';
 import { CreateTextSessionDto } from '../dto/create-text-session.dto';
-import { UpdateSubjectSelectionDto } from '../dto/subject-selection.dto';
+import {
+  NormalizedSubjectBoxDto,
+  UpdateSubjectSelectionDto,
+} from '../dto/subject-selection.dto';
 import { QueryImagePreprocessService } from './query-image-preprocess.service';
 import {
   SESSION_PRODUCT_PROFILE_ADAPTER,
@@ -65,6 +74,8 @@ interface CreateSessionOptions {
   userId?: string | null;
 }
 
+const RECOGNITION_CACHE_TTL_SECONDS = 24 * 60 * 60;
+
 @Injectable()
 export class SessionsService {
   constructor(
@@ -83,10 +94,14 @@ export class SessionsService {
     private readonly searchQueryEmbeddingAdapter: SearchQueryEmbeddingAdapter,
     private readonly fallbackService: FallbackService,
     private readonly candidatesService: CandidatesService,
+    private readonly suggestionsService: SuggestionsService,
     private readonly userMemoryContext: UserMemoryContextService,
     private readonly queryImagePreprocess: QueryImagePreprocessService,
     private readonly promptRegistry: PromptRegistryService,
     private readonly profileSchemaRegistry: ProfileSchemaRegistryService,
+    private readonly config: ConfigService,
+    @Inject(CACHE_STORE)
+    private readonly cache: CacheStore,
     @Inject(MODEL_ADAPTER)
     private readonly modelAdapter: ModelAdapter,
   ) {}
@@ -99,18 +114,20 @@ export class SessionsService {
 
     const sessionId = createId('sess');
     const category = normalizeProductCategory(dto.categoryHint ?? 'shoe');
-    const initialSubjectSelection = dto.initialSubjectSelection?.box;
+    const hasInitialSubjectSelection = !!dto.initialSubjectSelection?.box;
+    const initialSubjectSelection =
+      dto.initialSubjectSelection?.box ?? this.defaultInitialSubjectSelection();
 
     if (!initialSubjectSelection) {
-      const profile = await this.productProfileAdapter.identifyProductProfile({
-        assetId: dto.assetId,
+      const profile = await this.identifyInitialProfileOrPending({
+        asset,
         categoryHint: category,
       });
       const userMemoryFilter = options.userId
         ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
         : {};
       const initialFilter: Record<string, unknown> = {
-        sortRule: 'price_asc',
+        sortRule: 'relevance_desc',
         stockOnly: false,
         ...userMemoryFilter,
       };
@@ -151,7 +168,7 @@ export class SessionsService {
               id: createId('filter_snap'),
               turnIndex: 0,
               stockOnly: false,
-              sortRule: 'price_asc',
+              sortRule: 'relevance_desc',
               platform:
                 this.toStringArray(initialFilter.platformsInclude).length === 1
                   ? this.toStringArray(initialFilter.platformsInclude)[0]
@@ -192,7 +209,12 @@ export class SessionsService {
         candidateSnapshotId,
         preprocessSnapshotId: preprocess.snapshot.id,
         filter: initialFilter,
-        offset: searchResult.candidates.length,
+        offset: this.initialConsumedOffset(searchResult.candidates.length),
+        limit: this.initialReturnLimit(),
+        totalCandidates: searchResult.candidates.length,
+        fallbackSearchAllowed: this.searchMoreFallbackAllowed(
+          preprocess.queryEmbedding,
+        ),
         sortRule: this.toString(initialFilter.sortRule),
       });
       await this.prisma.querySession.update({
@@ -213,7 +235,7 @@ export class SessionsService {
       ? await this.userMemoryContext.getDefaultFilter(options.userId, category)
       : {};
     const initialFilter: Record<string, unknown> = {
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
       ...userMemoryFilter,
     };
@@ -255,7 +277,7 @@ export class SessionsService {
             id: createId('filter_snap'),
             turnIndex: 0,
             stockOnly: false,
-            sortRule: 'price_asc',
+            sortRule: 'relevance_desc',
             platform:
               this.toStringArray(initialFilter.platformsInclude).length === 1
                 ? this.toStringArray(initialFilter.platformsInclude)[0]
@@ -268,18 +290,34 @@ export class SessionsService {
 
     let detailedProfileStarted = false;
     let categoryPromise: Promise<string> | null = null;
-    const startCropDrivenJobs = (queryImageUrl: string) => {
+    const startCropDrivenJobs = (event: {
+      queryImageUrl: string;
+      selectedBox?: unknown;
+      localCategory: {
+        category: string;
+        confidence: number;
+        detectedClass: string;
+      } | null;
+    }) => {
       if (detailedProfileStarted) return;
       detailedProfileStarted = true;
-      categoryPromise = this.classifyCategoryForAnn({
-        imageUrl: queryImageUrl,
-        categoryHint: category,
-      });
+      categoryPromise = event.localCategory
+        ? Promise.resolve(
+            this.normalizeSupportedCategory(
+              event.localCategory.category,
+              category,
+            ),
+          )
+        : this.classifyCategoryForAnn({
+            imageUrl: event.queryImageUrl,
+            categoryHint: category,
+          });
       void this.runDetailedProfileJob({
         sessionId,
-        assetId: asset.id,
+        asset,
         categoryHint: category,
-        queryImageUrl,
+        queryImageUrl: event.queryImageUrl,
+        box: event.selectedBox,
       });
     };
 
@@ -288,12 +326,18 @@ export class SessionsService {
       asset,
       box: initialSubjectSelection,
       selectionSource:
-        dto.initialSubjectSelection?.selectionSource ?? 'user_initial',
+        hasInitialSubjectSelection
+          ? dto.initialSubjectSelection?.selectionSource ?? 'user_initial'
+          : 'auto',
       profile: null,
-      onCropReady: (event) => startCropDrivenJobs(event.queryImageUrl),
+      onCropReady: (event) => startCropDrivenJobs(event),
     });
     if (!detailedProfileStarted && preprocess.queryImageUrl) {
-      startCropDrivenJobs(preprocess.queryImageUrl);
+      startCropDrivenJobs({
+        queryImageUrl: preprocess.queryImageUrl,
+        selectedBox: initialSubjectSelection,
+        localCategory: null,
+      });
     }
 
     const annCategory = await this.awaitCategoryOrFallback(
@@ -336,7 +380,12 @@ export class SessionsService {
       candidateSnapshotId,
       preprocessSnapshotId: preprocess.snapshot.id,
       filter: fastFilter,
-      offset: searchResult.candidates.length,
+      offset: this.initialConsumedOffset(searchResult.candidates.length),
+      limit: this.initialReturnLimit(),
+      totalCandidates: searchResult.candidates.length,
+      fallbackSearchAllowed: this.searchMoreFallbackAllowed(
+        preprocess.queryEmbedding,
+      ),
       sortRule: this.toString(fastFilter.sortRule),
     });
     await this.prisma.querySession.update({
@@ -412,6 +461,12 @@ export class SessionsService {
       queryEmbedding,
       filters: initialFilter,
     });
+    const assistantMessage = this.buildInitialTextSearchAssistantMessage({
+      message,
+      candidates: searchResult.candidates,
+      fallback: searchResult.fallback,
+      effectiveFilter: initialFilter,
+    });
 
     await this.prisma.imageAsset.create({
       data: {
@@ -467,7 +522,7 @@ export class SessionsService {
               this.toStringArray(initialFilter.platformsInclude).length === 1
                 ? this.toStringArray(initialFilter.platformsInclude)[0]
                 : this.toString(initialFilter.platform),
-            sortRule: this.toString(initialFilter.sortRule) ?? 'price_asc',
+            sortRule: this.toString(initialFilter.sortRule) ?? 'relevance_desc',
             rawJson: toJsonString(initialFilter),
           },
         },
@@ -484,10 +539,7 @@ export class SessionsService {
               id: createId('conv_msg'),
               turnIndex: 0,
               role: 'assistant',
-              content:
-                searchResult.candidates.length > 0
-                  ? `已根据你的描述找到 ${searchResult.candidates.length} 个候选商品。`
-                  : '我已记录你的需求，但当前筛选条件下暂时没有找到候选商品。',
+              content: assistantMessage,
               metadataJson: toJsonString({
                 source: 'text_session_api',
                 fallbackReason: searchResult.fallback?.reason ?? null,
@@ -532,7 +584,10 @@ export class SessionsService {
       candidateSnapshotId,
       preprocessSnapshotId: preprocessSnapshot.id,
       filter: initialFilter,
-      offset: searchResult.candidates.length,
+      offset: this.initialConsumedOffset(searchResult.candidates.length),
+      limit: this.initialReturnLimit(),
+      totalCandidates: searchResult.candidates.length,
+      fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
       sortRule: this.toString(initialFilter.sortRule),
     });
     await this.prisma.querySession.update({
@@ -544,8 +599,20 @@ export class SessionsService {
       },
     });
 
+    const candidates = await this.candidatesService.getCurrentCandidates(sessionId);
+    const suggestions = await this.suggestionsService.getSuggestions(sessionId);
+
     return {
       ...(await this.getSession(sessionId)),
+      assistantMessage,
+      effectiveFilter: initialFilter,
+      conversationState: {
+        stateChangingTurn: true,
+        actionType: 'initial_product_search',
+      },
+      candidates,
+      suggestions,
+      fallback: searchResult.fallback,
       textQuery: {
         message,
         keywords,
@@ -562,7 +629,17 @@ export class SessionsService {
       include: {
         profileSnapshot: true,
         filterSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
-        candidateSnapshots: { orderBy: { createdAt: 'desc' }, take: 1, include: { items: true } },
+        candidateSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          include: {
+            _count: { select: { items: true } },
+            items: {
+              orderBy: [{ rank: 'asc' }, { amount: 'asc' }],
+              take: this.initialReturnLimit(),
+            },
+          },
+        },
         queryImagePreprocessSnapshots: { orderBy: { createdAt: 'desc' }, take: 1 },
       },
     });
@@ -629,7 +706,12 @@ export class SessionsService {
       candidateSnapshotId,
       preprocessSnapshotId: preprocess.snapshot.id,
       filter: filterRaw,
-      offset: searchResult.candidates.length,
+      offset: this.initialConsumedOffset(searchResult.candidates.length),
+      limit: this.initialReturnLimit(),
+      totalCandidates: searchResult.candidates.length,
+      fallbackSearchAllowed: this.searchMoreFallbackAllowed(
+        preprocess.queryEmbedding,
+      ),
       sortRule: this.toString(filterRaw.sortRule),
     });
     await this.prisma.querySession.update({
@@ -726,7 +808,10 @@ export class SessionsService {
       candidateSnapshotId,
       preprocessSnapshotId: preprocess.id,
       filter: filterRaw,
-      offset: searchResult.candidates.length,
+      offset: this.initialConsumedOffset(searchResult.candidates.length),
+      limit: this.initialReturnLimit(),
+      totalCandidates: searchResult.candidates.length,
+      fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
       sortRule: this.toString(filterRaw.sortRule),
     });
     await this.prisma.querySession.update({
@@ -760,7 +845,7 @@ export class SessionsService {
     profile: ProductProfileResult;
   }) {
     const initialFilter: Record<string, unknown> = {
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
     };
     const assistantMessage = await this.buildInitialConversationAssistantMessage({
@@ -819,7 +904,7 @@ export class SessionsService {
             id: createId('filter_snap'),
             turnIndex: 0,
             stockOnly: false,
-            sortRule: 'price_asc',
+            sortRule: 'relevance_desc',
             rawJson: toJsonString(initialFilter),
           },
         },
@@ -860,10 +945,21 @@ export class SessionsService {
       },
     });
 
+    const candidates = await this.candidatesService.getCurrentCandidates(input.sessionId);
+    const suggestions = await this.suggestionsService.getSuggestions(input.sessionId);
+
     return {
       ...(await this.getSession(input.sessionId)),
       assistantMessage,
       intent: 'general_chat',
+      effectiveFilter: initialFilter,
+      conversationState: {
+        stateChangingTurn: false,
+        actionType: 'conversation_only',
+      },
+      candidates,
+      suggestions,
+      fallback: null,
       textQuery: {
         message: input.message,
         keywords: input.keywords,
@@ -893,6 +989,48 @@ export class SessionsService {
         detailedProfileStatus: 'pending',
       },
     };
+  }
+
+  private defaultInitialSubjectSelection(): NormalizedSubjectBoxDto {
+    return {
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      confidence: 0.6,
+      label: 'full_image_fallback',
+    };
+  }
+
+  private async identifyInitialProfileOrPending(input: {
+    asset: Pick<ImageAsset, 'id' | 'bucketGroup' | 'objectKey'>;
+    categoryHint: string;
+  }): Promise<ProductProfileResult> {
+    const cacheKey = this.recognitionCacheKey({
+      asset: input.asset,
+      categoryHint: input.categoryHint,
+    });
+    const cached = await this.safeCacheGet<ProductProfileResult>(cacheKey);
+    if (cached) return cached;
+
+    try {
+      const profile = await this.productProfileAdapter.identifyProductProfile({
+        assetId: input.asset.id,
+        categoryHint: input.categoryHint,
+      });
+      await this.safeCacheSet(cacheKey, profile, RECOGNITION_CACHE_TTL_SECONDS);
+      return profile;
+    } catch (error) {
+      const profile = this.buildPendingImageProfile(input.categoryHint);
+      return {
+        ...profile,
+        raw: {
+          ...profile.raw,
+          detailedProfileStatus: 'failed',
+          error: error instanceof Error ? error.message : 'UNKNOWN_PROFILE_ERROR',
+        },
+      };
+    }
   }
 
   private async classifyCategoryForAnn(input: {
@@ -935,20 +1073,30 @@ export class SessionsService {
 
   private async runDetailedProfileJob(input: {
     sessionId: string;
-    assetId: string;
+    asset: Pick<ImageAsset, 'id' | 'bucketGroup' | 'objectKey'>;
     categoryHint: string;
     queryImageUrl: string;
+    box?: unknown;
   }) {
     try {
       await this.markDetailedProfileStatus(input.sessionId, 'running', {
         sourceImage: 'query_crop',
         categoryHint: input.categoryHint,
       });
-      const profile = await this.productProfileAdapter.identifyProductProfile({
-        assetId: input.assetId,
+      const cacheKey = this.recognitionCacheKey({
+        asset: input.asset,
+        categoryHint: input.categoryHint,
+        box: input.box,
+      });
+      const cached = await this.safeCacheGet<ProductProfileResult>(cacheKey);
+      const profile = cached ?? await this.productProfileAdapter.identifyProductProfile({
+        assetId: input.asset.id,
         categoryHint: input.categoryHint,
         imageUrl: input.queryImageUrl,
       });
+      if (!cached) {
+        await this.safeCacheSet(cacheKey, profile, RECOGNITION_CACHE_TTL_SECONDS);
+      }
       await this.writeDetailedProfileSnapshot(input.sessionId, profile, {
         detailedProfileStatus: 'ready',
         sourceImage: 'query_crop',
@@ -1092,9 +1240,22 @@ export class SessionsService {
     if (/^(你好|您好|嗨|哈喽|hello|hi|hey|谢谢|感谢|thanks|thank you|你是谁|你能做什么|在吗|辛苦了)[\s。！？!?]*$/i.test(normalized)) {
       return false;
     }
+    if (this.isAdviceFirstQuestion(normalized)) {
+      return false;
+    }
     return /鞋|运动|跑步|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|相机|数码相机|单反|微单|耳机|耳麦|蓝牙耳机|智能手表|数码手表|电子手表|手表|手机|智能手机|电脑|笔记本|笔记本电脑|台式机|平板|平板电脑|键盘|机械键盘|鼠标|数码产品|电子产品|sneaker|shoe|shoes|camera|dslr|mirrorless|headphone|headphones|earphone|earbuds|headset|smartwatch|watch|phone|smartphone|iphone|computer|laptop|notebook|desktop|tablet|ipad|keyboard|mouse|nike|耐克|adidas|阿迪|puma|彪马|asics|亚瑟士|new balance|淘宝|天猫|京东|得物|拼多多|预算|价格|价位|有货|现货|旗舰店|官方店|找|搜索|买|推荐|\d{2,5}\s*(元|块|rmb|RMB|¥|以内|以下|以上)/i.test(
       normalized,
     );
+  }
+
+  private isAdviceFirstQuestion(message: string) {
+    const normalized = message.trim();
+    const advicePattern =
+      /有什么适合|适合.*吗|穿什么|怎么选|推荐哪类|哪种.*适合|通勤|上班|上课|约会|日常穿|日常.*鞋|穿搭|跑步.*怎么|篮球.*怎么|休闲.*怎么/i;
+    const directSearchPattern =
+      /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|只看|仅看|筛选|预算|价位|不超过|低于|少于|最多|最高|以内|以下|\d{2,5}\s*(元|块|rmb|RMB|¥)/i;
+
+    return advicePattern.test(normalized) && !directSearchPattern.test(normalized);
   }
 
   private async buildInitialConversationAssistantMessage(input: {
@@ -1106,13 +1267,19 @@ export class SessionsService {
     if (this.isSimpleGeneralChat(input.message)) {
       return this.buildLocalGeneralChatAssistantMessage(input.message);
     }
+    const userMemoryContext = input.userId
+      ? await this.userMemoryContext.getContext(input.userId, input.category)
+      : null;
+    if (this.isAdviceFirstQuestion(input.message)) {
+      return this.buildLocalShoppingAdviceAssistantMessage(
+        input.message,
+        userMemoryContext?.derived ?? null,
+      );
+    }
     try {
       const prompt = this.promptRegistry.getConversationPrompt(input.category);
       const outputSchema = this.promptRegistry.getFilterOutputSchema();
       const profileSchema = this.profileSchemaRegistry.getProfileSchema(input.category);
-      const userMemoryContext = input.userId
-        ? await this.userMemoryContext.getContext(input.userId, input.category)
-        : null;
       const parsed = await this.modelAdapter.parseConversationTurn({
         sessionId: 'initial_text_session',
         turnIndex: 0,
@@ -1136,7 +1303,15 @@ export class SessionsService {
         profileSchema,
       });
       const assistantMessage = parsed.assistantMessage.trim();
-      if (assistantMessage.length > 0) return assistantMessage;
+      if (
+        assistantMessage.length > 0
+        && (
+          this.isCapabilityQuestion(input.message)
+          || !this.isCapabilityIntroAssistantMessage(assistantMessage)
+        )
+      ) {
+        return assistantMessage;
+      }
     } catch {
       // Keep the first-chat endpoint usable when the chat model is unavailable.
     }
@@ -1150,10 +1325,94 @@ export class SessionsService {
   }
 
   private buildLocalGeneralChatAssistantMessage(message: string) {
-    if (/你是谁|你能做什么/i.test(message)) {
+    if (this.isCapabilityQuestion(message)) {
       return '我是购物比价助手，可以帮你拍照找同款、比较候选商品、解释推荐原因，也可以按预算、平台和库存继续筛选。';
     }
-    return '我在。你可以直接发商品图片或描述想买的商品，也可以问我当前候选里哪个更值得买。';
+    if (/累|疲惫|不想|烦|压力|焦虑|写代码|加班/i.test(message)) {
+      return '那就先别硬扛了，先休息十分钟，回来只做一个最小任务，比如把报错读明白或先改一个最确定的问题。';
+    }
+    return '在的，直接说现在想聊什么。';
+  }
+
+  private isCapabilityQuestion(message: string) {
+    return /你是谁|你能做什么|你可以做什么|怎么用|如何使用|介绍一下/i.test(message);
+  }
+
+  private isCapabilityIntroAssistantMessage(message: string) {
+    return /我在|你可以问我|我可以帮你|拍照找同款|按预算|筛选商品|比较候选|能力|功能/i.test(
+      message,
+    );
+  }
+
+  private buildInitialTextSearchAssistantMessage(input: {
+    message: string;
+    candidates: CandidateSeed[];
+    fallback: SearchResult['fallback'];
+    effectiveFilter: Record<string, unknown>;
+  }) {
+    if (input.fallback || input.candidates.length === 0) {
+      return '已按你的描述搜索，但当前条件下暂时没有找到合适商品。你可以放宽预算、平台或颜色条件试试。';
+    }
+
+    const subject = this.buildSearchSubject(input.message, input.effectiveFilter);
+    return `好的，已为您搜索 ${subject}，找到 ${input.candidates.length} 个结果。你可以继续说“只看500元以下”“只看黑色”“按价格从低到高”。`;
+  }
+
+  private buildLocalShoppingAdviceAssistantMessage(
+    message: string,
+    memory: UserMemoryContext['derived'] | null,
+  ) {
+    const gender = this.extractShoppingGender(message, memory);
+    const genderPrefix = gender === 'male'
+      ? '男生'
+      : gender === 'female'
+        ? '女生'
+        : '';
+
+    if (/通勤|上班|上课/i.test(message)) {
+      const subject = genderPrefix ? `${genderPrefix}通勤的话` : '通勤鞋的话';
+      return `${subject}，我会优先推荐三类：简洁跑鞋、低帮板鞋和德训鞋/复古休闲鞋。每天走路多就优先看缓震和支撑，想更好搭配就选黑白灰、米色这类低调配色。通勤场景重点看舒适、耐脏、低调和好搭配。需要我直接帮你搜索具体商品吗？`;
+    }
+    if (/跑步|跑鞋|慢跑|长跑|短跑|running/i.test(message)) {
+      const subject = genderPrefix ? `${genderPrefix}跑步鞋` : '跑步鞋';
+      return `${subject}建议先看缓震、支撑和鞋楦是否合脚。日常慢跑优先选稳定缓震跑鞋，配速训练可以看更轻的训练鞋，脚宽就避开过窄鞋型。需要我按这个方向帮你搜一批具体款吗？`;
+    }
+    if (/篮球|basketball/i.test(message)) {
+      const subject = genderPrefix ? `${genderPrefix}篮球鞋` : '篮球鞋';
+      return `${subject}优先看包裹、抓地和侧向支撑。外场多就选耐磨大底，后卫打法可以偏轻快，锋线或体重大一些可以优先缓震和稳定。需要我直接帮你搜索具体商品吗？`;
+    }
+    if (/休闲|日常|逛街|小白鞋|板鞋|德训|复古|casual|lifestyle/i.test(message)) {
+      const subject = genderPrefix ? `${genderPrefix}日常休闲鞋` : '日常休闲鞋';
+      return `${subject}我会优先看低帮板鞋、复古跑鞋和德训鞋。想百搭就选黑白灰或米色，想显轻快可以选浅色鞋面，日常穿重点看脚感、耐脏和搭配宽容度。需要我按这个方向帮你搜一批具体款吗？`;
+    }
+
+    return '选鞋我会先看使用场景、预算、脚感需求和搭配风格。走路多优先缓震和支撑，想百搭优先低调配色，运动场景再按跑步、篮球或训练细分。需要我按这个方向帮你搜一批具体款吗？';
+  }
+
+  private extractShoppingGender(
+    message: string,
+    memory: UserMemoryContext['derived'] | null,
+  ): 'male' | 'female' | null {
+    return this.normalizeGender(message) ?? this.normalizeGender(memory?.shoppingGender);
+  }
+
+  private normalizeGender(value: unknown): 'male' | 'female' | null {
+    const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!text) return null;
+    if (/女|female|women|woman|girl/.test(text)) return 'female';
+    if (/男|male|men|man|boy/.test(text)) return 'male';
+    return null;
+  }
+
+  private buildSearchSubject(message: string, filter: Record<string, unknown>) {
+    const brand = this.extractBrand(message) ?? this.toString(filter.brand);
+    if (brand) return `${brand} 相关鞋款`;
+    if (/篮球鞋|basketball/i.test(message)) return '篮球鞋';
+    if (/跑鞋|跑步|running/i.test(message)) return '跑步鞋';
+    if (/板鞋|skate/i.test(message)) return '板鞋';
+    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return '休闲通勤鞋';
+    if (/鞋|shoe|sneaker/i.test(message)) return '相关鞋款';
+    return '相关商品';
   }
 
   private normalizeKeywords(keywords: unknown, message: string) {
@@ -1238,7 +1497,7 @@ export class SessionsService {
     explicitFilter?: Record<string, unknown>,
   ): Record<string, unknown> {
     return {
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
       ...userMemoryFilter,
       ...this.filterFromText(message),
@@ -1248,6 +1507,8 @@ export class SessionsService {
 
   private filterFromText(message: string): Record<string, unknown> {
     const filter: Record<string, unknown> = {};
+    const brand = this.extractBrand(message);
+    if (brand) filter.brand = brand;
     const priceMax = this.extractPriceMax(message);
     if (priceMax) filter.priceMax = priceMax;
     if (/有货|现货|库存|in\s*stock|available/i.test(message)) filter.stockOnly = true;
@@ -1319,6 +1580,40 @@ export class SessionsService {
     return createHash('sha256').update(JSON.stringify(vector)).digest('hex');
   }
 
+  private recognitionCacheKey(input: {
+    asset: Pick<ImageAsset, 'id' | 'bucketGroup' | 'objectKey'>;
+    categoryHint: string;
+    box?: unknown;
+  }) {
+    const assetIdentity =
+      input.asset.bucketGroup && input.asset.objectKey
+        ? `asset-${stableHash({
+            bucketGroup: input.asset.bucketGroup,
+            objectKey: input.asset.objectKey,
+          })}`
+        : `id-${input.asset.id}`;
+    const boxHash = input.box ? stableHash(input.box) : null;
+    return boxHash
+      ? `recognition:${assetIdentity}:${input.categoryHint}:${boxHash}`
+      : `recognition:${assetIdentity}:${input.categoryHint}`;
+  }
+
+  private async safeCacheGet<T>(key: string): Promise<T | null> {
+    try {
+      return await this.cache.get<T>(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private async safeCacheSet<T>(key: string, value: T, ttlSeconds: number) {
+    try {
+      await this.cache.set(key, value, ttlSeconds);
+    } catch {
+      // Cache is an acceleration layer; session persistence must not depend on it.
+    }
+  }
+
   private async searchShoesWithFallback(input: {
     keywords: string[];
     filters?: Record<string, unknown>;
@@ -1326,9 +1621,13 @@ export class SessionsService {
     assetId?: string;
     queryEmbedding?: number[];
     queryImageUrl?: string | null;
+    limit?: number;
   }): Promise<SearchResult> {
     try {
-      const candidates = await this.searchProvider.searchShoes(input);
+      const candidates = await this.searchProvider.searchShoes({
+        ...input,
+        limit: input.limit ?? this.searchPrefetchLimit(),
+      });
       if (candidates.length > 0) {
         return { candidates, fallback: null };
       }
@@ -1352,11 +1651,18 @@ export class SessionsService {
     queryEmbedding: number[];
     queryImageUrl?: string | null;
     category?: string | null;
+    limit?: number;
   }): Promise<SearchResult> {
     try {
       const candidates = this.searchProvider.searchFastAnnShoes
-        ? await this.searchProvider.searchFastAnnShoes(input)
-        : await this.searchProvider.searchShoes(input);
+        ? await this.searchProvider.searchFastAnnShoes({
+            ...input,
+            limit: input.limit ?? this.searchPrefetchLimit(),
+          })
+        : await this.searchProvider.searchShoes({
+            ...input,
+            limit: input.limit ?? this.searchPrefetchLimit(),
+          });
       if (candidates.length > 0) {
         return { candidates, fallback: null };
       }
@@ -1411,7 +1717,7 @@ export class SessionsService {
             this.candidateItemAdapter.toCandidateItemData({
               item,
               rank: index + 1,
-              pageIndex: 0,
+              pageIndex: Math.floor(index / this.initialReturnLimit()),
             }),
           ),
         },
@@ -1432,5 +1738,33 @@ export class SessionsService {
 
   private toString(value: unknown) {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+  }
+
+  private initialReturnLimit() {
+    const configured = this.config.get<number>('search.initialReturnLimit') ?? 30;
+    return this.normalizePositiveLimit(configured, 30);
+  }
+
+  private searchPrefetchLimit() {
+    const configured = this.config.get<number>('search.prefetchLimit') ?? 120;
+    return this.normalizePositiveLimit(configured, 120);
+  }
+
+  private initialConsumedOffset(candidateCount: number) {
+    return Math.min(this.initialReturnLimit(), candidateCount);
+  }
+
+  private searchMoreFallbackAllowed(queryEmbedding?: number[] | null) {
+    return Boolean(
+      this.searchProvider.searchMoreShoes &&
+        queryEmbedding &&
+        queryEmbedding.length > 0,
+    );
+  }
+
+  private normalizePositiveLimit(value: unknown, fallback: number) {
+    const parsed = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    return Math.floor(parsed);
   }
 }

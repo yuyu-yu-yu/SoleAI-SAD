@@ -81,7 +81,7 @@ export class FilterStateService {
       platformsExclude: [],
       excludedProductIds: [],
       excludedCandidateItemIds: [],
-      sortRule: 'price_asc',
+      sortRule: 'relevance_desc',
       stockOnly: false,
       urgentDeliveryPreferred: false,
       timeConstraintDays: null,

@@ -8,7 +8,15 @@ import { fromJson, toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { EMBEDDING_PROVIDER } from '../../product-pool/application/embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from '../../product-pool/application/embedding-provider.interface';
+import {
+  IMAGE_EMBEDDING_PREPROCESSOR,
+  ImageEmbeddingPreprocessor,
+} from '../../product-pool/application/image-embedding-preprocessor.interface';
 import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import {
+  normalizeProductCategoryOrNull,
+  ProductCategoryKey,
+} from '../../../common/catalog/product-categories';
 import { NormalizedSubjectBoxDto } from '../dto/subject-selection.dto';
 import {
   NormalizedSubjectBox,
@@ -24,6 +32,7 @@ interface CropAndEmbedResult {
   embedding: EmbeddingResult;
   queryImageUrl: string;
   cropImageRef: Record<string, unknown>;
+  localSubjectDetectionImageUrl: string;
   raw: Record<string, unknown>;
 }
 
@@ -31,6 +40,16 @@ interface CropReadyEvent {
   queryImageUrl: string;
   cropImageRef: Record<string, unknown>;
   selectedBox: NormalizedSubjectBox;
+  localCategory: {
+    category: ProductCategoryKey;
+    confidence: number;
+    detectedClass: string;
+  } | null;
+  preprocess: {
+    strategy: string;
+    usedOriginalImage: boolean;
+    metadata: Record<string, unknown>;
+  };
 }
 
 type CropReadyCallback = (event: CropReadyEvent) => void;
@@ -44,6 +63,8 @@ export class QueryImagePreprocessService {
     private readonly storage: StorageAdapter,
     @Inject(EMBEDDING_PROVIDER)
     private readonly embeddingProvider: EmbeddingProvider,
+    @Inject(IMAGE_EMBEDDING_PREPROCESSOR)
+    private readonly imagePreprocessor: ImageEmbeddingPreprocessor,
     @Inject(QUERY_IMAGE_PREPROCESS_ADAPTER)
     private readonly preprocessAdapter: QueryImagePreprocessAdapter,
     @Inject(QUERY_IMAGE_CONTENT_ADAPTER)
@@ -198,6 +219,7 @@ export class QueryImagePreprocessService {
       formatted: this.preprocessAdapter.formatSnapshot(snapshot),
       queryEmbedding: crop.embedding.vector,
       queryImageUrl: crop.queryImageUrl,
+      localSubjectDetectionImageUrl: crop.localSubjectDetectionImageUrl,
     };
   }
 
@@ -233,30 +255,51 @@ export class QueryImagePreprocessService {
       originalFilename: 'query-subject-crop.jpg',
       objectKeyPrefix: 'embedding-inputs/queries',
     });
-    const cropUrl = await this.readUrlForStoredRef(stored);
-    const cropImageRef = this.storedRefToJson(stored);
+    const userCropUrl = await this.readUrlForStoredRef(stored);
+    const userCropImageRef = this.storedRefToJson(stored);
+    const preprocessed = await this.imagePreprocessor.preprocess({
+      imageUrl: userCropUrl,
+      role: 'query',
+      tags: {
+        subjectSelection: box,
+        preprocessStrategy: crop.strategy,
+      },
+    });
+    const localCategory = this.localCategoryFromPreprocess(preprocessed.metadata);
     onCropReady?.({
-      queryImageUrl: cropUrl,
-      cropImageRef,
+      queryImageUrl: userCropUrl,
+      cropImageRef: userCropImageRef,
       selectedBox: box,
+      localCategory,
+      preprocess: {
+        strategy: preprocessed.strategy,
+        usedOriginalImage: preprocessed.usedOriginalImage,
+        metadata: preprocessed.metadata,
+      },
     });
 
     const embeddingKind = embeddingKindOverride ?? this.queryEmbeddingKind();
     const embedding = await this.embeddingProvider.embedImage({
-      imageUrl: cropUrl,
+      imageUrl: userCropUrl,
       textHint: embeddingKind === 'visual' ? undefined : this.buildTextHint(profile),
       tags: {
         role: 'query',
         embeddingKind,
         subjectSelection: box,
-        preprocessStrategy: 'bbox_square_pad_512',
+        preprocessStrategy: crop.strategy,
+        localSubjectDetection: {
+          strategy: preprocessed.strategy,
+          usedOriginalImage: preprocessed.usedOriginalImage,
+          metadata: preprocessed.metadata,
+        },
       },
     });
 
     return {
       embedding,
-      queryImageUrl: cropUrl,
-      cropImageRef,
+      queryImageUrl: userCropUrl,
+      cropImageRef: userCropImageRef,
+      localSubjectDetectionImageUrl: preprocessed.embeddingImageUrl,
       raw: {
         strategy: crop.strategy,
         embeddingKind,
@@ -265,6 +308,16 @@ export class QueryImagePreprocessService {
         imageMetadata: crop.metadata,
         cropRegionPx: crop.cropRegionPx,
         selectedBoxNorm: box,
+        localCategory,
+        userCrop: {
+          strategy: crop.strategy,
+          imageRef: userCropImageRef,
+        },
+        localSubjectDetection: {
+          strategy: preprocessed.strategy,
+          usedOriginalImage: preprocessed.usedOriginalImage,
+          metadata: preprocessed.metadata,
+        },
       },
     };
   }
@@ -356,6 +409,33 @@ export class QueryImagePreprocessService {
 
   private minConfidence() {
     return Number(this.config.get<number>('queryImagePreprocess.minConfidence') ?? 0.2);
+  }
+
+  private localCategoryMinConfidence() {
+    return Number(
+      this.config.get<number>(
+        'queryImagePreprocess.localCategoryMinConfidence',
+      ) ?? 0.04,
+    );
+  }
+
+  private localCategoryFromPreprocess(metadata: Record<string, unknown>) {
+    const detectedClass = this.toString(metadata.selectedClass);
+    const confidence = this.toNumber(metadata.confidence);
+    const category = normalizeProductCategoryOrNull(detectedClass);
+    if (
+      !detectedClass ||
+      !category ||
+      confidence === null ||
+      confidence < this.localCategoryMinConfidence()
+    ) {
+      return null;
+    }
+    return {
+      category,
+      confidence,
+      detectedClass,
+    };
   }
 
   private asRecord(value: unknown): Record<string, unknown> {

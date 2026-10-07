@@ -1,14 +1,21 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Inject, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { ProductImageEmbedding } from '@prisma/client';
+import { CACHE_STORE } from '../../../cache/cache.constants';
+import { CacheStore } from '../../../cache/interfaces/cache-store.interface';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { fromJson } from '../../../common/utils/json';
 import { AnnSearchInput, AnnSearchPort, AnnSearchResult } from './ann-search-port.interface';
+
+const ANN_EMBEDDINGS_TTL_SECONDS = 30 * 60;
 
 @Injectable()
 export class AnnSearchService implements AnnSearchPort {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    @Inject(CACHE_STORE)
+    private readonly cache: CacheStore,
   ) {}
 
   async search(input: AnnSearchInput): Promise<AnnSearchResult[]> {
@@ -17,13 +24,16 @@ export class AnnSearchService implements AnnSearchPort {
       input.embeddingKind ??
       this.config.get<'visual' | 'multimodal'>('embedding.annEmbeddingKind') ??
       'visual';
-    const embeddings = await this.prisma.productImageEmbedding.findMany({
-      where: {
-        embeddingKind,
-        ...(productIds.length > 0 ? { productId: { in: productIds } } : {}),
-      },
+    const compatibility = this.embeddingCompatibility(input.queryVector);
+    const embeddings = await this.getEmbeddingsForSearch({
+      embeddingKind,
+      provider: compatibility.provider,
+      dimension: compatibility.dimension,
     });
-    const compatibleEmbeddings = this.compatibleEmbeddings(input.queryVector, embeddings);
+    const productIdSet = productIds.length > 0 ? new Set(productIds) : null;
+    const compatibleEmbeddings = productIdSet
+      ? embeddings.filter((embedding) => productIdSet.has(embedding.productId))
+      : embeddings;
 
     const scored = new Map<string, AnnSearchResult>();
     for (const embedding of compatibleEmbeddings) {
@@ -86,18 +96,53 @@ export class AnnSearchService implements AnnSearchPort {
     return value;
   }
 
-  private compatibleEmbeddings<T extends { provider: string; dimension: number }>(
-    queryVector: number[],
-    embeddings: T[],
-  ) {
+  private embeddingCompatibility(queryVector: number[]) {
     const expectedProvider = this.config.get<string>('embedding.provider');
     const expectedDimension = this.config.get<number>('embedding.dimension') ?? queryVector.length;
     if (queryVector.length !== expectedDimension) {
       throw new InternalServerErrorException('ANN_QUERY_VECTOR_DIMENSION_MISMATCH');
     }
-    return embeddings.filter((embedding) => (
-      (!expectedProvider || embedding.provider === expectedProvider) &&
-      embedding.dimension === expectedDimension
-    ));
+    return {
+      provider: expectedProvider,
+      dimension: expectedDimension,
+    };
+  }
+
+  private async getEmbeddingsForSearch(input: {
+    embeddingKind: 'visual' | 'multimodal';
+    provider?: string;
+    dimension: number;
+  }): Promise<ProductImageEmbedding[]> {
+    const providerKey = input.provider ?? 'any';
+    const key = `ann:embeddings:${input.embeddingKind}:${providerKey}:${input.dimension}`;
+    const cached = await this.safeGet<ProductImageEmbedding[]>(key);
+    if (cached) return cached;
+
+    const embeddings = await this.prisma.productImageEmbedding.findMany({
+      where: {
+        embeddingKind: input.embeddingKind,
+        ...(input.provider ? { provider: input.provider } : {}),
+        dimension: input.dimension,
+      },
+      orderBy: { id: 'asc' },
+    });
+    await this.safeSet(key, embeddings, ANN_EMBEDDINGS_TTL_SECONDS);
+    return embeddings;
+  }
+
+  private async safeGet<T>(key: string): Promise<T | null> {
+    try {
+      return await this.cache.get<T>(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private async safeSet<T>(key: string, value: T, ttlSeconds: number) {
+    try {
+      await this.cache.set(key, value, ttlSeconds);
+    } catch {
+      // Cache is an acceleration layer; ANN search must still use SQLite on cache failures.
+    }
   }
 }

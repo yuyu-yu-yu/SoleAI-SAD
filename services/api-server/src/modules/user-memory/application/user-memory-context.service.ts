@@ -25,6 +25,7 @@ export interface UserMemoryContext {
     trustedStores: string[];
     maxDeliveryDays: number | null;
     responseStyle: string | null;
+    shoppingGender: 'male' | 'female' | null;
   };
 }
 
