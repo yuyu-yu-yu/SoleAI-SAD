@@ -33,5 +33,10 @@
     "product-pool:prepare:balanced": "node scripts/prepare-product-pool-balanced-upload.mjs",
     "octoparse:normalize:taobao": "node scripts/normalize-octoparse-taobao.mjs",
     "octoparse:verify-links": "node scripts/verify-product-links.mjs"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.4.0",
+    "@capacitor/cli": "^8.4.0",
+    "@capacitor/core": "^8.4.0"
   }
 }
