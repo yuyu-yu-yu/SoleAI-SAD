@@ -5808,10 +5808,10 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     });
     if (remote != null) {
       unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
-      _retainShortlistForCandidates();
       unawaited(_loadBackendSuggestions());
     }
     if (remoteCandidates.isNotEmpty) {
+      _retainShortlistForCandidates();
       if (widget.playInitialRevealAnimation) {
         unawaited(_runCandidateReveal(remoteCandidates, isMore: false));
       } else {
@@ -5841,15 +5841,18 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _sessionId.startsWith('LOCAL-')) {
       return;
     }
+    final hasVisibleCandidates = _displayedCandidates.isNotEmpty;
     setState(() {
       _refiningCandidates = true;
-      _waitingForRemote = true;
-      _searchStage = FigmaResultSearchStage.searching;
       _statusPlatform = '';
-      _candidates = const [];
-      _displayedCandidates = const [];
-      _revealedCandidateIds.clear();
-      _hasMoreCandidates = false;
+      if (!hasVisibleCandidates) {
+        _waitingForRemote = true;
+        _searchStage = FigmaResultSearchStage.searching;
+        _candidates = const [];
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+        _hasMoreCandidates = false;
+      }
     });
 
     RemoteRefineResult? readyResult;
@@ -5868,14 +5871,18 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
 
     setState(() {
       _refiningCandidates = false;
-      _waitingForRemote = false;
+      if (!hasVisibleCandidates) {
+        _waitingForRemote = false;
+      }
       _searchStage = FigmaResultSearchStage.complete;
       if (readyResult != null) {
         _productProfile = readyResult.productProfile ?? _productProfile;
         _nextCursor = readyResult.nextCursor;
         _hasMoreCandidates = readyResult.hasMore;
-        _candidates = readyResult.candidates;
-        if (readyResult.candidates.isEmpty) {
+        if (readyResult.candidates.isNotEmpty) {
+          _candidates = readyResult.candidates;
+          _showCandidatesImmediately(readyResult.candidates, resetKeys: true);
+        } else if (!hasVisibleCandidates) {
           _displayedCandidates = const [];
           _revealedCandidateIds.clear();
         }
@@ -5884,7 +5891,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     if (readyResult == null) return;
     if (readyResult.candidates.isNotEmpty) {
       _retainShortlistForCandidates();
-      await _runCandidateReveal(readyResult.candidates, isMore: false);
     }
     unawaited(_loadBackendSuggestions());
   }
@@ -6322,7 +6328,9 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     if (_remoteFailureMessage != null && _displayedCandidates.isEmpty) {
       return '图片搜索失败';
     }
-    if (_refiningCandidates) return '正在进行更精准匹配';
+    if (_refiningCandidates && _displayedCandidates.isEmpty) {
+      return '正在进行更精准匹配';
+    }
     if (_searchStage == FigmaResultSearchStage.complete &&
         _displayedCandidates.isEmpty) {
       return '暂未找到匹配商品';
@@ -7865,7 +7873,7 @@ class _FigmaResultRevealCardState extends State<FigmaResultRevealCard>
     if (boundary != null && boundary.hasSize) {
       try {
         final pixelRatio =
-            min(MediaQuery.devicePixelRatioOf(context), 1.5).toDouble();
+            min(MediaQuery.devicePixelRatioOf(context), 1.25).toDouble();
         snapshot = await boundary.toImage(pixelRatio: pixelRatio);
       } catch (error) {
         debugPrint('capture product card snapshot failed: $error');
@@ -7880,6 +7888,15 @@ class _FigmaResultRevealCardState extends State<FigmaResultRevealCard>
 
   @override
   Widget build(BuildContext context) {
+    const backFace = RepaintBoundary(
+      child: FigmaResultProductCardBack(),
+    );
+    final frontFace = RepaintBoundary(
+      child: FigmaResultProductCard(
+        candidate: widget.candidate,
+        onTap: widget.onTap == null ? null : _openCard,
+      ),
+    );
     return RepaintBoundary(
       key: _snapshotKey,
       child: AnimatedBuilder(
@@ -7889,33 +7906,13 @@ class _FigmaResultRevealCardState extends State<FigmaResultRevealCard>
               const Cubic(0.4, 0, 0.2, 1).transform(_controller.value);
           final angle = pi * (1 - progress);
           final frontVisible = progress >= 0.5;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Opacity(
-                opacity: frontVisible ? 0 : 1,
-                child: Transform(
-                  alignment: Alignment.center,
-                  transform: Matrix4.identity()
-                    ..setEntry(3, 2, 1 / 1500)
-                    ..rotateY(angle + pi),
-                  child: const FigmaResultProductCardBack(),
-                ),
-              ),
-              Opacity(
-                opacity: frontVisible ? 1 : 0,
-                child: Transform(
-                  alignment: Alignment.center,
-                  transform: Matrix4.identity()
-                    ..setEntry(3, 2, 1 / 1500)
-                    ..rotateY(angle),
-                  child: FigmaResultProductCard(
-                    candidate: widget.candidate,
-                    onTap: widget.onTap == null ? null : _openCard,
-                  ),
-                ),
-              ),
-            ],
+          return Transform(
+            alignment: Alignment.center,
+            filterQuality: FilterQuality.low,
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 1 / 1500)
+              ..rotateY(frontVisible ? angle : angle + pi),
+            child: frontVisible ? frontFace : backFace,
           );
         },
       ),
@@ -8039,6 +8036,7 @@ class FigmaResultProductCard extends StatelessWidget {
         builder: (context, constraints) {
           final cardWidth = constraints.maxWidth;
           final imageHeight = cardWidth * 144 / 163;
+          final imageCacheWidth = _imageCacheWidthFor(context, cardWidth);
           return Container(
             decoration: BoxDecoration(
               color: _SoftCommerceTheme.surface,
@@ -8063,7 +8061,10 @@ class FigmaResultProductCard extends StatelessWidget {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      FigmaCandidateImage(candidate: candidate),
+                      FigmaCandidateImage(
+                        candidate: candidate,
+                        cacheWidth: imageCacheWidth,
+                      ),
                       Positioned(
                         left: 12,
                         top: 10,
@@ -8195,9 +8196,14 @@ class FigmaProductPlatformChip extends StatelessWidget {
 }
 
 class FigmaCandidateImage extends StatelessWidget {
-  const FigmaCandidateImage({required this.candidate, super.key});
+  const FigmaCandidateImage({
+    required this.candidate,
+    this.cacheWidth,
+    super.key,
+  });
 
   final DemoCandidate candidate;
+  final int? cacheWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -8210,6 +8216,9 @@ class FigmaCandidateImage extends StatelessWidget {
           ? Image.network(
               url,
               fit: BoxFit.contain,
+              cacheWidth: cacheWidth,
+              filterQuality: FilterQuality.low,
+              gaplessPlayback: true,
               errorBuilder: (_, __, ___) => fallback,
             )
           : fallback,
@@ -8405,7 +8414,7 @@ class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
           : RawImage(
               image: widget.frontSnapshot,
               fit: BoxFit.fill,
-              filterQuality: FilterQuality.medium,
+              filterQuality: FilterQuality.low,
             ),
     );
     final backFace = RepaintBoundary(
@@ -8427,7 +8436,7 @@ class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
               opacity: _overlayOpacity,
               child: ClipRect(
                 child: BackdropFilter(
-                  filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                  filter: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
                   child: Container(
                     color: Colors.black.withValues(alpha: 0.40),
                   ),
@@ -8466,6 +8475,7 @@ class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
                       },
                       child: Transform(
                         alignment: Alignment.center,
+                        filterQuality: FilterQuality.low,
                         transform: Matrix4.identity()
                           ..setEntry(3, 2, 1 / 1500)
                           ..rotateY(angle),
@@ -8473,13 +8483,14 @@ class _FigmaProductFlipOverlayState extends State<FigmaProductFlipOverlay>
                           fit: StackFit.expand,
                           children: [
                             Opacity(
-                              opacity: showBack ? 0.001 : 1,
+                              opacity: showBack ? 0 : 1,
                               child: frontFace,
                             ),
                             Opacity(
-                              opacity: showBack ? 1 : 0.001,
+                              opacity: showBack ? 1 : 0,
                               child: Transform(
                                 alignment: Alignment.center,
+                                filterQuality: FilterQuality.low,
                                 transform: Matrix4.rotationY(pi),
                                 child: backFace,
                               ),
@@ -9583,14 +9594,23 @@ class FigmaDetailProductImage extends StatelessWidget {
       ),
       child: Center(
         child: _shouldUseNetworkImage(url)
-            ? Image.network(
-                url!,
-                fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => const Icon(
-                  Icons.image_not_supported_outlined,
-                  size: 48,
-                  color: Color(0xFFB8B8B8),
-                ),
+            ? LayoutBuilder(
+                builder: (context, constraints) {
+                  final cacheWidth =
+                      _imageCacheWidthFor(context, constraints.maxWidth);
+                  return Image.network(
+                    url!,
+                    fit: BoxFit.contain,
+                    cacheWidth: cacheWidth,
+                    filterQuality: FilterQuality.low,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, __, ___) => const Icon(
+                      Icons.image_not_supported_outlined,
+                      size: 48,
+                      color: Color(0xFFB8B8B8),
+                    ),
+                  );
+                },
               )
             : const Icon(
                 Icons.image_not_supported_outlined,
@@ -10656,6 +10676,13 @@ String? _stableNetworkImageUrl(String? value) {
     return uri.replace(query: '').toString();
   }
   return trimmed;
+}
+
+int? _imageCacheWidthFor(BuildContext context, double logicalWidth) {
+  if (!logicalWidth.isFinite || logicalWidth <= 0) return null;
+  final deviceWidth = logicalWidth * MediaQuery.devicePixelRatioOf(context);
+  if (!deviceWidth.isFinite || deviceWidth <= 0) return null;
+  return max(1, deviceWidth.round());
 }
 
 double? _detailNumber(Object? value) {
