@@ -3,6 +3,10 @@ import { CandidateItem } from "@prisma/client";
 import { createId } from "../../../common/utils/id";
 import { fromJson } from "../../../common/utils/json";
 import {
+  displayPlatformLabel,
+  normalizePlatformKey,
+} from "../../../common/platforms/platform-normalization";
+import {
   SmartSuggestionCard,
   SuggestionViewAdapter,
 } from "./suggestion-view-adapter.interface";
@@ -612,33 +616,11 @@ export class StandardSuggestionViewAdapterService implements SuggestionViewAdapt
   }
 
   private normalizePlatform(value: string | null | undefined) {
-    const normalized = this.normalize(value);
-    if (!normalized) return null;
-    if (/淘宝|taobao/.test(normalized)) return "taobao";
-    if (/天猫|tmall/.test(normalized)) return "tmall";
-    if (/京东|jd/.test(normalized)) return "jd";
-    if (/得物|dewu/.test(normalized)) return "dewu";
-    if (/拼多多|pdd/.test(normalized)) return "pdd";
-    if (/抖音|douyin/.test(normalized)) return "douyin";
-    if (/唯品会|vipshop/.test(normalized)) return "vipshop";
-    if (/苏宁|suning/.test(normalized)) return "suning";
-    if (/闲鱼|xianyu/.test(normalized)) return "xianyu";
-    return normalized;
+    return normalizePlatformKey(value) ?? this.normalize(value);
   }
 
   private displayPlatform(platform: string) {
-    const labels: Record<string, string> = {
-      taobao: "淘宝",
-      tmall: "天猫",
-      jd: "京东",
-      dewu: "得物",
-      pdd: "拼多多",
-      douyin: "抖音",
-      vipshop: "唯品会",
-      suning: "苏宁",
-      xianyu: "闲鱼",
-    };
-    return labels[platform] ?? platform;
+    return displayPlatformLabel(platform);
   }
 
   private normalizeColor(value: string | null) {

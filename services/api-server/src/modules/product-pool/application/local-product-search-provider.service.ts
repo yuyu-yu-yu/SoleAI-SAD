@@ -17,6 +17,7 @@ import { CACHE_STORE } from "../../../cache/cache.constants";
 import { stableHash } from "../../../cache/cache-key.util";
 import { CacheStore } from "../../../cache/interfaces/cache-store.interface";
 import { fromJson } from "../../../common/utils/json";
+import { platformComparisonKey } from "../../../common/platforms/platform-normalization";
 import { PrismaService } from "../../../persistence/prisma/prisma.service";
 import {
   ANN_SEARCH_PORT,
@@ -679,9 +680,17 @@ export class LocalProductSearchProviderService implements SearchProvider {
   ) {
     const priceMin = this.toOptionalNumber(filters.priceMin);
     const priceMax = this.toOptionalNumber(filters.priceMax);
-    const platformsInclude = this.toStringArray(filters.platformsInclude);
-    const platformsExclude = this.toStringArray(filters.platformsExclude);
-    const platform = this.toString(filters.platform);
+    const platformsInclude = new Set(
+      this.toStringArray(filters.platformsInclude)
+        .map((item) => platformComparisonKey(item))
+        .filter((item): item is string => item !== null),
+    );
+    const platformsExclude = new Set(
+      this.toStringArray(filters.platformsExclude)
+        .map((item) => platformComparisonKey(item))
+        .filter((item): item is string => item !== null),
+    );
+    const platform = platformComparisonKey(filters.platform);
     const stockOnly = filters.stockOnly === true;
     const freeShippingOnly = filters.freeShippingOnly === true;
     const shopType = this.toString(filters.shopType);
@@ -693,6 +702,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
     return products.filter((product) => {
       const amount = Number(product.priceAmount);
+      const productPlatform =
+        platformComparisonKey(product.platform) ?? product.platform;
       if (excludedProductIds.includes(product.id)) return false;
       if (priceMin !== null && Number.isFinite(amount) && amount < priceMin) {
         return false;
@@ -701,13 +712,13 @@ export class LocalProductSearchProviderService implements SearchProvider {
         return false;
       }
       if (
-        platformsInclude.length > 0 &&
-        !platformsInclude.includes(product.platform)
+        platformsInclude.size > 0 &&
+        !platformsInclude.has(productPlatform)
       ) {
         return false;
       }
-      if (platformsExclude.includes(product.platform)) return false;
-      if (platform && product.platform !== platform) return false;
+      if (platformsExclude.has(productPlatform)) return false;
+      if (platform && productPlatform !== platform) return false;
       if (stockOnly && product.stockStatus !== "in_stock") return false;
       if (shopType && product.shopType !== shopType) return false;
       if (freeShippingOnly && !this.productHasFreeShipping(product)) {

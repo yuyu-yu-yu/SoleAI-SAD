@@ -28,6 +28,15 @@ type TurnsInternals = {
     filterRemove?: string[];
     shouldResetPreviousFilters?: boolean;
   }): boolean;
+  isSnapshotRefineTurn(parsedTurn: {
+    filterPatch?: Record<string, unknown>;
+    filterRemove?: string[];
+    shouldResetPreviousFilters?: boolean;
+  }): boolean;
+  filterSnapshotItems(
+    items: Array<Record<string, unknown>>,
+    filters: Record<string, unknown>,
+  ): Array<Record<string, unknown>>;
 };
 
 const baseParsedTurn: ConversationTurnParseResult = {
@@ -77,6 +86,45 @@ function makeCandidate(title = 'Nike 通勤跑鞋'): CandidateSeed {
     rawPayload: {},
     recommendationReason: [],
     productPoolKey: 'nike-commute',
+  };
+}
+
+function makeCandidateItem(input: {
+  id: string;
+  platformName: string;
+  amount?: string;
+  stockStatus?: string;
+  colorFamily?: string;
+  sizes?: string[];
+  freeShipping?: boolean;
+}) {
+  return {
+    id: input.id,
+    title: `${input.platformName} 候选鞋款`,
+    platformName: input.platformName,
+    amount: input.amount ?? '499',
+    currency: 'CNY',
+    shopName: '测试店铺',
+    shopType: 'flagship',
+    stockStatus: input.stockStatus ?? 'in_stock',
+    coverImageUrl: 'https://example.test/shoe.jpg',
+    productUrl: 'https://example.test/shoe',
+    matchSummaryJson: JSON.stringify({ displayScore: 0.9 }),
+    normalizedAttributesJson: JSON.stringify({
+      productId: `prod_${input.id}`,
+      colorFamily: input.colorFamily ?? 'white',
+      availableSizes: input.sizes ?? ['42'],
+    }),
+    rawPayloadJson: JSON.stringify({
+      productPoolSource: { productId: `prod_${input.id}`, platform: input.platformName },
+      productRawPayload: {
+        fulfillment: { freeShipping: input.freeShipping ?? true },
+      },
+    }),
+    recommendationReasonJson: '[]',
+    rank: 1,
+    pageIndex: 0,
+    productPoolKey: `prod_${input.id}:product`,
   };
 }
 
@@ -173,6 +221,35 @@ async function main() {
   assert.equal(platformFilter.intent, 'refine_filter');
   assert.deepEqual(platformFilter.filterPatch.platformsInclude, ['jd']);
 
+  const jdTypoFilter = await fallbackAdapter.parseTurn(makeInput('只看京冬'));
+  assert.deepEqual(jdTypoFilter.filterPatch.platformsInclude, ['jd']);
+
+  const pddExcludeFilter = await fallbackAdapter.parseTurn(makeInput('不看拼夕夕'));
+  assert.equal(pddExcludeFilter.intent, 'refine_filter');
+  assert.deepEqual(pddExcludeFilter.filterPatch.platformsExclude, ['pdd']);
+
+  const xianyuExcludeFilter = await fallbackAdapter.parseTurn(makeInput('不看咸鱼'));
+  assert.equal(xianyuExcludeFilter.intent, 'refine_filter');
+  assert.deepEqual(xianyuExcludeFilter.filterPatch.platformsExclude, ['xianyu']);
+
+  const dewuAliasFilter = await fallbackAdapter.parseTurn(makeInput('只看毒app'));
+  assert.deepEqual(dewuAliasFilter.filterPatch.platformsInclude, ['dewu']);
+
+  const chineseBudgetFilter = await fallbackAdapter.parseTurn(makeInput('五百以内'));
+  assert.equal(chineseBudgetFilter.filterPatch.priceMax, '500');
+
+  const priceFloorFilter = await fallbackAdapter.parseTurn(makeInput('三百以上'));
+  assert.equal(priceFloorFilter.filterPatch.priceMin, '300');
+
+  const stockFilter = await fallbackAdapter.parseTurn(makeInput('不要没货的'));
+  assert.equal(stockFilter.filterPatch.stockOnly, true);
+
+  const shippingFilter = await fallbackAdapter.parseTurn(makeInput('不要邮费'));
+  assert.equal(shippingFilter.filterPatch.freeShippingOnly, true);
+
+  const colorExcludeGuard = await fallbackAdapter.parseTurn(makeInput('不要黑色'));
+  assert.equal(colorExcludeGuard.filterPatch.color, undefined);
+
   const sortFilter = await fallbackAdapter.parseTurn(makeInput('按价格从低到高'));
   assert.equal(sortFilter.intent, 'refine_filter');
   assert.equal(sortFilter.filterPatch.sortRule, 'price_asc');
@@ -264,6 +341,34 @@ async function main() {
       shouldResetPreviousFilters: false,
     }),
     false,
+  );
+  assert.equal(
+    turns.isSnapshotRefineTurn({
+      filterPatch: { platformsExclude: ['xianyu'], priceMax: '500' },
+      filterRemove: [],
+      shouldResetPreviousFilters: false,
+    }),
+    true,
+  );
+  assert.equal(
+    turns.isSnapshotRefineTurn({
+      filterPatch: { brand: 'Nike' },
+      filterRemove: [],
+      shouldResetPreviousFilters: false,
+    }),
+    false,
+  );
+  const snapshotFiltered = turns.filterSnapshotItems(
+    [
+      makeCandidateItem({ id: 'xianyu', platformName: 'xianyu1', amount: '399' }),
+      makeCandidateItem({ id: 'jd', platformName: '京冬', amount: '499' }),
+      makeCandidateItem({ id: 'pdd', platformName: '拼夕夕', amount: '599' }),
+    ],
+    { platformsExclude: ['咸鱼'], priceMax: '500' },
+  );
+  assert.deepEqual(
+    snapshotFiltered.map((item) => item.id),
+    ['jd'],
   );
   const candidates = [makeCandidate(), makeCandidate('Nike 黑色板鞋')];
   const postSearch = turns.buildPostSearchAssistantMessage({

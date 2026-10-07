@@ -6,6 +6,10 @@ import {
   ProductSearchPipelineMode,
 } from "../../../adapters/search-provider/search-provider.interface";
 import { fromJson, toJsonString } from "../../../common/utils/json";
+import {
+  normalizePlatformFilterValues,
+  normalizePlatformKey,
+} from "../../../common/platforms/platform-normalization";
 
 export interface EffectiveFilterState {
   [key: string]: unknown;
@@ -59,18 +63,6 @@ const ALLOWED_PATCH_FIELDS = new Set([
   "searchPipelineMode",
 ]);
 
-const PLATFORM_VALUES = new Set([
-  "taobao",
-  "tmall",
-  "jd",
-  "vipshop",
-  "suning",
-  "dewu",
-  "pdd",
-  "douyin",
-  "xianyu",
-  "manual",
-]);
 const SORT_RULE_VALUES = new Set([
   "price_asc",
   "price_desc",
@@ -277,10 +269,24 @@ export class FilterStateService {
         return;
       }
       state.platformsInclude = [platform];
+      state.platformsExclude = state.platformsExclude.filter(
+        (item) => item !== platform,
+      );
       return;
     }
-    if (field === "platformsInclude" || field === "platformsExclude") {
-      state[field] = this.toPlatformArray(value);
+    if (field === "platformsInclude") {
+      const platforms = this.toPlatformArray(value);
+      const platformSet = new Set<string>(platforms);
+      state.platformsInclude = platforms;
+      state.platformsExclude = state.platformsExclude.filter(
+        (platform) => !platformSet.has(platform),
+      );
+      return;
+    }
+    if (field === "platformsExclude") {
+      state.platformsExclude = [
+        ...new Set([...state.platformsExclude, ...this.toPlatformArray(value)]),
+      ];
       return;
     }
     if (
@@ -350,14 +356,11 @@ export class FilterStateService {
   }
 
   private toPlatformArray(value: unknown) {
-    return this.toStringArray(value).filter((item) =>
-      PLATFORM_VALUES.has(item),
-    );
+    return normalizePlatformFilterValues(value);
   }
 
   private toPlatform(value: unknown) {
-    const platform = this.toNullableString(value);
-    return platform && PLATFORM_VALUES.has(platform) ? platform : null;
+    return normalizePlatformKey(value);
   }
 
   private toSortRule(value: unknown) {

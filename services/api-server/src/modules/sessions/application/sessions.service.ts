@@ -70,6 +70,16 @@ import {
   normalizeProductCategory,
   productCategoryKeywords,
 } from "../../../common/catalog/product-categories";
+import {
+  extractBrand as extractBrandHeuristic,
+  extractPriceMax as extractPriceMaxHeuristic,
+  extractShoeSize as extractShoeSizeHeuristic,
+  extractShoppingFilterPatch,
+} from "../../../common/shopping/shopping-filter-heuristics";
+import {
+  extractMentionedPlatforms,
+  normalizePlatformKey,
+} from "../../../common/platforms/platform-normalization";
 
 interface SearchResult {
   candidates: CandidateSeed[];
@@ -2022,87 +2032,27 @@ export class SessionsService {
   }
 
   private filterFromText(message: string): Record<string, unknown> {
-    const filter: Record<string, unknown> = {};
-    const brand = this.extractBrand(message);
-    if (brand) filter.brand = brand;
-    const priceMax = this.extractPriceMax(message);
-    if (priceMax) filter.priceMax = priceMax;
-    if (/有货|现货|库存|in\s*stock|available/i.test(message))
-      filter.stockOnly = true;
-    if (/最低|低价|便宜|最便宜|price\s*asc/i.test(message))
-      filter.sortRule = "price_asc";
-    const platforms = this.extractPlatforms(message);
-    if (platforms.length > 0) filter.platformsInclude = platforms;
-    return filter;
+    return extractShoppingFilterPatch(message);
   }
 
   private extractPriceMax(message: string) {
-    const explicitCurrency =
-      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)?\s*(\d{2,5})\s*(?:元|块|rmb|RMB|¥)/u.exec(
-        message,
-      );
-    if (explicitCurrency?.[1]) return explicitCurrency[1];
-
-    const explicitBudget =
-      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)\D{0,8}(\d{2,5})/u.exec(
-        message,
-      );
-    if (explicitBudget?.[1]) return explicitBudget[1];
-
-    const rangeLimit = /(\d{3,5})\s*(?:以内|以下|内)/u.exec(message);
-    if (rangeLimit?.[1]) return rangeLimit[1];
-
-    const englishBudget =
-      /(?:under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,12}(\d{2,5})/i.exec(
-        message,
-      );
-    if (englishBudget?.[1]) return englishBudget[1];
-
-    return null;
+    return extractPriceMaxHeuristic(message);
   }
 
   private extractPlatforms(message: string) {
-    const platforms: string[] = [];
-    const add = (platform: string) => {
-      if (!platforms.includes(platform)) platforms.push(platform);
-    };
-    if (/淘宝|taobao/i.test(message)) add("taobao");
-    if (/天猫|tmall/i.test(message)) add("tmall");
-    if (/京东|jd/i.test(message)) add("jd");
-    if (/得物|dewu/i.test(message)) add("dewu");
-    if (/拼多多|pdd/i.test(message)) add("pdd");
-    if (/抖音|douyin/i.test(message)) add("douyin");
-    return platforms;
+    return extractMentionedPlatforms(message);
   }
 
   private extractBrand(message: string) {
-    const brandMap: Array<[RegExp, string]> = [
-      [/耐克|nike/i, "Nike"],
-      [/阿迪|adidas/i, "Adidas"],
-      [/彪马|puma/i, "Puma"],
-      [/亚瑟士|asics/i, "ASICS"],
-      [/新百伦|new balance/i, "New Balance"],
-    ];
-    return brandMap.find(([pattern]) => pattern.test(message))?.[1] ?? null;
+    return extractBrandHeuristic(message);
   }
 
   private extractShoeSize(message: string) {
-    return (
-      /(?:鞋码|码数|穿|尺码|size)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
-        message,
-      )?.[1] ?? null
-    );
+    return extractShoeSizeHeuristic(message);
   }
 
   private normalizePlatform(platform: string) {
-    const normalized = platform.trim().toLowerCase();
-    if (normalized === "淘宝" || normalized === "taobao") return "taobao";
-    if (normalized === "天猫" || normalized === "tmall") return "tmall";
-    if (normalized === "京东" || normalized === "jd") return "jd";
-    if (normalized === "得物" || normalized === "dewu") return "dewu";
-    if (normalized === "拼多多" || normalized === "pdd") return "pdd";
-    if (normalized === "抖音" || normalized === "douyin") return "douyin";
-    return normalized;
+    return normalizePlatformKey(platform) ?? platform.trim().toLowerCase();
   }
 
   private hashVector(vector: number[]) {

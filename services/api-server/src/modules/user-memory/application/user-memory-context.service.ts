@@ -4,6 +4,7 @@ import {
   USER_MEMORY_CONTEXT_ADAPTER,
   UserMemoryContextAdapter,
 } from './user-memory-context-adapter.interface';
+import { normalizePlatformKey } from '../../../common/platforms/platform-normalization';
 
 export interface UserMemoryContext {
   userId: string;
@@ -75,14 +76,7 @@ export class UserMemoryContextService {
   }
 
   private normalizePlatform(platform: string) {
-    const normalized = platform.trim().toLowerCase();
-    if (normalized === '淘宝' || normalized === 'taobao') return 'taobao';
-    if (normalized === '天猫' || normalized === 'tmall') return 'tmall';
-    if (normalized === '京东' || normalized === 'jd') return 'jd';
-    if (normalized === '得物' || normalized === 'dewu') return 'dewu';
-    if (normalized === '拼多多' || normalized === 'pdd') return 'pdd';
-    if (normalized === '抖音' || normalized === 'douyin') return 'douyin';
-    return normalized;
+    return normalizePlatformKey(platform) ?? platform.trim().toLowerCase();
   }
 
 }

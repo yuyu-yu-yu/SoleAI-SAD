@@ -13,6 +13,18 @@ import { createId } from "../../../common/utils/id";
 import { fromJson, toJsonString } from "../../../common/utils/json";
 import { normalizeProductCategory } from "../../../common/catalog/product-categories";
 import {
+  displayPlatformLabel,
+  extractMentionedPlatforms,
+  platformComparisonKey,
+} from "../../../common/platforms/platform-normalization";
+import {
+  extractBrand as extractBrandHeuristic,
+  extractColor as extractColorHeuristic,
+  extractPriceMax as extractPriceMaxHeuristic,
+  extractShoeSize as extractShoeSizeHeuristic,
+  extractShoppingFilterPatch,
+} from "../../../common/shopping/shopping-filter-heuristics";
+import {
   ConversationTurnParseResult,
   ProductProfileResult,
 } from "../../../adapters/model/model-adapter.interface";
@@ -53,6 +65,22 @@ interface SearchResult {
   candidates: CandidateSeed[];
   fallback: ReturnType<FallbackService["buildFallbackReason"]> | null;
 }
+
+const SNAPSHOT_REFINE_FIELDS = new Set([
+  "sortRule",
+  "priceMin",
+  "priceMax",
+  "platform",
+  "platformsInclude",
+  "platformsExclude",
+  "excludedProductIds",
+  "excludedCandidateItemIds",
+  "stockOnly",
+  "freeShippingOnly",
+  "shopType",
+  "color",
+  "size",
+]);
 
 @Injectable()
 export class TurnsService {
@@ -229,8 +257,8 @@ export class TurnsService {
       outputSchemaVersion: context.outputSchema.version,
     });
     this.applyExplicitTurnFilters(filterMerge, dto.filters);
-    if (this.isSnapshotOnlySortTurn(parsedTurn)) {
-      const sortOnlyResult = await this.createSnapshotOnlySortTurn({
+    if (this.isSnapshotRefineTurn(parsedTurn)) {
+      const snapshotRefineResult = await this.createSnapshotRefineTurn({
         sessionId,
         nextTurnIndex,
         turnId,
@@ -240,7 +268,7 @@ export class TurnsService {
         parsedTurn,
         filterMerge,
       });
-      if (sortOnlyResult) return sortOnlyResult;
+      if (snapshotRefineResult) return snapshotRefineResult;
     }
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
     const searchProfile = this.buildTurnSearchProfile(
@@ -527,7 +555,21 @@ export class TurnsService {
     return patchKeys.length === 1 && patchKeys[0] === "sortRule";
   }
 
-  private async createSnapshotOnlySortTurn(input: {
+  private isSnapshotRefineTurn(parsedTurn: {
+    filterPatch?: Record<string, unknown>;
+    filterRemove?: string[];
+    shouldResetPreviousFilters?: boolean;
+  }) {
+    if (parsedTurn.shouldResetPreviousFilters === true) return false;
+    if ((parsedTurn.filterRemove ?? []).length > 0) return false;
+    const patchKeys = Object.keys(parsedTurn.filterPatch ?? {});
+    return (
+      patchKeys.length > 0 &&
+      patchKeys.every((field) => SNAPSHOT_REFINE_FIELDS.has(field))
+    );
+  }
+
+  private async createSnapshotRefineTurn(input: {
     sessionId: string;
     nextTurnIndex: number;
     turnId: string;
@@ -561,7 +603,7 @@ export class TurnsService {
       },
       orderBy: { updatedAt: "desc" },
     });
-    const consumedCount = Math.min(
+    const previousConsumedCount = Math.min(
       Math.max(
         sourceCursor?.offset ?? this.initialReturnLimit(),
         this.initialReturnLimit(),
@@ -571,20 +613,31 @@ export class TurnsService {
     const sortRule =
       this.toString(input.filterMerge.effectiveFilter.sortRule) ??
       "relevance_desc";
-    const sortedItems = [
-      ...this.sortSnapshotItems(
-        sourceSnapshot.items.slice(0, consumedCount),
-        sortRule,
-      ),
-      ...sourceSnapshot.items.slice(consumedCount),
-    ];
+    const filteredItems = this.filterSnapshotItems(
+      sourceSnapshot.items,
+      input.filterMerge.effectiveFilter,
+    );
+    const sortedItems = this.isSnapshotOnlySortTurn(input.parsedTurn)
+      ? [
+          ...this.sortSnapshotItems(
+            filteredItems.slice(0, previousConsumedCount),
+            sortRule,
+          ),
+          ...filteredItems.slice(previousConsumedCount),
+        ]
+      : this.sortSnapshotItems(filteredItems, sortRule);
+    const consumedOffset = this.isSnapshotOnlySortTurn(input.parsedTurn)
+      ? Math.min(previousConsumedCount, sortedItems.length)
+      : this.initialConsumedOffset(sortedItems.length);
     const candidateSnapshotId = createId("cand_snap");
     const assistantMessage =
-      this.buildRefineResultMessage(
-        input.parsedTurn.filterPatch ?? {},
-        input.filterMerge.effectiveFilter,
-        sortedItems.length,
-      ) ?? `好的，已在当前 ${sortedItems.length} 个候选商品内重新排序。`;
+      sortedItems.length === 0
+        ? "已按你的要求更新筛选，但当前条件下暂时没有找到合适商品。你可以放宽预算、平台或颜色条件试试。"
+        : (this.buildRefineResultMessage(
+            input.parsedTurn.filterPatch ?? {},
+            input.filterMerge.effectiveFilter,
+            sortedItems.length,
+          ) ?? `好的，已在当前 ${sortedItems.length} 个候选商品内完成筛选。`);
     const finalParsedTurn = {
       ...input.parsedTurn,
       assistantMessage,
@@ -604,7 +657,8 @@ export class TurnsService {
             ...finalParsedTurn,
             effectiveFilter: input.filterMerge.effectiveFilter,
             stateChangingTurn: true,
-            snapshotOnlySort: true,
+            snapshotRefine: true,
+            snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
           }),
         },
       });
@@ -629,7 +683,8 @@ export class TurnsService {
           degraded: sourceSnapshot.degraded,
           appliedFilterJson: toJsonString({
             ...input.filterMerge.rawJson,
-            snapshotOnlySort: true,
+            snapshotRefine: true,
+            snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
             sourceCandidateSnapshotId: sourceSnapshot.id,
           }),
           items: {
@@ -659,7 +714,8 @@ export class TurnsService {
             outputSchemaVersion: input.context.outputSchema.version,
             droppedFields: input.filterMerge.droppedFields,
             stateChangingTurn: true,
-            snapshotOnlySort: true,
+            snapshotRefine: true,
+            snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
           }),
         },
       });
@@ -680,7 +736,7 @@ export class TurnsService {
       candidateSnapshotId,
       preprocessSnapshotId: preprocess?.id ?? null,
       filter: input.filterMerge.rawJson,
-      offset: consumedCount,
+      offset: consumedOffset,
       limit: sourceCursor?.limit ?? this.initialReturnLimit(),
       totalCandidates: sortedItems.length,
       fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
@@ -729,7 +785,7 @@ export class TurnsService {
           input.context.userMemoryContext !== null &&
           input.context.userMemoryContext !== undefined,
         stateChangingTurn: true,
-        snapshotOnlySort: true,
+        snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
       },
       memoryProposals: {
         createdCount: memoryProposals.length,
@@ -771,6 +827,62 @@ export class TurnsService {
       pageIndex,
       productPoolKey: item.productPoolKey,
     };
+  }
+
+  private filterSnapshotItems(
+    items: CandidateItem[],
+    filters: Record<string, unknown>,
+  ) {
+    const priceMin = this.toNumber(filters.priceMin);
+    const priceMax = this.toNumber(filters.priceMax);
+    const platformsInclude = new Set(
+      this.toStringArray(filters.platformsInclude)
+        .map((platform) => platformComparisonKey(platform))
+        .filter((platform): platform is string => platform !== null),
+    );
+    const platformsExclude = new Set(
+      this.toStringArray(filters.platformsExclude)
+        .map((platform) => platformComparisonKey(platform))
+        .filter((platform): platform is string => platform !== null),
+    );
+    const legacyPlatform = platformComparisonKey(filters.platform);
+    if (legacyPlatform && platformsInclude.size === 0) {
+      platformsInclude.add(legacyPlatform);
+    }
+    const excludedProductIds = new Set(
+      this.toStringArray(filters.excludedProductIds),
+    );
+    const excludedCandidateItemIds = new Set(
+      this.toStringArray(filters.excludedCandidateItemIds),
+    );
+    const stockOnly = filters.stockOnly === true;
+    const freeShippingOnly = filters.freeShippingOnly === true;
+    const shopType = this.toString(filters.shopType);
+    const color = this.toString(filters.color);
+    const size = this.toString(filters.size);
+
+    return items.filter((item) => {
+      const productId = this.itemProductId(item);
+      if (excludedCandidateItemIds.has(item.id)) return false;
+      if (productId && excludedProductIds.has(productId)) return false;
+
+      const price = this.itemPrice(item);
+      if (priceMin !== null && price < priceMin) return false;
+      if (priceMax !== null && price > priceMax) return false;
+
+      const platform = platformComparisonKey(item.platformName);
+      if (platformsInclude.size > 0 && (!platform || !platformsInclude.has(platform))) {
+        return false;
+      }
+      if (platform && platformsExclude.has(platform)) return false;
+
+      if (stockOnly && item.stockStatus !== "in_stock") return false;
+      if (shopType && item.shopType !== shopType) return false;
+      if (freeShippingOnly && !this.itemHasFreeShipping(item)) return false;
+      if (color && !this.itemMatchesColor(item, color)) return false;
+      if (size && !this.itemMatchesSize(item, size)) return false;
+      return true;
+    });
   }
 
   private sortSnapshotItems(items: CandidateItem[], sortRule: string) {
@@ -885,6 +997,86 @@ export class TurnsService {
     const raw = fromJson<Record<string, unknown>>(item.rawPayloadJson, {});
     const productRawPayload = this.asRecord(raw.productRawPayload);
     return Object.keys(productRawPayload).length > 0 ? productRawPayload : raw;
+  }
+
+  private itemNormalizedAttributes(item: CandidateItem) {
+    return fromJson<Record<string, unknown>>(item.normalizedAttributesJson, {});
+  }
+
+  private itemProductId(item: CandidateItem) {
+    const normalized = this.itemNormalizedAttributes(item);
+    const productId = this.toString(normalized.productId);
+    if (productId) return productId;
+    const raw = fromJson<Record<string, unknown>>(item.rawPayloadJson, {});
+    const source = this.asRecord(raw.productPoolSource);
+    const sourceProductId = this.toString(source.productId);
+    if (sourceProductId) return sourceProductId;
+    return item.productPoolKey?.split(":")[0] ?? null;
+  }
+
+  private itemHasFreeShipping(item: CandidateItem) {
+    const rawPayload = this.itemProductRawPayload(item);
+    const fulfillment = this.asRecord(rawPayload.fulfillment);
+    return fulfillment.freeShipping === true;
+  }
+
+  private itemMatchesColor(item: CandidateItem, color: string) {
+    const normalized = this.normalizeComparableText(color);
+    if (!normalized) return true;
+    const attributes = this.itemNormalizedAttributes(item);
+    const rawPayload = this.itemProductRawPayload(item);
+    const rawAttributes = this.asRecord(rawPayload.attributes);
+    const haystack = [
+      attributes.colorFamily,
+      attributes.colorway,
+      rawAttributes.colorFamily,
+      rawAttributes.colorway,
+      rawAttributes.color,
+      item.title,
+    ]
+      .map((value) => this.normalizeComparableText(value))
+      .filter(Boolean)
+      .join(" ");
+    return haystack.includes(normalized);
+  }
+
+  private itemMatchesSize(item: CandidateItem, size: string) {
+    const normalized = this.normalizeSize(size);
+    if (!normalized) return true;
+    const attributes = this.itemNormalizedAttributes(item);
+    const rawPayload = this.itemProductRawPayload(item);
+    const rawAttributes = this.asRecord(rawPayload.attributes);
+    const skuOptions = this.asRecord(rawPayload.skuOptions);
+    const skuOptionSizes = Array.isArray(skuOptions.sizes)
+      ? skuOptions.sizes
+          .map((item) =>
+            typeof item === "string"
+              ? item
+              : this.toString(this.asRecord(item).value),
+          )
+          .filter((item): item is string => Boolean(item))
+      : [];
+    const sizes = [
+      ...this.toStringArray(attributes.availableSizes),
+      ...this.toStringArray(rawAttributes.availableSizes),
+      ...skuOptionSizes,
+    ];
+    if (sizes.length === 0) return true;
+    return sizes.some((itemSize) => this.normalizeSize(itemSize) === normalized);
+  }
+
+  private normalizeComparableText(value: unknown) {
+    return typeof value === "string" && value.trim().length > 0
+      ? value.trim().toLowerCase().replace(/\s+/g, "")
+          .replace(/[_-]+/g, "")
+      : null;
+  }
+
+  private normalizeSize(value: unknown) {
+    const text = this.toString(value);
+    if (!text) return null;
+    const match = /\d{2}(?:\.5)?/.exec(text);
+    return match?.[0] ?? text.trim();
   }
 
   private toNumber(value: unknown) {
@@ -1050,35 +1242,7 @@ export class TurnsService {
   }
 
   private buildLocalFilterPatch(message: string): Record<string, unknown> {
-    const patch: Record<string, unknown> = {};
-    const priceMax = this.extractPriceMax(message);
-    if (priceMax) patch.priceMax = priceMax;
-    if (/有货|现货|可拍|库存|in\s*stock|available/i.test(message)) {
-      patch.stockOnly = true;
-    }
-    if (/包邮|免邮|free\s*shipping/i.test(message)) {
-      patch.freeShippingOnly = true;
-    }
-    if (/便宜|低价|价格优先|最低|从低到高/i.test(message)) {
-      patch.sortRule = "price_asc";
-    }
-    if (
-      /匹配|匹配度|相似|相似度|最像|相关度|relevance|similarity/i.test(message)
-    ) {
-      patch.sortRule = "relevance_desc";
-    }
-    if (/好评|评分|评价/i.test(message)) patch.sortRule = "rating_desc";
-    if (/送达|到货|最快/i.test(message)) patch.sortRule = "delivery_asc";
-    if (/旗舰店|官方店|官方旗舰/i.test(message)) patch.shopType = "flagship";
-    const platforms = this.extractPlatforms(message);
-    if (platforms.length > 0) patch.platformsInclude = platforms;
-    const brand = this.extractBrand(message);
-    if (brand) patch.brand = brand;
-    const color = this.extractColor(message);
-    if (color) patch.color = color;
-    const size = this.extractShoeSize(message);
-    if (size) patch.size = size;
-    return patch;
+    return extractShoppingFilterPatch(message);
   }
 
   private isProductSearchRequest(message: string) {
@@ -1123,12 +1287,27 @@ export class TurnsService {
     if (filterPatch.color) parts.push(`颜色为 ${filterPatch.color}`);
     if (filterPatch.size) parts.push(`尺码为 ${filterPatch.size}`);
     if (filterPatch.stockOnly === true) parts.push("只看有货");
+    if (filterPatch.freeShippingOnly === true) parts.push("只看包邮");
     if (filterPatch.priceMax) parts.push(`${filterPatch.priceMax}元以内`);
+    if (filterPatch.priceMin) parts.push(`${filterPatch.priceMin}元以上`);
     if (filterPatch.shopType === "flagship") parts.push("优先旗舰店");
     if (Array.isArray(filterPatch.platformsInclude)) {
-      parts.push(`平台限定为 ${filterPatch.platformsInclude.join("、")}`);
+      parts.push(
+        `平台限定为 ${filterPatch.platformsInclude
+          .map((platform) => this.displayPlatform(platform))
+          .join("、")}`,
+      );
+    }
+    if (Array.isArray(filterPatch.platformsExclude)) {
+      parts.push(
+        `不看 ${filterPatch.platformsExclude
+          .map((platform) => this.displayPlatform(platform))
+          .join("、")}`,
+      );
     }
     if (filterPatch.sortRule === "price_asc") parts.push("按价格从低到高");
+    if (filterPatch.sortRule === "price_desc") parts.push("按价格从高到低");
+    if (filterPatch.sortRule === "relevance_desc") parts.push("按匹配度优先");
     if (filterPatch.sortRule === "rating_desc") parts.push("按评分优先");
     if (filterPatch.sortRule === "delivery_asc") parts.push("按送达速度优先");
     if (parts.length > 0) return `好的，已为您${parts.join("，")}筛选。`;
@@ -1210,6 +1389,12 @@ export class TurnsService {
     if (priceMax) {
       parts.push(`当前保留 ${candidateCount} 个 ${priceMax}元以下的结果`);
     }
+    const priceMin = this.toString(
+      filterPatch.priceMin ?? effectiveFilter.priceMin,
+    );
+    if (priceMin) {
+      parts.push(`只看 ${priceMin}元以上的结果`);
+    }
     const platforms = this.toStringArray(
       filterPatch.platformsInclude ?? effectiveFilter.platformsInclude,
     );
@@ -1218,10 +1403,25 @@ export class TurnsService {
         `只看${platforms.map((platform) => this.displayPlatform(platform)).join("、")}平台的结果`,
       );
     }
+    const excludedPlatforms = this.toStringArray(
+      filterPatch.platformsExclude ?? effectiveFilter.platformsExclude,
+    );
+    if (excludedPlatforms.length > 0) {
+      parts.push(
+        `不看${excludedPlatforms
+          .map((platform) => this.displayPlatform(platform))
+          .join("、")}平台的结果`,
+      );
+    }
     const color = this.toString(filterPatch.color ?? effectiveFilter.color);
     if (color) parts.push(`只看${this.displayColor(color)}的结果`);
+    const size = this.toString(filterPatch.size ?? effectiveFilter.size);
+    if (size) parts.push(`只看 ${size} 码的结果`);
     const brand = this.toString(filterPatch.brand ?? effectiveFilter.brand);
     if (brand) parts.push(`只看 ${brand} 相关鞋款`);
+    if (filterPatch.shopType === "flagship" || effectiveFilter.shopType === "flagship") {
+      parts.push("优先旗舰店结果");
+    }
     if (filterPatch.stockOnly === true || effectiveFilter.stockOnly === true) {
       parts.push("只看有货的结果");
     }
@@ -1248,14 +1448,7 @@ export class TurnsService {
   }
 
   private displayPlatform(platform: string) {
-    const normalized = platform.trim().toLowerCase();
-    if (normalized === "taobao") return "淘宝";
-    if (normalized === "tmall") return "天猫";
-    if (normalized === "jd") return "京东";
-    if (normalized === "dewu") return "得物";
-    if (normalized === "pdd") return "拼多多";
-    if (normalized === "douyin") return "抖音";
-    return platform;
+    return displayPlatformLabel(platform);
   }
 
   private displayColor(color: string) {
@@ -1365,30 +1558,11 @@ export class TurnsService {
   }
 
   private extractBrand(message: string) {
-    const aliases: Array<[string, RegExp]> = [
-      ["Nike", /nike|耐克/i],
-      ["Adidas", /adidas|阿迪/i],
-      ["Puma", /puma|彪马/i],
-      ["Anta", /anta|安踏/i],
-      ["Li-Ning", /li[- ]?ning|李宁/i],
-      ["New Balance", /new balance|nb|新百伦/i],
-      ["ASICS", /asics|亚瑟士/i],
-    ];
-    return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
+    return extractBrandHeuristic(message);
   }
 
   private extractColor(message: string) {
-    const aliases: Array<[string, RegExp]> = [
-      ["black_white", /黑白|black\s*white|white\s*black/i],
-      ["white", /白色|白鞋|white/i],
-      ["black", /黑色|黑鞋|black/i],
-      ["gray", /灰色|grey|gray/i],
-      ["blue", /蓝色|blue/i],
-      ["red", /红色|red/i],
-      ["green", /绿色|green/i],
-      ["brown", /棕色|brown/i],
-    ];
-    return aliases.find(([, pattern]) => pattern.test(message))?.[0] ?? null;
+    return extractColorHeuristic(message);
   }
 
   private extractShoeType(message: string) {
@@ -1402,50 +1576,15 @@ export class TurnsService {
   }
 
   private extractShoeSize(message: string) {
-    return (
-      /(?:鞋码|码数|穿|穿着|平时穿|尺码|size|wear)\s*(?:欧码|EU|is|:)?\s*(\d{2}(?:\.5)?)/i.exec(
-        message,
-      )?.[1] ?? null
-    );
+    return extractShoeSizeHeuristic(message);
   }
 
   private extractPriceMax(message: string) {
-    const explicitCurrency =
-      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)?\s*(\d{2,5})\s*(?:元|块|rmb|RMB|¥)/u.exec(
-        message,
-      );
-    if (explicitCurrency?.[1]) return explicitCurrency[1];
-
-    const explicitBudget =
-      /(?:预算|价格|价位|不超过|低于|少于|控制在|最多|最高)\D{0,8}(\d{2,5})/u.exec(
-        message,
-      );
-    if (explicitBudget?.[1]) return explicitBudget[1];
-
-    const rangeLimit = /(\d{3,5})\s*(?:以内|以下|内)/u.exec(message);
-    if (rangeLimit?.[1]) return rangeLimit[1];
-
-    const englishBudget =
-      /(?:under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,12}(\d{2,5})/i.exec(
-        message,
-      );
-    if (englishBudget?.[1]) return englishBudget[1];
-
-    return null;
+    return extractPriceMaxHeuristic(message);
   }
 
   private extractPlatforms(message: string) {
-    const platforms: string[] = [];
-    const add = (platform: string) => {
-      if (!platforms.includes(platform)) platforms.push(platform);
-    };
-    if (/淘宝|taobao/i.test(message)) add("taobao");
-    if (/天猫|tmall/i.test(message)) add("tmall");
-    if (/京东|jd/i.test(message)) add("jd");
-    if (/得物|dewu/i.test(message)) add("dewu");
-    if (/拼多多|pdd/i.test(message)) add("pdd");
-    if (/抖音|douyin/i.test(message)) add("douyin");
-    return platforms;
+    return extractMentionedPlatforms(message);
   }
 
   private extractGender(message: string) {
