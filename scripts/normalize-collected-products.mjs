@@ -738,8 +738,17 @@ function inferCategory(text) {
     return 'apparel';
   }
   if (/[\u725b\u5976\u5976\u7c89\u98df\u54c1]/u.test(normalized)) return 'food';
-  if (/[\u97f3\u7bb1\u7535\u5668\u624b\u673a\u7535\u8111]/u.test(normalized) || /\b(jbl|speaker|phone|laptop)\b/.test(normalized)) {
-    return 'electronics';
+  if (/[\u76f8\u673a\u5355\u53cd\u5fae\u5355]/u.test(normalized) || /\b(camera|dslr|mirrorless)\b/.test(normalized)) return 'camera';
+  if (/[\u8033\u673a\u8033\u9ea6\u5934\u6234]/u.test(normalized) || /\b(headphones?|earphones?|earbuds?|headset)\b/.test(normalized)) return 'headphones';
+  if (/(?:\u667a\u80fd)?\u624b\u8868|\u7535\u5b50\u8868|apple\s*watch|iwatch|\b(smartwatch|smart\s*watch|watch)\b/u.test(normalized)) return 'smartwatch';
+  if (/\u624b\u673a|iphone|android|huawei|xiaomi|\b(smartphone|mobile\s*phone|cellphone|phone)\b/u.test(normalized)) return 'phone';
+  if (/ipad|\u5e73\u677f(?:\u7535\u8111)?|\b(tablet|pad)\b/u.test(normalized)) return 'tablet';
+  if (/\u952e\u76d8|\b(mechanical\s*keyboard|keyboard)\b/u.test(normalized)) return 'keyboard';
+  if (/\u9f20\u6807|\b(wireless\s*mouse|computer\s*mouse|mouse)\b/u.test(normalized)) return 'mouse';
+  if (/\u7b14\u8bb0\u672c(?:\u7535\u8111)?|\u7535\u8111|\u53f0\u5f0f\u673a|\b(laptop|notebook|desktop|computer|pc)\b/u.test(normalized)) return 'computer';
+  if (/[\u51b0\u7bb1\u6d17\u8863\u673a\u7a7a\u8c03\u7535\u89c6\u70ed\u6c34\u5668\u5438\u5c18\u5668]|\u5bb6\u7535|\u7535\u5668|\b(fridge|refrigerator|washer|washing\s*machine|air\s*conditioner|tv|television|microwave|appliance)\b/u.test(normalized)) return 'home_appliance';
+  if (/[\u97f3\u7bb1\u6570\u7801\u7535\u5b50]/u.test(normalized) || /\b(jbl|speaker|electronics?|digital)\b/.test(normalized)) {
+    return 'digital_other';
   }
   return 'general';
 }
