@@ -17,7 +17,7 @@ export interface JsonSchemaResource {
 export class PromptRegistryService {
   private readonly cache = new Map<string, ConversationPromptResource | JsonSchemaResource>();
 
-  getConversationPrompt(category = 'shoe'): ConversationPromptResource {
+  getConversationPrompt(category = 'general'): ConversationPromptResource {
     const normalizedCategory = normalizeProductCategory(category);
     const promptCategory = normalizedCategory === 'shoe' ? 'shoe' : 'general';
     const key = `conversation:${promptCategory}`;
@@ -60,8 +60,11 @@ export class PromptRegistryService {
 
   private resolvePromptPath(relativePath: string) {
     const candidates = [
+      join(process.cwd(), 'services', 'api-server', 'dist', 'prompts', relativePath),
+      join(process.cwd(), 'services', 'api-server', 'src', 'prompts', relativePath),
       join(process.cwd(), 'dist', 'prompts', relativePath),
       join(process.cwd(), 'src', 'prompts', relativePath),
+      join(__dirname, '..', '..', '..', '..', 'prompts', relativePath),
       join(__dirname, '..', '..', '..', 'prompts', relativePath),
       join(__dirname, '..', '..', '..', '..', 'src', 'prompts', relativePath),
     ];

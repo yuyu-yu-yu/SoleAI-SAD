@@ -29,7 +29,7 @@ export class StandardSessionProductProfileAdapterService
     });
     const category = normalizeProductCategory(
       profile.category,
-      input.categoryHint ?? 'shoe',
+      input.categoryHint ?? 'general',
     );
     return {
       ...profile,

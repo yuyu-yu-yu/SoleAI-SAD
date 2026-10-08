@@ -13,7 +13,7 @@ export interface ProfileSchemaResource {
 export class ProfileSchemaRegistryService {
   private readonly cache = new Map<string, ProfileSchemaResource>();
 
-  getProfileSchema(category = 'shoe'): ProfileSchemaResource {
+  getProfileSchema(category = 'general'): ProfileSchemaResource {
     const normalizedCategory = normalizeProductCategory(category);
     const schemaCategory = normalizedCategory === 'shoe' ? 'shoe' : 'general';
     const cached = this.cache.get(schemaCategory);
@@ -43,8 +43,11 @@ export class ProfileSchemaRegistryService {
 
   private resolvePromptPath(relativePath: string) {
     const candidates = [
+      join(process.cwd(), 'services', 'api-server', 'dist', 'prompts', relativePath),
+      join(process.cwd(), 'services', 'api-server', 'src', 'prompts', relativePath),
       join(process.cwd(), 'dist', 'prompts', relativePath),
       join(process.cwd(), 'src', 'prompts', relativePath),
+      join(__dirname, '..', '..', '..', '..', 'prompts', relativePath),
       join(__dirname, '..', '..', '..', 'prompts', relativePath),
       join(__dirname, '..', '..', '..', '..', 'src', 'prompts', relativePath),
     ];
