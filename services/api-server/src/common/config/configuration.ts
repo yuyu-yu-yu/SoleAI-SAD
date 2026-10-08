@@ -106,6 +106,21 @@ export default () => ({
       process.env.LOCAL_PRODUCT_VISUAL_VERIFY_MIN_CONFIDENCE ?? 0.5,
     ),
     resultMinScore: Number(process.env.SEARCH_RESULT_MIN_SCORE ?? 0.55),
+    imageBackfillMinResultCount: Number(
+      process.env.SEARCH_IMAGE_BACKFILL_MIN_RESULT_COUNT ?? 20,
+    ),
+    imageBackfillMinScore: Number(
+      process.env.SEARCH_IMAGE_BACKFILL_MIN_SCORE ?? 0.38,
+    ),
+    imageBackfillMinAnnScore: Number(
+      process.env.SEARCH_IMAGE_BACKFILL_MIN_ANN_SCORE ?? 0.48,
+    ),
+    imageBackfillMinTagScore: Number(
+      process.env.SEARCH_IMAGE_BACKFILL_MIN_TAG_SCORE ?? 0.24,
+    ),
+    imageBackfillCandidateMultiplier: Number(
+      process.env.SEARCH_IMAGE_BACKFILL_CANDIDATE_MULTIPLIER ?? 3,
+    ),
     timeoutMs: Number(process.env.SEARCH_TIMEOUT_MS ?? 12000),
     earlyResultMinCount: Number(process.env.SEARCH_EARLY_RESULT_MIN_COUNT ?? 3),
   },

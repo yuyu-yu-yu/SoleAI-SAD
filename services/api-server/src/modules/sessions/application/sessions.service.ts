@@ -1634,7 +1634,6 @@ export class SessionsService {
       ...(brand
         ? { brand, strictBrandScope: true, requireProfileTagMatch: true }
         : {}),
-      ...(shoeType ? { shoeType } : {}),
       profileSearchConstraints: {
         brand: brand ?? null,
         shoeType: shoeType ?? null,

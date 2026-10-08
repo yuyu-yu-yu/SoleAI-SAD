@@ -77,7 +77,7 @@ interface PriceStats {
 const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
 const SEARCH_RESULT_POLICY_VERSION =
-  "tag_then_ann_v3_match_only_color_scope_v1";
+  "tag_then_ann_v3_match_only_backfill_v1";
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -226,7 +226,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     );
 
     return fastPath
-      .filter((candidate) => this.meetsResultThreshold(candidate))
+      .filter((candidate) => candidate.finalScore >= this.resultMinScore())
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
       .slice(0, resultLimit)
       .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));
@@ -311,6 +311,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
             this.fusionKey(candidate.product.id, candidate.styleId),
           ),
       )
+      .sort((a, b) => b.initialScore - a.initialScore);
+
+    const strictCandidates = fusedCandidates
       .filter((candidate) =>
         this.passesProfileCandidate(candidate, profile, filters),
       )
@@ -323,42 +326,183 @@ export class LocalProductSearchProviderService implements SearchProvider {
       )
       .slice(0, Math.max(resultLimit, this.annTopK()));
 
-    if (fusedCandidates.length === 0) return [];
+    if (strictCandidates.length === 0 && !imageSearch) return [];
 
-    const topForVision = fusedCandidates.slice(
+    let ranked = await this.buildRankedResults({
+      candidates: strictCandidates,
+      profile,
+      queryImageUrl,
+      filters,
+      resultLimit,
+      minScore: imageSearch ? this.resultMinScore() : 0,
+    });
+
+    if (
+      imageSearch &&
+      ranked.length < this.imageBackfillMinResultCount(resultLimit)
+    ) {
+      ranked = await this.backfillImageResults({
+        ranked,
+        fusedCandidates,
+        profile,
+        queryImageUrl,
+        filters,
+        resultLimit,
+      });
+    }
+
+    return ranked
+      .slice(0, resultLimit)
+      .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));
+  }
+
+  private async buildRankedResults(input: {
+    candidates: RecallCandidate[];
+    profile: ProductProfileResult;
+    queryImageUrl: string | null;
+    filters: Record<string, unknown>;
+    resultLimit: number;
+    minScore: number;
+  }) {
+    if (input.candidates.length === 0) return [];
+
+    const topForVision = input.candidates.slice(
       0,
-      this.visualVerifyMaxCandidates(resultLimit),
+      this.visualVerifyMaxCandidates(input.resultLimit),
     );
     const verified = await this.verifyConcurrently(
       topForVision,
-      profile,
-      queryImageUrl,
+      input.profile,
+      input.queryImageUrl,
     );
     const visionAttemptedKeys = new Set(
-      topForVision.map((candidate) =>
-        this.fusionKey(candidate.product.id, candidate.styleId),
-      ),
+      topForVision.map((candidate) => this.candidateKey(candidate)),
     );
 
     const fastPath = await Promise.all(
-      fusedCandidates
+      input.candidates
         .filter(
-          (candidate) =>
-            !visionAttemptedKeys.has(
-              this.fusionKey(candidate.product.id, candidate.styleId),
-            ),
+          (candidate) => !visionAttemptedKeys.has(this.candidateKey(candidate)),
         )
-        .slice(0, resultLimit)
+        .slice(0, input.resultLimit)
         .map((candidate) => this.fastVerify(candidate)),
     );
 
-    return [...verified, ...fastPath]
+    return this.rankVerifiedResults(
+      [...verified, ...fastPath],
+      input.filters,
+      input.resultLimit,
+      input.minScore,
+    );
+  }
+
+  private async backfillImageResults(input: {
+    ranked: VerifiedCandidate[];
+    fusedCandidates: RecallCandidate[];
+    profile: ProductProfileResult;
+    queryImageUrl: string | null;
+    filters: Record<string, unknown>;
+    resultLimit: number;
+  }) {
+    const targetCount = this.imageBackfillMinResultCount(input.resultLimit);
+    const existingKeys = new Set(
+      input.ranked.map((candidate) => this.candidateKey(candidate)),
+    );
+    const backfillWindow = Math.max(
+      input.resultLimit * 2,
+      targetCount * this.imageBackfillCandidateMultiplier(),
+    );
+    const backfillCandidates = input.fusedCandidates
+      .filter((candidate) => !existingKeys.has(this.candidateKey(candidate)))
       .filter((candidate) =>
-        this.meetsImageSearchThreshold(candidate, imageSearch, filters),
+        this.passesImageBackfillCandidate(
+          candidate,
+          input.profile,
+          input.filters,
+        ),
       )
+      .sort(
+        (a, b) => b.initialScore - a.initialScore || b.annScore - a.annScore,
+      )
+      .slice(0, backfillWindow);
+
+    const backfillRanked = await this.buildRankedResults({
+      candidates: backfillCandidates,
+      profile: input.profile,
+      queryImageUrl: input.queryImageUrl,
+      filters: input.filters,
+      resultLimit: input.resultLimit,
+      minScore: this.imageBackfillMinScore(),
+    });
+
+    return this.mergeRankedResults(
+      input.ranked,
+      backfillRanked,
+      input.filters,
+      input.resultLimit,
+    );
+  }
+
+  private rankVerifiedResults(
+    candidates: VerifiedCandidate[],
+    filters: Record<string, unknown>,
+    resultLimit: number,
+    minScore: number,
+  ) {
+    return candidates
+      .filter((candidate) => candidate.finalScore >= minScore)
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
-      .slice(0, resultLimit)
-      .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));
+      .slice(0, resultLimit);
+  }
+
+  private mergeRankedResults(
+    primary: VerifiedCandidate[],
+    backfill: VerifiedCandidate[],
+    filters: Record<string, unknown>,
+    resultLimit: number,
+  ) {
+    const byKey = new Map<string, VerifiedCandidate>();
+    for (const candidate of [...primary, ...backfill]) {
+      const key = this.candidateKey(candidate);
+      const existing = byKey.get(key);
+      if (!existing || candidate.finalScore > existing.finalScore) {
+        byKey.set(key, candidate);
+      }
+    }
+    return [...byKey.values()]
+      .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
+      .slice(0, resultLimit);
+  }
+
+  private passesImageBackfillCandidate(
+    candidate: RecallCandidate,
+    profile: ProductProfileResult,
+    filters: Record<string, unknown>,
+  ) {
+    const constraints = this.asRecord(filters.profileSearchConstraints);
+    const brand =
+      this.toString(filters.brand) ??
+      this.toString(constraints.brand) ??
+      this.toString(profile.brand);
+    if (
+      brand &&
+      !this.productMatchesBrandScope(candidate.product, brand, true)
+    ) {
+      return false;
+    }
+
+    const explicitColor = this.toString(filters.color);
+    if (
+      explicitColor &&
+      !this.productMatchesColorScope(candidate.product, explicitColor, true)
+    ) {
+      return false;
+    }
+
+    return (
+      candidate.annScore >= this.imageBackfillMinAnnScore() ||
+      candidate.tagMatchScore >= this.imageBackfillMinTagScore()
+    );
   }
 
   private recallByTags(
@@ -955,6 +1099,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
     return `${productId}:${styleId ?? "product"}`;
   }
 
+  private candidateKey(
+    candidate: Pick<RecallCandidate, "product" | "styleId">,
+  ) {
+    return this.fusionKey(candidate.product.id, candidate.styleId);
+  }
+
   private pickBestExistingKey(
     keys: string[],
     candidatesByKey: Map<string, RecallCandidate>,
@@ -1137,6 +1287,41 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const configured = this.config.get<number>("search.resultMinScore") ?? 0.55;
     if (!Number.isFinite(configured)) return 0.55;
     return this.clamp01(configured);
+  }
+
+  private imageBackfillMinResultCount(resultLimit: number) {
+    const configured =
+      this.config.get<number>("search.imageBackfillMinResultCount") ?? 20;
+    if (!Number.isFinite(configured) || configured <= 0) return 0;
+    return Math.min(resultLimit, Math.floor(configured));
+  }
+
+  private imageBackfillMinScore() {
+    const configured =
+      this.config.get<number>("search.imageBackfillMinScore") ?? 0.38;
+    if (!Number.isFinite(configured)) return 0.38;
+    return this.clamp01(configured);
+  }
+
+  private imageBackfillMinAnnScore() {
+    const configured =
+      this.config.get<number>("search.imageBackfillMinAnnScore") ?? 0.48;
+    if (!Number.isFinite(configured)) return 0.48;
+    return this.clamp01(configured);
+  }
+
+  private imageBackfillMinTagScore() {
+    const configured =
+      this.config.get<number>("search.imageBackfillMinTagScore") ?? 0.24;
+    if (!Number.isFinite(configured)) return 0.24;
+    return this.clamp01(configured);
+  }
+
+  private imageBackfillCandidateMultiplier() {
+    const configured =
+      this.config.get<number>("search.imageBackfillCandidateMultiplier") ?? 3;
+    if (!Number.isFinite(configured) || configured < 1) return 1;
+    return Math.floor(configured);
   }
 
   private meetsResultThreshold(candidate: VerifiedCandidate) {
