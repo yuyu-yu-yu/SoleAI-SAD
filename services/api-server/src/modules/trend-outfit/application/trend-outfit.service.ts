@@ -32,7 +32,7 @@ const TTL = {
   extract: 60 * 60 * 12,
   recommend: 60 * 60 * 2,
 };
-const RECOMMENDATION_CACHE_SCHEMA_VERSION = 'trend-outfit-advice-v1';
+const RECOMMENDATION_CACHE_SCHEMA_VERSION = 'trend-outfit-advice-v2';
 
 @Injectable()
 export class TrendOutfitService {
@@ -355,7 +355,7 @@ export class TrendOutfitService {
     }
 
     return candidates.map((candidate) => {
-      const keywords = candidate.keywords.slice(0, 4).join('、');
+      const keywords = candidate.keywords.slice(0, 2).join('、');
       const styleTags = candidate.styleTags.slice(0, 2).join('、');
       const sceneTags = candidate.sceneTags.slice(0, 2).join('、');
       const sourceIntro = input.hasPublicEvidence
@@ -369,7 +369,6 @@ export class TrendOutfitService {
       return this.joinAdviceSentence([
         `${candidate.displayCategory}：${sourceIntro}的方向`,
         ...details,
-        candidate.reason,
       ]);
     });
   }
