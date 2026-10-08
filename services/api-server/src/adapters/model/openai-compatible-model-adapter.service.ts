@@ -81,23 +81,22 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     }
     const categoryHint = normalizeProductCategory(input.categoryHint ?? "shoe");
     const categoryDefinition = getProductCategoryDefinition(categoryHint);
-    const profileSchema =
-      this.profileSchemaRegistry.getProfileSchema(categoryHint);
-    const isShoe = categoryHint === "shoe";
+    const allowedCategories = productCategoryClassifierCatalog().map(
+      (category) => category.key,
+    );
 
     const result = await this.callJsonCompletion({
       ...vision,
-      maxTokens: 420,
+      maxTokens: 180,
       messages: [
         {
           role: "system",
           content: [
-            isShoe
-              ? "You identify shoe products from images. Return strict JSON only. Do not invent fields."
-              : "You identify shopping products from images. Return strict JSON only. Do not invent fields.",
-            "Return a compact search profile only. Prefer null or [] over broad descriptive tags.",
-            `Use product profile schema version ${profileSchema.version}.`,
-            JSON.stringify(profileSchema.schema),
+            "Identify the main shopping product in the image for product search.",
+            "Return strict compact JSON only. Do not include explanations, boxes, OCR dumps, or extra keys.",
+            "Allowed keys: category, brand, modelLine, colorFamily, colorway, shoeType, color, keywords, confidence.",
+            "Use null for unknown scalar fields and [] for unknown keywords.",
+            "Keep keywords short and stable, max 3 items.",
           ].join("\n"),
         },
         {
@@ -106,21 +105,40 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
             {
               type: "text",
               text: JSON.stringify({
-                task: "identify_product_profile",
+                task: "identify_lightweight_search_profile",
                 categoryHint,
                 categoryLabel: categoryDefinition.labelEn,
-                allowedCategories: productCategoryClassifierCatalog(),
+                allowedCategories,
+                colorFamilyEnum: [
+                  "black",
+                  "white",
+                  "black_white",
+                  "gray",
+                  "blue",
+                  "red",
+                  "green",
+                  "yellow",
+                  "brown",
+                  "multi",
+                ],
+                shoeTypeEnum: [
+                  "running",
+                  "basketball",
+                  "lifestyle",
+                  "training",
+                  "skate",
+                  "football",
+                  "boot",
+                  "sandal",
+                ],
                 output:
-                  "category, brand, modelLine, colorFamily, colorway, shoeType, size, color, styleTags, sceneTags, keywords, confidence, subjectDetection",
-                subjectDetection:
-                  "selectedBox and detectedBoxes in normalized 0-1 coordinates: {x,y,width,height,confidence,label}; use needs_user_selection when uncertain.",
+                  "category, brand, modelLine, colorFamily, colorway, shoeType, color, keywords, confidence",
                 rules: [
-                  "Use null for unknown fields.",
                   "Return category as one canonical key from allowedCategories.",
-                  "For shoes, only infer brand, main color, and shoeType such as running, skate, basketball, lifestyle, training, boot, sandal when visually clear.",
-                  "For non-shoe categories, infer only brand, modelLine if visually clear, and main color.",
-                  "Keep keywords, styleTags, and sceneTags empty unless a short exact product term is printed on the item.",
+                  "For shoes, infer brand, colorFamily, shoeType, and visible color only when visually clear.",
                   "Set shoeType only for shoe products; otherwise null.",
+                  "Do not infer modelLine unless a stable line or exact printed model is visible.",
+                  "Do not output styleTags, sceneTags, size, or subjectDetection.",
                 ],
               }),
             },
@@ -133,7 +151,7 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     return this.normalizeProfileResult(
       result,
       input.imageUrl ? "vision_query_crop" : "vision_user_image",
-      profileSchema.version,
+      "lightweight-product-profile-v1",
       categoryHint,
     );
   }
