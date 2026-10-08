@@ -67,6 +67,7 @@ import {
   SessionViewAdapter,
 } from "./session-view-adapter.interface";
 import {
+  getProductCategoryDefinition,
   normalizeProductCategory,
   productCategoryKeywords,
 } from "../../../common/catalog/product-categories";
@@ -515,7 +516,7 @@ export class SessionsService {
       });
     }
     const userMemoryFilter = userMemoryContext
-      ? this.buildDefaultFilterFromMemory(userMemoryContext.derived)
+      ? this.buildDefaultFilterFromMemory(userMemoryContext.derived, category)
       : {};
     const initialFilter = this.buildInitialTextFilter(
       message,
@@ -1926,14 +1927,26 @@ export class SessionsService {
   }
 
   private buildSearchSubject(message: string, filter: Record<string, unknown>) {
+    const category = normalizeProductCategory(
+      filter.categoryScope ?? message,
+      "general",
+    );
     const brand = this.extractBrand(message) ?? this.toString(filter.brand);
-    if (brand) return `${brand} 相关鞋款`;
-    if (/篮球鞋|basketball/i.test(message)) return "篮球鞋";
-    if (/跑鞋|跑步|running/i.test(message)) return "跑步鞋";
-    if (/板鞋|skate/i.test(message)) return "板鞋";
-    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return "休闲通勤鞋";
-    if (/鞋|shoe|sneaker/i.test(message)) return "相关鞋款";
-    return "相关商品";
+    if (category === "shoe") {
+      if (brand) return `${brand} 相关鞋款`;
+      if (/篮球鞋|basketball/i.test(message)) return "篮球鞋";
+      if (/跑鞋|跑步|running/i.test(message)) return "跑步鞋";
+      if (/板鞋|skate/i.test(message)) return "板鞋";
+      if (/休闲|通勤|日常|casual|lifestyle/i.test(message))
+        return "休闲通勤鞋";
+      return "相关鞋款";
+    }
+    if (/笔记本电脑|笔记本|laptop|notebook/i.test(message)) {
+      return brand ? `${brand} 笔记本电脑` : "笔记本电脑";
+    }
+    const label = getProductCategoryDefinition(category).labelZh;
+    if (category === "general") return brand ? `${brand} 相关商品` : "相关商品";
+    return brand ? `${brand} ${label}` : `${label}商品`;
   }
 
   private normalizeKeywords(keywords: unknown, message: string) {
@@ -1955,18 +1968,18 @@ export class SessionsService {
     message: string,
     keywords: string[],
     memory: UserMemoryContext["derived"] | null,
-    categoryHint = "shoe",
+    categoryHint = "general",
   ): ProductProfileResult {
     const lower = message.toLowerCase();
     const category = normalizeProductCategory(message, categoryHint);
     const colorFamily = extractColorHeuristic(message);
-    const memoryBrand =
-      memory?.favoriteBrands.length === 1 ? memory.favoriteBrands[0] : null;
     const memoryColor =
       memory?.preferredColors.length === 1 ? memory.preferredColors[0] : null;
+    const preferredBrands =
+      category === "shoe" ? (memory?.favoriteBrands ?? []) : [];
     return {
       category,
-      brand: this.extractBrand(message) ?? memoryBrand,
+      brand: this.extractBrand(message),
       modelLine: null,
       colorFamily: colorFamily ?? memoryColor,
       colorway: null,
@@ -1985,13 +1998,16 @@ export class SessionsService {
       raw: {
         source: "text_query",
         userMessage: message,
+        preferredBrands,
       },
     };
   }
 
   private buildDefaultFilterFromMemory(
     memory: UserMemoryContext["derived"],
+    categoryHint = "general",
   ): Record<string, unknown> {
+    const category = normalizeProductCategory(categoryHint, "general");
     const filter: Record<string, unknown> = {
       platformsExclude: memory.excludedPlatforms.map((platform) =>
         this.normalizePlatform(platform),
@@ -2003,11 +2019,9 @@ export class SessionsService {
     if (preferredPlatforms.length > 0) {
       filter.platformsInclude = [...new Set(preferredPlatforms)];
     }
-    if (memory.favoriteBrands.length === 1)
-      filter.brand = memory.favoriteBrands[0];
     if (memory.preferredColors.length === 1)
       filter.color = memory.preferredColors[0];
-    if (memory.shoeSize) filter.size = memory.shoeSize;
+    if (category === "shoe" && memory.shoeSize) filter.size = memory.shoeSize;
     return filter;
   }
 

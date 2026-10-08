@@ -41,6 +41,7 @@ import {
   SearchQueryEmbeddingAdapter,
 } from "./search-query-embedding-adapter.interface";
 import {
+  normalizeProductCategory,
   normalizeProductCategoryOrNull,
   productCategoryKeywords,
   productCategoryMatches,
@@ -1129,8 +1130,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
   }
 
   private profileFromKeywords(keywords: string[]): ProductProfileResult {
+    const category = normalizeProductCategory(keywords.join(" "), "general");
     return {
-      category: "shoe",
+      category,
       brand: null,
       modelLine: null,
       colorFamily: null,
@@ -1141,7 +1143,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       styleTags: [],
       sceneTags: [],
       keywords:
-        keywords.length > 0 ? keywords : productCategoryKeywords("shoe"),
+        keywords.length > 0 ? keywords : productCategoryKeywords(category),
       confidence: 0,
       raw: { source: "keywords_only" },
     };
