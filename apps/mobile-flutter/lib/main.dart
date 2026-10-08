@@ -2947,13 +2947,7 @@ enum CandidateSortMode {
   final IconData icon;
 }
 
-int compareCandidatesByMatchThenPrice(DemoCandidate a, DemoCandidate b) {
-  final scoreDelta = b.matchScore - a.matchScore;
-  if (scoreDelta.abs() > 0.10) {
-    return scoreDelta > 0 ? 1 : -1;
-  }
-  final priceCompare = a.amount.compareTo(b.amount);
-  if (priceCompare != 0) return priceCompare;
+int compareCandidatesByMatch(DemoCandidate a, DemoCandidate b) {
   final scoreCompare = b.matchScore.compareTo(a.matchScore);
   if (scoreCompare != 0) return scoreCompare;
   return a.candidateItemId.compareTo(b.candidateItemId);
@@ -6397,7 +6391,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   BackendProductProfile? _productProfile;
   ProductSearchPipelineMode _searchPipelineMode =
       ProductSearchPipelineMode.lightTagAnnFusion;
-  String _statusPlatform = '';
   String? _remoteFailureMessage;
   int _searchRunId = 0;
   int _gridVersion = 0;
@@ -6548,7 +6541,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     final hasVisibleCandidates = _displayedCandidates.isNotEmpty;
     setState(() {
       _refiningCandidates = true;
-      _statusPlatform = '';
       if (!hasVisibleCandidates) {
         _waitingForRemote = true;
         _searchStage = FigmaResultSearchStage.searching;
@@ -6621,7 +6613,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _loadingMoreCandidates = true;
       _searchStage = FigmaResultSearchStage.loadingMore;
-      _statusPlatform = '';
     });
     final page = await requirementSubmitter.fetchMoreCandidates(
       sessionId: _sessionId,
@@ -6666,7 +6657,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       _adjustingSubject = true;
       _waitingForRemote = true;
       _searchStage = FigmaResultSearchStage.searching;
-      _statusPlatform = '';
     });
     final page = await requirementSubmitter.updateSubjectSelection(
       sessionId: _sessionId,
@@ -6706,7 +6696,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       _refiningCandidates = true;
       _waitingForRemote = true;
       _searchStage = FigmaResultSearchStage.searching;
-      _statusPlatform = '';
     });
 
     final result = await requirementSubmitter.refineCandidates(
@@ -6832,7 +6821,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       _savingProductProfile = true;
       _waitingForRemote = true;
       _searchStage = FigmaResultSearchStage.searching;
-      _statusPlatform = '';
     });
     final page = await requirementSubmitter.updateProductProfile(
       sessionId: _sessionId,
@@ -6893,7 +6881,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       setState(() {
         _loadingMoreCandidates = false;
         _searchStage = FigmaResultSearchStage.complete;
-        _statusPlatform = '';
       });
       return;
     }
@@ -6906,7 +6893,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       _searchStage = isMore
           ? FigmaResultSearchStage.loadingMore
           : FigmaResultSearchStage.dealing;
-      _statusPlatform = '';
       if (!isMore) {
         _candidateKeys.clear();
         _displayedCandidates = incoming;
@@ -6926,7 +6912,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         : incoming;
     for (final candidate in revealItems) {
       if (!mounted || runId != _searchRunId) return;
-      setState(() => _statusPlatform = platformDisplayName(candidate.platform));
       if (isMore &&
           !_displayedCandidates.any(
             (item) => item.candidateItemId == candidate.candidateItemId,
@@ -6954,7 +6939,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _displayedCandidates = _rankCandidates(_displayedCandidates);
       _searchStage = FigmaResultSearchStage.complete;
-      _statusPlatform = '';
       _loadingMoreCandidates = false;
       _gridVersion += 1;
     });
@@ -7004,7 +6988,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     if (_displayedCandidates.isEmpty) return;
     setState(() {
       _searchStage = FigmaResultSearchStage.reshuffling;
-      _statusPlatform = '';
       _revealedCandidateIds.clear();
       _gridVersion += 1;
     });
@@ -7019,14 +7002,13 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           _displayedCandidates.map((candidate) => candidate.candidateItemId),
         );
       _searchStage = FigmaResultSearchStage.complete;
-      _statusPlatform = '';
       _gridVersion += 1;
     });
   }
 
   List<DemoCandidate> _rankCandidates(List<DemoCandidate> candidates) {
     final ranked = candidates.toList(growable: false);
-    ranked.sort(compareCandidatesByMatchThenPrice);
+    ranked.sort(compareCandidatesByMatch);
     return ranked;
   }
 
@@ -7049,10 +7031,8 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       return '暂未找到匹配商品';
     }
     return switch (_searchStage) {
-      FigmaResultSearchStage.searching =>
-        _statusPlatform.isEmpty ? '正在搜索商品' : '正在搜索$_statusPlatform',
-      FigmaResultSearchStage.loadingMore =>
-        _statusPlatform.isEmpty ? '正在搜索更多商品' : '正在搜索更多商品 · $_statusPlatform',
+      FigmaResultSearchStage.searching => '正在按匹配度搜索商品',
+      FigmaResultSearchStage.loadingMore => '正在按匹配度搜索更多商品',
       FigmaResultSearchStage.reshuffling => '正在按您的要求重新排序',
       FigmaResultSearchStage.dealing => '正在发回最新商品卡片',
       FigmaResultSearchStage.complete =>
@@ -7386,7 +7366,6 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       ..clear()
       ..addAll(ranked.map((candidate) => candidate.candidateItemId));
     _searchStage = FigmaResultSearchStage.complete;
-    _statusPlatform = '';
     _loadingMoreCandidates = false;
     _gridVersion += 1;
   }
@@ -11894,7 +11873,7 @@ class _SoftConversationPageState extends State<SoftConversationPage> {
     final sorted = candidates.toList();
     switch (_sortMode) {
       case CandidateSortMode.match:
-        sorted.sort(compareCandidatesByMatchThenPrice);
+        sorted.sort(compareCandidatesByMatch);
       case CandidateSortMode.price:
         sorted.sort((a, b) => a.amount.compareTo(b.amount));
       case CandidateSortMode.priceHigh:
@@ -15033,7 +15012,6 @@ class _ResultsPageState extends State<ResultsPage>
   bool _isStreaming = true;
   bool _isListening = false;
   bool _waitingForInitialRemote = false;
-  String? _activePlatform;
   MvpFilterSpec _filterSpec = const MvpFilterSpec();
   CandidateSortMode _sortMode = CandidateSortMode.match;
   String? _selectedShoeSize;
@@ -15048,7 +15026,7 @@ class _ResultsPageState extends State<ResultsPage>
     final sorted = candidates.toList();
     switch (_sortMode) {
       case CandidateSortMode.match:
-        sorted.sort(compareCandidatesByMatchThenPrice);
+        sorted.sort(compareCandidatesByMatch);
       case CandidateSortMode.price:
         sorted.sort((a, b) => a.amount.compareTo(b.amount));
       case CandidateSortMode.priceHigh:
@@ -15061,15 +15039,7 @@ class _ResultsPageState extends State<ResultsPage>
     return sorted;
   }
 
-  List<DemoCandidate> get _presentationCandidates {
-    final grouped = <String, List<DemoCandidate>>{};
-    for (final candidate in _filteredCandidates) {
-      grouped.putIfAbsent(candidate.platform, () => []).add(candidate);
-    }
-    return [
-      for (final group in grouped.values) ...group,
-    ];
-  }
+  List<DemoCandidate> get _presentationCandidates => _filteredCandidates;
 
   List<DemoSuggestion> get _suggestions {
     final suggestions = <DemoSuggestion>[];
@@ -15180,14 +15150,12 @@ class _ResultsPageState extends State<ResultsPage>
       setState(() {
         _visibleCount = 0;
         _isStreaming = true;
-        _activePlatform = '商品池';
       });
       return;
     }
     setState(() {
       _visibleCount = count == 0 ? 0 : 1;
       _isStreaming = true;
-      _activePlatform = count == 0 ? null : streamCandidates.first.platform;
     });
 
     for (var index = _visibleCount; index < count; index += 1) {
@@ -15195,14 +15163,12 @@ class _ResultsPageState extends State<ResultsPage>
       if (!mounted || runId != _streamRunId) return;
       setState(() {
         _visibleCount = index + 1;
-        _activePlatform = streamCandidates[index].platform;
       });
     }
 
     if (!mounted || runId != _streamRunId) return;
     setState(() {
       _isStreaming = false;
-      _activePlatform = null;
     });
   }
 
@@ -15747,9 +15713,8 @@ class _ResultsPageState extends State<ResultsPage>
                 AnimatedBuilder(
                   animation: _streamController,
                   builder: (context, _) {
-                    return PlatformStreamedCandidateList(
+                    return RankedStreamedCandidateList(
                       candidates: visibleCandidates,
-                      activePlatform: _activePlatform,
                       isStreaming: _isStreaming,
                       shimmer: _streamController.value,
                       onOpen: _openCandidate,
@@ -20801,10 +20766,9 @@ class CompareValue extends StatelessWidget {
   }
 }
 
-class PlatformStreamedCandidateList extends StatelessWidget {
-  const PlatformStreamedCandidateList({
+class RankedStreamedCandidateList extends StatelessWidget {
+  const RankedStreamedCandidateList({
     required this.candidates,
-    required this.activePlatform,
     required this.isStreaming,
     required this.shimmer,
     required this.onOpen,
@@ -20814,7 +20778,6 @@ class PlatformStreamedCandidateList extends StatelessWidget {
   });
 
   final List<DemoCandidate> candidates;
-  final String? activePlatform;
   final bool isStreaming;
   final double shimmer;
   final ValueChanged<DemoCandidate> onOpen;
@@ -20823,43 +20786,33 @@ class PlatformStreamedCandidateList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final grouped = <String, List<DemoCandidate>>{};
-    for (final candidate in candidates) {
-      grouped.putIfAbsent(candidate.platform, () => []).add(candidate);
-    }
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (isStreaming && activePlatform != null) ...[
-          PlatformSearchProgressBanner(platform: activePlatform!),
+        if (isStreaming) ...[
+          const MatchSearchProgressBanner(),
           const SizedBox(height: 10),
         ],
-        for (final entry in grouped.entries) ...[
-          PlatformResultSection(
-            platform: entry.key,
-            candidates: entry.value,
-            active: isStreaming && entry.key == activePlatform,
-            shimmer: shimmer,
-            onOpen: onOpen,
-            onPay: onPay,
-            onShortlist: onShortlist,
+        for (var index = 0; index < candidates.length; index += 1)
+          AnimatedProductCard(
+            candidate: candidates[index],
+            index: index,
+            shimmer: (shimmer + index * 0.11) % 1,
+            onTap: () => onOpen(candidates[index]),
+            onPay: () => onPay(candidates[index]),
+            onShortlist: () => onShortlist(candidates[index]),
           ),
-          const SizedBox(height: 6),
-        ],
       ],
     );
   }
 }
 
-class PlatformSearchProgressBanner extends StatelessWidget {
-  const PlatformSearchProgressBanner({required this.platform, super.key});
-
-  final String platform;
+class MatchSearchProgressBanner extends StatelessWidget {
+  const MatchSearchProgressBanner({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final accent = platformAccentColor(platform);
+    const accent = Color(0xFFFFA45D);
     return GlassPanel(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
@@ -20876,16 +20829,20 @@ class PlatformSearchProgressBanner extends StatelessWidget {
                   backgroundColor: Colors.white.withValues(alpha: 0.12),
                 ),
               ),
-              PlatformLogoBadge(platform: platform, size: 22),
+              const Icon(
+                Icons.auto_awesome_rounded,
+                color: Color(0xFFFFF6D8),
+                size: 18,
+              ),
             ],
           ),
           const SizedBox(width: 10),
-          Expanded(
+          const Expanded(
             child: Text(
-              '正在搜索 ${platformDisplayName(platform)}，结果会逐条出现',
+              '正在按匹配度整理结果，多个平台商品会混合出现',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 color: Color(0xFFFFF6D8),
                 fontSize: 13,
                 fontWeight: FontWeight.w900,
@@ -20894,69 +20851,6 @@ class PlatformSearchProgressBanner extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class PlatformResultSection extends StatelessWidget {
-  const PlatformResultSection({
-    required this.platform,
-    required this.candidates,
-    required this.active,
-    required this.shimmer,
-    required this.onOpen,
-    required this.onPay,
-    required this.onShortlist,
-    super.key,
-  });
-
-  final String platform;
-  final List<DemoCandidate> candidates;
-  final bool active;
-  final double shimmer;
-  final ValueChanged<DemoCandidate> onOpen;
-  final ValueChanged<DemoCandidate> onPay;
-  final ValueChanged<DemoCandidate> onShortlist;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
-          child: Row(
-            children: [
-              PlatformLogoBadge(platform: platform, size: 24),
-              const SizedBox(width: 8),
-              Text(
-                active
-                    ? '正在搜索 ${platformDisplayName(platform)}'
-                    : '${platformDisplayName(platform)} 结果',
-                style: const TextStyle(
-                  color: Color(0xFFFFF6D8),
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _MiniTag(
-                icon: Icons.inventory_2_rounded,
-                label: '${candidates.length} 件',
-              ),
-            ],
-          ),
-        ),
-        for (var index = 0; index < candidates.length; index += 1)
-          AnimatedProductCard(
-            candidate: candidates[index],
-            index: index,
-            shimmer: (shimmer + index * 0.11) % 1,
-            onTap: () => onOpen(candidates[index]),
-            onPay: () => onPay(candidates[index]),
-            onShortlist: () => onShortlist(candidates[index]),
-          ),
-      ],
     );
   }
 }
