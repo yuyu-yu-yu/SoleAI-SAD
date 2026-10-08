@@ -28,6 +28,9 @@ const PLATFORM_ALIASES: Array<[PlatformFilterValue, RegExp]> = [
   ["manual", /manual|本地|手动/i],
 ];
 
+const SECOND_HAND_EXCLUSION_PATTERN =
+  /(?:不要|不看|别要|别看|排除|去掉|剔除|过滤掉|屏蔽|不想要|不接受|拒绝|exclude|remove|without|avoid|no\s+).{0,8}(?:二手|旧货|闲置|转卖|used|pre[-\s]?owned|second[-\s]?hand)|(?:二手|旧货|闲置|转卖|used|pre[-\s]?owned|second[-\s]?hand).{0,8}(?:不要|不看|别要|别看|排除|去掉|剔除|过滤掉|屏蔽|不想要|不接受|拒绝|exclude|remove|without|avoid)|(?:只要|只看|仅看|必须|想要|prefer|only).{0,8}(?:全新|新品|一手)|(?:全新|新品|一手).{0,8}(?:即可|就行|优先|only|preferred)/i;
+
 const PLATFORM_LABELS: Record<PlatformFilterValue, string> = {
   taobao: "淘宝",
   tmall: "天猫",
@@ -91,12 +94,35 @@ export function isPlatformExclusionMessage(message: string) {
   );
 }
 
+export function isSecondHandPlatformExclusionMessage(message: string) {
+  return SECOND_HAND_EXCLUSION_PATTERN.test(message);
+}
+
 export function extractPlatformFilterPatch(message: string) {
   const platforms = extractMentionedPlatforms(message);
-  if (platforms.length === 0) return {};
-  return isPlatformExclusionMessage(message)
-    ? { platformsExclude: platforms }
-    : { platformsInclude: platforms };
+  const excludePlatforms = isPlatformExclusionMessage(message)
+    ? [...platforms]
+    : [];
+  const includePlatforms = isPlatformExclusionMessage(message)
+    ? []
+    : [...platforms];
+
+  if (isSecondHandPlatformExclusionMessage(message)) {
+    excludePlatforms.push("xianyu");
+  }
+
+  const platformsExclude = [...new Set(excludePlatforms)];
+  const platformsInclude = [...new Set(includePlatforms)].filter(
+    (platform) => !platformsExclude.includes(platform),
+  );
+
+  const patch: {
+    platformsInclude?: PlatformFilterValue[];
+    platformsExclude?: PlatformFilterValue[];
+  } = {};
+  if (platformsInclude.length > 0) patch.platformsInclude = platformsInclude;
+  if (platformsExclude.length > 0) patch.platformsExclude = platformsExclude;
+  return patch;
 }
 
 export function displayPlatformLabel(value: unknown) {

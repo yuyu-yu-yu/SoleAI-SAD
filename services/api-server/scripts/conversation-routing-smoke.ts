@@ -241,6 +241,12 @@ async function main() {
   assert.equal(xianyuExcludeFilter.intent, 'refine_filter');
   assert.deepEqual(xianyuExcludeFilter.filterPatch.platformsExclude, ['xianyu']);
 
+  const secondHandExcludeFilter = await fallbackAdapter.parseTurn(
+    makeInput('不要二手的'),
+  );
+  assert.equal(secondHandExcludeFilter.intent, 'refine_filter');
+  assert.deepEqual(secondHandExcludeFilter.filterPatch.platformsExclude, ['xianyu']);
+
   const dewuAliasFilter = await fallbackAdapter.parseTurn(makeInput('只看毒app'));
   assert.deepEqual(dewuAliasFilter.filterPatch.platformsInclude, ['dewu']);
 
