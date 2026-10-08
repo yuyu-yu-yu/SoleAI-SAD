@@ -17,5 +17,5 @@ export interface CandidateViewAdapter {
   buildFallbackView(payloadJson: string | null): Record<string, unknown>;
   buildSortOptions(): Array<Record<string, unknown>>;
   buildSearchProgress(items: Array<{ platformName: string; candidateItemId: string }>): Record<string, unknown>;
-  buildRequiredInfoView(): Record<string, unknown>;
+  buildRequiredInfoView(appliedFilter: Record<string, unknown>): Record<string, unknown>;
 }

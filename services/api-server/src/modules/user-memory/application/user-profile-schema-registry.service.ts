@@ -36,8 +36,11 @@ export class UserProfileSchemaRegistryService {
 
   private resolvePromptPath(relativePath: string) {
     const candidates = [
+      join(process.cwd(), 'services', 'api-server', 'dist', 'prompts', relativePath),
+      join(process.cwd(), 'services', 'api-server', 'src', 'prompts', relativePath),
       join(process.cwd(), 'dist', 'prompts', relativePath),
       join(process.cwd(), 'src', 'prompts', relativePath),
+      join(__dirname, '..', '..', '..', '..', 'prompts', relativePath),
       join(__dirname, '..', '..', '..', 'prompts', relativePath),
       join(__dirname, '..', '..', '..', '..', 'src', 'prompts', relativePath),
     ];
@@ -46,4 +49,3 @@ export class UserProfileSchemaRegistryService {
     return hit;
   }
 }
-

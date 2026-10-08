@@ -5,6 +5,10 @@ import {
   QueryImagePreprocessSnapshot,
 } from '@prisma/client';
 import { ProductProfileResult } from '../../../adapters/model/model-adapter.interface';
+import {
+  normalizeProductCategory,
+  productCategoryKeywords,
+} from '../../../common/catalog/product-categories';
 import { fromJson } from '../../../common/utils/json';
 import { CandidateSearchContextAdapter } from './candidate-search-context-adapter.interface';
 
@@ -53,12 +57,15 @@ export class StandardCandidateSearchContextAdapterService
     };
   }
 
-  toKeywords(snapshot: Pick<ProductProfileSnapshot, 'keywordsJson'> | null): string[] {
-    if (!snapshot) return ['shoe'];
+  toKeywords(snapshot: Pick<ProductProfileSnapshot, 'keywordsJson' | 'category'> | null): string[] {
+    if (!snapshot) return productCategoryKeywords('general');
+    const fallbackKeywords = productCategoryKeywords(
+      normalizeProductCategory(snapshot.category, 'general'),
+    );
     const keywords = fromJson<string[]>(snapshot.keywordsJson, []).filter(
       (keyword): keyword is string =>
         typeof keyword === 'string' && keyword.trim().length > 0,
     );
-    return keywords.length > 0 ? keywords : ['shoe'];
+    return keywords.length > 0 ? keywords : fallbackKeywords;
   }
 }

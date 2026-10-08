@@ -9,10 +9,41 @@ import { StandardSearchQueryEmbeddingAdapterService } from '../src/modules/produ
 import { StandardConversationIntentAdapterService } from '../src/modules/turns/application/standard-conversation-intent-adapter.service';
 import { TurnsService } from '../src/modules/turns/application/turns.service';
 import { StandardUserMemoryContextAdapterService } from '../src/modules/user-memory/application/standard-user-memory-context-adapter.service';
+import { UserMemoryContextService } from '../src/modules/user-memory/application/user-memory-context.service';
+import { normalizeProductCategory } from '../src/common/catalog/product-categories';
+import { FilterStateService } from '../src/modules/conversation/application/filter-state.service';
+import { StandardCandidateViewAdapterService } from '../src/modules/candidates/application/standard-candidate-view-adapter.service';
 
 type SessionsInternals = {
   shouldStartProductSearch(message: string): boolean;
   filterFromText(message: string): Record<string, unknown>;
+  buildInitialTextSearchAssistantMessage(input: {
+    message: string;
+    candidates: CandidateSeed[];
+    fallback: unknown;
+    effectiveFilter: Record<string, unknown>;
+  }): string;
+  buildInitialConversationAssistantMessage(input: {
+    message: string;
+    profile: Record<string, unknown>;
+    userId: string | null;
+    category: string;
+  }): Promise<string>;
+  buildTextProfile(
+    message: string,
+    keywords: string[],
+    memory: Record<string, unknown> | null,
+    categoryHint?: string,
+  ): {
+    category: string;
+    brand: string | null;
+    size: string | null;
+    keywords: string[];
+  };
+  buildDefaultFilterFromMemory(
+    memory: Record<string, unknown>,
+    categoryHint?: string,
+  ): Record<string, unknown>;
 };
 
 type TurnsInternals = {
@@ -32,6 +63,16 @@ type TurnsInternals = {
     fallback: unknown;
     effectiveFilter: Record<string, unknown>;
   }): string;
+  buildTurnSearchProfile(
+    baseProfile: Record<string, unknown> | null,
+    message: string,
+    effectiveFilter: Record<string, unknown>,
+  ): {
+    category: string;
+    brand: string | null;
+    size: string | null;
+    keywords: string[];
+  };
   isSnapshotOnlySortTurn(parsedTurn: {
     filterPatch?: Record<string, unknown>;
     filterRemove?: string[];
@@ -174,10 +215,135 @@ async function main() {
   );
 
   assert.equal(sessions.shouldStartProductSearch('我想买一双nike鞋'), true);
+  assert.equal(sessions.shouldStartProductSearch('我想买台笔记本电脑'), true);
   assert.equal(sessions.shouldStartProductSearch('有什么适合通勤穿的鞋吗'), false);
   assert.equal(sessions.shouldStartProductSearch('有没有500以内的通勤鞋'), true);
   assert.equal(sessions.shouldStartProductSearch('今天好累啊，不想写代码了'), false);
+  assert.equal(normalizeProductCategory('有什么适合男生通勤穿的鞋吗'), 'shoe');
+  assert.equal(normalizeProductCategory('有什么适合学生用的电脑吗'), 'computer');
   assert.equal(sessions.filterFromText('我想买一双nike鞋').brand, 'Nike');
+  const filterState = new FilterStateService();
+  const normalizedComputerFilter = filterState.normalizeState({
+    categoryScope: 'computer',
+    sortRule: 'relevance_desc',
+  });
+  assert.equal(normalizedComputerFilter.categoryScope, 'computer');
+  const computerFilterMerge = filterState.merge(
+    normalizedComputerFilter,
+    {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { priceMax: '500' },
+    },
+    {
+      promptVersion: 'smoke',
+      schemaVersion: 'smoke',
+      outputSchemaVersion: 'smoke',
+    },
+  );
+  assert.equal(computerFilterMerge.effectiveFilter.categoryScope, 'computer');
+  assert.equal(computerFilterMerge.rawJson.categoryScope, 'computer');
+  const candidateViewAdapter = new StandardCandidateViewAdapterService();
+  assert.deepEqual(
+    candidateViewAdapter.buildRequiredInfoView({ categoryScope: 'computer' }).fields,
+    [],
+  );
+  assert.equal(
+    candidateViewAdapter.buildRequiredInfoView({ categoryScope: 'shoe' }).category,
+    'shoe',
+  );
+  const shoeMemory = {
+    preferredPlatforms: [],
+    excludedPlatforms: [],
+    preferredColors: [],
+    favoriteBrands: ['Nike'],
+    shoeSize: '42',
+    trustedStores: [],
+    maxDeliveryDays: null,
+    responseStyle: null,
+    shoppingGender: null,
+  };
+  const shoeMemoryDefaultFilter = sessions.buildDefaultFilterFromMemory(
+    shoeMemory,
+    'shoe',
+  );
+  assert.equal(shoeMemoryDefaultFilter.brand, undefined);
+  assert.equal(shoeMemoryDefaultFilter.size, '42');
+
+  const shoeMemoryAdviceProfile = sessions.buildTextProfile(
+    '有什么适合男生通勤穿的鞋？',
+    ['有什么适合男生通勤穿的鞋'],
+    shoeMemory,
+    'shoe',
+  );
+  assert.equal(shoeMemoryAdviceProfile.category, 'shoe');
+  assert.equal(shoeMemoryAdviceProfile.brand, null);
+  assert.equal(shoeMemoryAdviceProfile.size, '42');
+
+  const inferredShoeAdviceProfile = sessions.buildTextProfile(
+    '有什么适合男生通勤穿的鞋吗',
+    ['有什么适合男生通勤穿的鞋吗'],
+    shoeMemory,
+  );
+  assert.equal(inferredShoeAdviceProfile.category, 'shoe');
+  assert.equal(inferredShoeAdviceProfile.brand, null);
+  assert.equal(inferredShoeAdviceProfile.size, '42');
+
+  const explicitShoeBrandProfile = sessions.buildTextProfile(
+    '我想买耐克跑鞋',
+    ['我想买耐克跑鞋'],
+    shoeMemory,
+    'shoe',
+  );
+  assert.equal(explicitShoeBrandProfile.brand, 'Nike');
+
+  const laptopTextProfile = sessions.buildTextProfile(
+    '我想买台笔记本电脑',
+    ['我想买台笔记本电脑'],
+    shoeMemory,
+    'computer',
+  );
+  assert.equal(laptopTextProfile.category, 'computer');
+  assert.equal(laptopTextProfile.brand, null);
+  assert.equal(laptopTextProfile.size, null);
+  const studentComputerAdvice =
+    await sessions.buildInitialConversationAssistantMessage({
+      message: '有什么适合学生用的电脑吗',
+      profile: laptopTextProfile,
+      userId: null,
+      category: 'computer',
+    });
+  assert.match(studentComputerAdvice, /学生用电脑|笔记本电脑/);
+  assert.match(studentComputerAdvice, /预算|续航|性能/);
+  assert.doesNotMatch(studentComputerAdvice, /选鞋|鞋|脚感|跑鞋|板鞋/);
+  assert.equal(
+    sessions.buildDefaultFilterFromMemory(shoeMemory, 'computer').brand,
+    undefined,
+  );
+  const laptopInitialSearchMessage =
+    sessions.buildInitialTextSearchAssistantMessage({
+      message: '我想买台笔记本电脑',
+      candidates: [makeCandidate('MacBook Pro 14')],
+      fallback: null,
+      effectiveFilter: { categoryScope: 'computer' },
+    });
+  assert.match(laptopInitialSearchMessage, /已为您搜索 笔记本电脑/);
+  assert.doesNotMatch(laptopInitialSearchMessage, /鞋款/);
+  for (const [message, category] of [
+    ['我想买个手机', 'phone'],
+    ['帮我找蓝牙耳机', 'headphones'],
+    ['搜索相机', 'camera'],
+    ['买个鼠标', 'mouse'],
+  ] as const) {
+    const categoryMessage = sessions.buildInitialTextSearchAssistantMessage({
+      message,
+      candidates: [makeCandidate(`${category} candidate`)],
+      fallback: null,
+      effectiveFilter: { categoryScope: category },
+    });
+    assert.doesNotMatch(categoryMessage, /鞋款/);
+    assert.equal(sessions.buildTextProfile(message, [message], shoeMemory).category, category);
+  }
 
   const badAdviceModel = {
     parseConversationTurn: async () => ({
@@ -205,6 +371,29 @@ async function main() {
     }),
   );
   assert.match(maleAdvice.assistantMessage, /男生通勤/);
+  const computerAdvice = await adviceAdapter.parseTurn(
+    makeInput('有什么适合学生用的电脑吗', {
+      productProfile: {
+        category: 'computer',
+        brand: null,
+        modelLine: null,
+        colorFamily: null,
+        colorway: null,
+        shoeType: null,
+        size: null,
+        color: null,
+        styleTags: [],
+        sceneTags: [],
+        keywords: ['有什么适合学生用的电脑吗'],
+        confidence: 0.62,
+        raw: {},
+      },
+      effectiveFilter: { sortRule: 'relevance_desc', categoryScope: 'computer' },
+    }),
+  );
+  assert.equal(computerAdvice.intent, 'shopping_advice');
+  assert.match(computerAdvice.assistantMessage, /学生用电脑|笔记本电脑/);
+  assert.doesNotMatch(computerAdvice.assistantMessage, /选鞋|脚感|跑鞋|板鞋/);
 
   const throwingModel = {
     parseConversationTurn: async () => {
@@ -219,6 +408,12 @@ async function main() {
   );
   assert.equal(directSearch.intent, 'refine_filter');
   assert.equal(directSearch.filterPatch.brand, 'Nike');
+  const laptopDirectSearch = await fallbackAdapter.parseTurn(
+    makeInput('我想买台笔记本电脑'),
+  );
+  assert.equal(laptopDirectSearch.intent, 'refine_filter');
+  const phoneDirectSearch = await fallbackAdapter.parseTurn(makeInput('我想买个手机'));
+  assert.equal(phoneDirectSearch.intent, 'refine_filter');
 
   const priceFilter = await fallbackAdapter.parseTurn(
     makeInput('只看500元以下的'),
@@ -240,6 +435,12 @@ async function main() {
   const xianyuExcludeFilter = await fallbackAdapter.parseTurn(makeInput('不看咸鱼'));
   assert.equal(xianyuExcludeFilter.intent, 'refine_filter');
   assert.deepEqual(xianyuExcludeFilter.filterPatch.platformsExclude, ['xianyu']);
+
+  const secondHandExcludeFilter = await fallbackAdapter.parseTurn(
+    makeInput('不要二手的'),
+  );
+  assert.equal(secondHandExcludeFilter.intent, 'refine_filter');
+  assert.deepEqual(secondHandExcludeFilter.filterPatch.platformsExclude, ['xianyu']);
 
   const dewuAliasFilter = await fallbackAdapter.parseTurn(makeInput('只看毒app'));
   assert.deepEqual(dewuAliasFilter.filterPatch.platformsInclude, ['dewu']);
@@ -456,6 +657,65 @@ async function main() {
   );
   assert.equal(staleOfferAcknowledgement.intent, 'general_chat');
 
+  const memoryBrandProfile = {
+    category: 'shoe',
+    brand: 'Nike',
+    modelLine: null,
+    colorFamily: null,
+    colorway: null,
+    shoeType: null,
+    size: '42',
+    color: null,
+    styleTags: [],
+    sceneTags: [],
+    keywords: ['有什么适合男生通勤穿的鞋？'],
+    confidence: 0.62,
+    raw: {
+      source: 'text_query',
+      initialConversationOnly: true,
+      preferredBrands: ['Nike'],
+    },
+  };
+  const inheritedMemoryBrandProfile = turns.buildTurnSearchProfile(
+    memoryBrandProfile,
+    '有什么适合男生通勤穿的鞋？ 好的',
+    { sortRule: 'relevance_desc', categoryScope: 'shoe' },
+  );
+  assert.equal(inheritedMemoryBrandProfile.brand, null);
+
+  const inferredShoeTurnProfile = turns.buildTurnSearchProfile(
+    {
+      category: 'general',
+      brand: null,
+      modelLine: null,
+      colorFamily: null,
+      colorway: null,
+      shoeType: null,
+      size: null,
+      color: null,
+      styleTags: [],
+      sceneTags: [],
+      keywords: ['有什么适合男生通勤穿的鞋吗'],
+      confidence: 0.62,
+      raw: {
+        source: 'text_query',
+        initialConversationOnly: true,
+      },
+    },
+    '有什么适合男生通勤穿的鞋吗 好的',
+    { sortRule: 'relevance_desc' },
+  );
+  assert.equal(inferredShoeTurnProfile.category, 'shoe');
+  assert.ok(inferredShoeTurnProfile.keywords.includes('鞋'));
+  assert.equal(inferredShoeTurnProfile.keywords.includes('百货'), false);
+
+  const explicitTurnBrandProfile = turns.buildTurnSearchProfile(
+    memoryBrandProfile,
+    '我想买耐克跑鞋',
+    { sortRule: 'relevance_desc', categoryScope: 'shoe' },
+  );
+  assert.equal(explicitTurnBrandProfile.brand, 'Nike');
+
   assert.equal(
     turns.isSnapshotOnlySortTurn({
       filterPatch: { sortRule: 'relevance_desc' },
@@ -510,10 +770,84 @@ async function main() {
     },
     candidates,
     fallback: null,
-    effectiveFilter: { brand: 'Nike', sortRule: 'price_asc' },
+    effectiveFilter: { brand: 'Nike', sortRule: 'price_asc', categoryScope: 'shoe' },
   });
   assert.match(postSearch, /已为您搜索 Nike 相关鞋款/);
   assert.match(postSearch, /找到 2 个结果/);
+  const postLaptopSearch = turns.buildPostSearchAssistantMessage({
+    message: '我想买台笔记本电脑',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: {},
+    },
+    candidates: [makeCandidate('MacBook Pro 14')],
+    fallback: null,
+    effectiveFilter: { categoryScope: 'computer' },
+  });
+  assert.match(postLaptopSearch, /已为您搜索 笔记本电脑/);
+  assert.doesNotMatch(postLaptopSearch, /鞋款/);
+  const postLaptopBrandFilter = turns.buildPostSearchAssistantMessage({
+    message: '只看 Apple',
+    parsedTurn: {
+      ...baseParsedTurn,
+      intent: 'refine_filter',
+      filterPatch: { brand: 'Apple' },
+    },
+    candidates: [makeCandidate('MacBook Air')],
+    fallback: null,
+    effectiveFilter: { categoryScope: 'computer', brand: 'Apple' },
+  });
+  assert.match(postLaptopBrandFilter, /Apple 相关电脑/);
+  assert.doesNotMatch(postLaptopBrandFilter, /鞋款/);
+  const switchedLaptopProfile = turns.buildTurnSearchProfile(
+    {
+      category: 'shoe',
+      brand: 'Nike',
+      modelLine: null,
+      colorFamily: null,
+      colorway: null,
+      shoeType: null,
+      size: '42',
+      color: null,
+      styleTags: [],
+      sceneTags: [],
+      keywords: ['Nike', '鞋'],
+      confidence: 0.8,
+      raw: {},
+    },
+    '换成笔记本电脑',
+    { categoryScope: 'computer', brand: 'Nike', size: '42' },
+  );
+  assert.equal(switchedLaptopProfile.category, 'computer');
+  assert.equal(switchedLaptopProfile.brand, null);
+  assert.equal(switchedLaptopProfile.size, null);
+  assert.ok(switchedLaptopProfile.keywords.includes('电脑'));
+  assert.equal(switchedLaptopProfile.keywords.includes('鞋'), false);
+  const switchedPhoneProfile = turns.buildTurnSearchProfile(
+    {
+      category: 'shoe',
+      brand: 'Nike',
+      modelLine: null,
+      colorFamily: null,
+      colorway: null,
+      shoeType: null,
+      size: '42',
+      color: null,
+      styleTags: [],
+      sceneTags: [],
+      keywords: ['Nike', '鞋'],
+      confidence: 0.8,
+      raw: {},
+    },
+    '换成手机',
+    { categoryScope: 'phone', brand: 'Nike', size: '42' },
+  );
+  assert.equal(switchedPhoneProfile.category, 'phone');
+  assert.equal(switchedPhoneProfile.brand, null);
+  assert.equal(switchedPhoneProfile.size, null);
+  assert.ok(switchedPhoneProfile.keywords.includes('手机'));
+  assert.equal(switchedPhoneProfile.keywords.includes('鞋'), false);
 
   const postPriceFilter = turns.buildPostSearchAssistantMessage({
     message: '只看500元以下的',
@@ -609,6 +943,44 @@ async function main() {
     ],
   });
   assert.equal(explicitGenderContext.derived.shoppingGender, 'female');
+
+  const memoryContextService = new (UserMemoryContextService as never as new (
+    prisma: unknown,
+    contextAdapter: unknown,
+  ) => {
+    getDefaultFilter(userId: string, category?: string): Promise<Record<string, unknown>>;
+  })(
+    {
+      userProfileBlock: {
+        findMany: async () => [
+          {
+            id: 'block_3',
+            blockType: 'size_profile',
+            scope: 'shoe',
+            payloadJson: JSON.stringify({ shoeSize: '42' }),
+            sensitivity: 'normal',
+            schemaVersion: 'v1',
+          },
+          {
+            id: 'block_4',
+            blockType: 'brand_store_preferences',
+            scope: 'global',
+            payloadJson: JSON.stringify({ favoriteBrands: ['Nike'] }),
+            sensitivity: 'normal',
+            schemaVersion: 'v1',
+          },
+        ],
+      },
+    },
+    memoryAdapter,
+  );
+  assert.equal((await memoryContextService.getDefaultFilter('user_smoke', 'shoe')).size, '42');
+  const computerDefaultFilter = await memoryContextService.getDefaultFilter(
+    'user_smoke',
+    'computer',
+  );
+  assert.equal(computerDefaultFilter.size, undefined);
+  assert.equal(computerDefaultFilter.brand, undefined);
 }
 
 main().catch((error) => {

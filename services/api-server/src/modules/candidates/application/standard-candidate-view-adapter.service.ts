@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { CandidateItem } from '@prisma/client';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 import { fromJson } from '../../../common/utils/json';
 import { parsePlatformProductReference } from '../../product-pool/application/platform-product-reference';
 import { CandidateViewAdapter } from './candidate-view-adapter.interface';
@@ -109,7 +110,14 @@ export class StandardCandidateViewAdapterService implements CandidateViewAdapter
     };
   }
 
-  buildRequiredInfoView() {
+  buildRequiredInfoView(appliedFilter: Record<string, unknown>) {
+    const category = normalizeProductCategory(appliedFilter.categoryScope, 'general');
+    if (category !== 'shoe') {
+      return {
+        category,
+        fields: [],
+      };
+    }
     return {
       category: 'shoe',
       fields: [

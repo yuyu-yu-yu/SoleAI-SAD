@@ -2,6 +2,7 @@ import { BadRequestException, Body, Controller, Inject, Post } from '@nestjs/com
 import { ok } from '../../../common/dto/api-response.dto';
 import { SEARCH_PROVIDER, SearchProvider } from '../../../adapters/search-provider/search-provider.interface';
 import { SearchShoesDto } from '../dto/search-shoes.dto';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 
 @Controller('api/v1/search')
 export class SearchController {
@@ -21,9 +22,16 @@ export class SearchController {
       throw new BadRequestException('SEARCH_KEYWORDS_REQUIRED');
     }
 
+    const filters = dto.filters ?? {};
+    const category = normalizeProductCategory(
+      dto.categoryHint ?? filters.categoryScope ?? keywords.join(' '),
+    );
     const candidates = await this.searchProvider.searchShoes({
       keywords,
-      filters: dto.filters ?? {},
+      filters: {
+        ...filters,
+        categoryScope: filters.categoryScope ?? category,
+      },
     });
 
     return ok({

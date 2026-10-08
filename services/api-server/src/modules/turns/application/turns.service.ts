@@ -10,8 +10,17 @@ import { createHash } from "crypto";
 import { CandidateItem } from "@prisma/client";
 import { PrismaService } from "../../../persistence/prisma/prisma.service";
 import { createId } from "../../../common/utils/id";
-import { fromJson, toJsonString } from "../../../common/utils/json";
-import { normalizeProductCategory } from "../../../common/catalog/product-categories";
+import {
+  fromJson,
+  toJsonArrayString,
+  toJsonString,
+} from "../../../common/utils/json";
+import {
+  getProductCategoryDefinition,
+  normalizeProductCategory,
+  normalizeProductCategoryOrNull,
+  productCategoryKeywords,
+} from "../../../common/catalog/product-categories";
 import {
   displayPlatformLabel,
   extractMentionedPlatforms,
@@ -277,6 +286,11 @@ export class TurnsService {
       if (snapshotRefineResult) return snapshotRefineResult;
     }
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
+    this.applyCategoryChangeToFilter(
+      filterMerge.effectiveFilter,
+      searchRequestMessage,
+      profile,
+    );
     const searchProfile = this.buildTurnSearchProfile(
       profile,
       searchRequestMessage,
@@ -287,9 +301,13 @@ export class TurnsService {
       keywords,
       searchProfile,
     );
-    filterMerge.effectiveFilter.categoryScope ??= searchProfile.category;
-    const existingQueryEmbedding =
-      this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess);
+    filterMerge.effectiveFilter.categoryScope = searchProfile.category;
+    Object.assign(filterMerge.rawJson, filterMerge.effectiveFilter);
+    const canReuseExistingQueryEmbedding =
+      !profile || normalizeProductCategory(profile.category) === searchProfile.category;
+    const existingQueryEmbedding = canReuseExistingQueryEmbedding
+      ? this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess)
+      : [];
     const generatedQueryEmbedding =
       existingQueryEmbedding.length > 0
         ? []
@@ -323,7 +341,9 @@ export class TurnsService {
       assistantMessage,
     };
     const candidateSnapshotId = createId("cand_snap");
-    let preprocessSnapshotId = latestPreprocess?.id ?? null;
+    let preprocessSnapshotId = canReuseExistingQueryEmbedding
+      ? (latestPreprocess?.id ?? null)
+      : null;
 
     await this.prisma.$transaction(async (tx) => {
       if (!preprocessSnapshotId && queryEmbedding.length > 0) {
@@ -425,7 +445,47 @@ export class TurnsService {
           currentTurnIndex: nextTurnIndex,
           status: fallback ? "degraded_ready" : "ready",
           stage: "candidate_ready",
+          categoryHint: searchProfile.category,
           degraded: fallback !== null,
+        },
+      });
+      await tx.productProfileSnapshot.upsert({
+        where: { sessionId },
+        create: {
+          id: createId("profile_snap"),
+          sessionId,
+          category: searchProfile.category,
+          brand: searchProfile.brand,
+          size: searchProfile.size,
+          color: searchProfile.color,
+          keywordsJson: toJsonArrayString(searchProfile.keywords),
+          styleTagsJson: toJsonArrayString(searchProfile.styleTags),
+          sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
+          confidence: searchProfile.confidence,
+          rawJson: toJsonString({
+            ...searchProfile.raw,
+            modelLine: searchProfile.modelLine ?? null,
+            colorFamily: searchProfile.colorFamily ?? null,
+            colorway: searchProfile.colorway ?? null,
+            shoeType: searchProfile.shoeType ?? null,
+          }),
+        },
+        update: {
+          category: searchProfile.category,
+          brand: searchProfile.brand,
+          size: searchProfile.size,
+          color: searchProfile.color,
+          keywordsJson: toJsonArrayString(searchProfile.keywords),
+          styleTagsJson: toJsonArrayString(searchProfile.styleTags),
+          sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
+          confidence: searchProfile.confidence,
+          rawJson: toJsonString({
+            ...searchProfile.raw,
+            modelLine: searchProfile.modelLine ?? null,
+            colorFamily: searchProfile.colorFamily ?? null,
+            colorway: searchProfile.colorway ?? null,
+            shoeType: searchProfile.shoeType ?? null,
+          }),
         },
       });
 
@@ -1390,8 +1450,10 @@ export class TurnsService {
 
   private isProductSearchRequest(message: string) {
     if (this.isAdviceFirstQuestion(message)) return false;
-    return /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐一双|推荐.*鞋|买一双|只看|仅看|筛选).*(?:鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士|淘宝|天猫|京东|得物|拼多多)|(?:男鞋|女鞋|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoes)|(?:Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士).*(?:预算|以内|以下|有货|现货|只看|鞋)/i.test(
-      message,
+    return (
+      /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐|买一双|买一台|买台|买个|只看|仅看|筛选)/i.test(
+        message,
+      ) && this.hasProductSearchSignal(message)
     );
   }
 
@@ -1408,7 +1470,7 @@ export class TurnsService {
   }
 
   private isExplicitFilterRequest(message: string) {
-    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|闲鱼|咸鱼|排除|不要|不看|去掉|改成|换成|想看|看.*鞋|找.*鞋|搜索.*鞋|搜.*鞋|买.*鞋|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
+    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|闲鱼|咸鱼|排除|不要|不看|去掉|改成|换成|想看|看.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|找.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|搜索.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|搜.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|买.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
       message,
     );
   }
@@ -1494,12 +1556,9 @@ export class TurnsService {
   private isDirectProductSearchRequest(message: string): boolean {
     if (this.isAdviceFirstQuestion(message)) return false;
     return (
-      /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|买一双|推荐一双/i.test(
+      /我想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|有没有|买一双|买一台|买台|买个|推荐/i.test(
         message,
-      ) &&
-      /鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|亚瑟士/i.test(
-        message,
-      )
+      ) && this.hasProductSearchSignal(message)
     );
   }
 
@@ -1526,6 +1585,10 @@ export class TurnsService {
     }
 
     const parts: string[] = [];
+    const category = normalizeProductCategory(
+      effectiveFilter.categoryScope,
+      "general",
+    );
     const priceMax = this.toString(
       filterPatch.priceMax ?? effectiveFilter.priceMax,
     );
@@ -1559,9 +1622,20 @@ export class TurnsService {
     const color = this.toString(filterPatch.color ?? effectiveFilter.color);
     if (color) parts.push(`只看${this.displayColor(color)}的结果`);
     const size = this.toString(filterPatch.size ?? effectiveFilter.size);
-    if (size) parts.push(`只看 ${size} 码的结果`);
+    if (size) {
+      parts.push(
+        category === "shoe" ? `只看 ${size} 码的结果` : `只看 ${size} 尺寸/规格的结果`,
+      );
+    }
     const brand = this.toString(filterPatch.brand ?? effectiveFilter.brand);
-    if (brand) parts.push(`只看 ${brand} 相关鞋款`);
+    if (brand) {
+      const label = getProductCategoryDefinition(category).labelZh;
+      parts.push(
+        category === "shoe"
+          ? `只看 ${brand} 相关鞋款`
+          : `只看 ${brand} 相关${category === "general" ? "商品" : label}`,
+      );
+    }
     if (filterPatch.shopType === "flagship" || effectiveFilter.shopType === "flagship") {
       parts.push("优先旗舰店结果");
     }
@@ -1580,14 +1654,26 @@ export class TurnsService {
   }
 
   private buildSearchSubject(message: string, filter: Record<string, unknown>) {
+    const category = normalizeProductCategory(
+      filter.categoryScope ?? message,
+      "general",
+    );
     const brand = this.extractBrand(message) ?? this.toString(filter.brand);
-    if (brand) return `${brand} 相关鞋款`;
-    if (/篮球鞋|basketball/i.test(message)) return "篮球鞋";
-    if (/跑鞋|跑步|running/i.test(message)) return "跑步鞋";
-    if (/板鞋|skate/i.test(message)) return "板鞋";
-    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return "休闲通勤鞋";
-    if (/鞋|shoe|sneaker/i.test(message)) return "相关鞋款";
-    return "相关商品";
+    if (category === "shoe") {
+      if (brand) return `${brand} 相关鞋款`;
+      if (/篮球鞋|basketball/i.test(message)) return "篮球鞋";
+      if (/跑鞋|跑步|running/i.test(message)) return "跑步鞋";
+      if (/板鞋|skate/i.test(message)) return "板鞋";
+      if (/休闲|通勤|日常|casual|lifestyle/i.test(message))
+        return "休闲通勤鞋";
+      return "相关鞋款";
+    }
+    if (/笔记本电脑|笔记本|laptop|notebook/i.test(message)) {
+      return brand ? `${brand} 笔记本电脑` : "笔记本电脑";
+    }
+    const label = getProductCategoryDefinition(category).labelZh;
+    if (category === "general") return brand ? `${brand} 相关商品` : "相关商品";
+    return brand ? `${brand} ${label}` : `${label}商品`;
   }
 
   private displayPlatform(platform: string) {
@@ -1618,44 +1704,62 @@ export class TurnsService {
     message: string,
     effectiveFilter: Record<string, unknown>,
   ): ProductProfileResult {
-    const brand =
-      this.extractBrand(message) ??
-      this.toString(effectiveFilter.brand) ??
-      baseProfile?.brand ??
-      null;
+    const mentionedCategory = normalizeProductCategoryOrNull(message);
+    const category = normalizeProductCategory(
+      mentionedCategory ??
+        this.toString(effectiveFilter.categoryScope) ??
+        baseProfile?.category,
+      "general",
+    );
+    const sameBaseCategory =
+      !baseProfile || normalizeProductCategory(baseProfile.category) === category;
+    const canUseShoeState = category === "shoe";
+    const explicitBrand = this.extractBrand(message);
+    const filterBrand = canUseShoeState
+      ? this.toString(effectiveFilter.brand)
+      : null;
+    const baseBrand =
+      sameBaseCategory && this.shouldInheritBaseProfileBrand(baseProfile)
+        ? (baseProfile?.brand ?? null)
+        : null;
+    const brand = explicitBrand ?? filterBrand ?? baseBrand ?? null;
     const color =
       this.extractColor(message) ??
-      this.toString(effectiveFilter.color) ??
-      baseProfile?.colorFamily ??
-      baseProfile?.color ??
+      (sameBaseCategory ? this.toString(effectiveFilter.color) : null) ??
+      (sameBaseCategory ? baseProfile?.colorFamily : null) ??
+      (sameBaseCategory ? baseProfile?.color : null) ??
       null;
     const size =
-      this.extractShoeSize(message) ??
-      this.toString(effectiveFilter.size) ??
-      baseProfile?.size ??
+      (canUseShoeState ? this.extractShoeSize(message) : null) ??
+      (canUseShoeState ? this.toString(effectiveFilter.size) : null) ??
+      (canUseShoeState && sameBaseCategory ? baseProfile?.size : null) ??
       null;
     const shoeType =
-      this.extractShoeType(message) ?? baseProfile?.shoeType ?? null;
-    const category = normalizeProductCategory(baseProfile?.category, "shoe");
+      canUseShoeState
+        ? this.extractShoeType(message) ??
+          (sameBaseCategory ? baseProfile?.shoeType : null) ??
+          null
+        : null;
     const gender = this.extractGender(message);
 
     return {
       category,
       brand,
-      modelLine: baseProfile?.modelLine ?? null,
+      modelLine: sameBaseCategory ? (baseProfile?.modelLine ?? null) : null,
       colorFamily: color,
-      colorway: baseProfile?.colorway ?? null,
+      colorway: sameBaseCategory ? (baseProfile?.colorway ?? null) : null,
       shoeType,
       size,
       color,
-      styleTags: baseProfile?.styleTags ?? [],
+      styleTags: sameBaseCategory ? (baseProfile?.styleTags ?? []) : [],
       sceneTags: [
-        ...(baseProfile?.sceneTags ?? []),
-        ...(shoeType ? [shoeType] : []),
-        ...(gender ? [gender] : []),
+        ...(sameBaseCategory ? (baseProfile?.sceneTags ?? []) : []),
+        ...(category === "shoe" && shoeType ? [shoeType] : []),
+        ...(category === "shoe" && gender ? [gender] : []),
       ].filter((item, index, items) => items.indexOf(item) === index),
-      keywords: this.buildTurnKeywords(message, baseProfile?.keywords ?? [], {
+      keywords: this.buildTurnKeywords(message, sameBaseCategory ? (baseProfile?.keywords ?? []) : [], {
         brand,
+        category,
         colorFamily: color,
         color,
         shoeType,
@@ -1664,7 +1768,7 @@ export class TurnsService {
       }),
       confidence: Math.max(baseProfile?.confidence ?? 0, 0.68),
       raw: {
-        ...(baseProfile?.raw ?? {}),
+        ...(sameBaseCategory ? (baseProfile?.raw ?? {}) : {}),
         source: "turn_text_query",
         latestUserMessage: message,
         gender,
@@ -1693,9 +1797,9 @@ export class TurnsService {
       profile.color,
       profile.shoeType,
       profile.size ? `${profile.size}码` : null,
-      gender === "male" ? "男鞋" : null,
-      gender === "female" ? "女鞋" : null,
-      "鞋",
+      profile.category === "shoe" && gender === "male" ? "男鞋" : null,
+      profile.category === "shoe" && gender === "female" ? "女鞋" : null,
+      ...productCategoryKeywords(profile.category),
     ]
       .filter(
         (item): item is string =>
@@ -1706,8 +1810,46 @@ export class TurnsService {
       .slice(0, 16);
   }
 
+  private shouldInheritBaseProfileBrand(
+    baseProfile: ProductProfileResult | null,
+  ) {
+    if (!baseProfile?.brand) return false;
+    const raw = this.asRecord(baseProfile.raw);
+    if (raw.brandSource === "user_memory") return false;
+    if (raw.initialConversationOnly === true && raw.source === "text_query") {
+      return false;
+    }
+    return true;
+  }
+
   private extractBrand(message: string) {
     return extractBrandHeuristic(message);
+  }
+
+  private applyCategoryChangeToFilter(
+    filter: Record<string, unknown>,
+    message: string,
+    baseProfile: ProductProfileResult | null,
+  ) {
+    const mentionedCategory = normalizeProductCategoryOrNull(message);
+    if (!mentionedCategory) return;
+    const previousCategory = normalizeProductCategory(
+      filter.categoryScope ?? baseProfile?.category,
+      mentionedCategory,
+    );
+    filter.categoryScope = mentionedCategory;
+    if (mentionedCategory === previousCategory) return;
+    filter.brand = null;
+    filter.size = null;
+  }
+
+  private hasProductSearchSignal(message: string) {
+    return (
+      normalizeProductCategoryOrNull(message) !== null ||
+      /商品|产品|数码|电子产品|淘宝|天猫|京东|得物|拼多多|抖音|旗舰店|官方店|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|ASICS|Asics|亚瑟士/i.test(
+        message,
+      )
+    );
   }
 
   private extractColor(message: string) {

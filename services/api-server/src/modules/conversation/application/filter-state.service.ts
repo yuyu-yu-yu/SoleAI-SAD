@@ -10,6 +10,7 @@ import {
   normalizePlatformFilterValues,
   normalizePlatformKey,
 } from "../../../common/platforms/platform-normalization";
+import { normalizeProductCategoryOrNull } from "../../../common/catalog/product-categories";
 
 export interface EffectiveFilterState {
   [key: string]: unknown;
@@ -28,6 +29,7 @@ export interface EffectiveFilterState {
   color: string | null;
   brand: string | null;
   size: string | null;
+  categoryScope: string | null;
   searchPipelineMode: ProductSearchPipelineMode;
 }
 
@@ -60,6 +62,7 @@ const ALLOWED_PATCH_FIELDS = new Set([
   "brand",
   "size",
   "platform",
+  "categoryScope",
   "searchPipelineMode",
 ]);
 
@@ -90,6 +93,7 @@ export class FilterStateService {
       color: null,
       brand: null,
       size: null,
+      categoryScope: null,
       searchPipelineMode: "current_ann_then_refine",
     };
   }
@@ -216,6 +220,7 @@ export class FilterStateService {
       color: this.toNullableString(value.color),
       brand: this.toNullableString(value.brand),
       size: this.toNullableString(value.size),
+      categoryScope: normalizeProductCategoryOrNull(value.categoryScope),
       searchPipelineMode:
         this.toSearchPipelineMode(value.searchPipelineMode) ??
         defaults.searchPipelineMode,
@@ -314,6 +319,15 @@ export class FilterStateService {
         return;
       }
       state.searchPipelineMode = mode;
+      return;
+    }
+    if (field === "categoryScope") {
+      const category = normalizeProductCategoryOrNull(value);
+      if (!category) {
+        droppedFields.push(field);
+        return;
+      }
+      state.categoryScope = category;
       return;
     }
     if (

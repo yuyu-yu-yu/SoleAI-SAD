@@ -80,7 +80,7 @@ class ShoppingApiClient {
     final body = <String, dynamic>{
       'assetId': assetId,
       'entrySource': 'android_app',
-      'categoryHint': 'shoe',
+      'categoryHint': 'general',
       if (filters != null && filters.isNotEmpty) 'filters': filters,
       if (initialSubjectSelection != null)
         'initialSubjectSelection': initialSubjectSelection.toJson(
@@ -98,7 +98,6 @@ class ShoppingApiClient {
     final data = await _postJson('/api/v1/sessions/text', {
       'message': message,
       'entrySource': 'android_app',
-      'categoryHint': 'shoe',
       if (filters != null && filters.isNotEmpty) 'filters': filters,
     });
     return CreateSessionResponse.fromJson(data);

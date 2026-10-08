@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
+import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 import {
   USER_MEMORY_CONTEXT_ADAPTER,
   UserMemoryContextAdapter,
@@ -51,6 +52,7 @@ export class UserMemoryContextService {
   }
 
   async getDefaultFilter(userId: string, category = 'shoe') {
+    const normalizedCategory = normalizeProductCategory(category, 'general');
     const context = await this.getContext(userId, category);
     const filter: Record<string, unknown> = {
       platformsExclude: context.derived.excludedPlatforms.map((platform) =>
@@ -63,13 +65,10 @@ export class UserMemoryContextService {
     if (preferredPlatforms.length > 0) {
       filter.platformsInclude = [...new Set(preferredPlatforms)];
     }
-    if (context.derived.favoriteBrands.length === 1) {
-      filter.brand = context.derived.favoriteBrands[0];
-    }
     if (context.derived.preferredColors.length === 1) {
       filter.color = context.derived.preferredColors[0];
     }
-    if (context.derived.shoeSize) {
+    if (normalizedCategory === 'shoe' && context.derived.shoeSize) {
       filter.size = context.derived.shoeSize;
     }
     return filter;

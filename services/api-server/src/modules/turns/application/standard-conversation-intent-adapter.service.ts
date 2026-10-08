@@ -9,6 +9,11 @@ import {
 import {
   displayPlatformLabel,
 } from "../../../common/platforms/platform-normalization";
+import {
+  getProductCategoryDefinition,
+  normalizeProductCategory,
+  normalizeProductCategoryOrNull,
+} from "../../../common/catalog/product-categories";
 import { extractShoppingFilterPatch } from "../../../common/shopping/shopping-filter-heuristics";
 import { ConversationIntentAdapter } from "./conversation-intent-adapter.interface";
 
@@ -343,7 +348,7 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   }
 
   private isExplicitFilterRequest(message: string) {
-    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|闲鱼|咸鱼|排除|不要|不看|去掉|改成|换成|想看|看.*鞋|找.*鞋|搜索.*鞋|搜.*鞋|买.*鞋|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
+    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|闲鱼|咸鱼|排除|不要|不看|去掉|改成|换成|想看|看.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|找.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|搜索.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|搜.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|买.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
       message,
     );
   }
@@ -351,8 +356,19 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   private isProductSearchRequest(message: string) {
     if (this.isGeneralChat(message)) return false;
     if (this.isAdviceFirstQuestion(message)) return false;
-    return /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐一双|推荐.*鞋|买一双|只看|仅看|筛选).*(?:鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士|淘宝|天猫|京东|得物|拼多多)|(?:男鞋|女鞋|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoes)|(?:Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士).*(?:预算|以内|以下|有货|现货|只看|鞋)/i.test(
-      message,
+    return (
+      /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐|买一双|买一台|买台|买个|只看|仅看|筛选)/i.test(
+        message,
+      ) && this.hasProductSearchSignal(message)
+    );
+  }
+
+  private hasProductSearchSignal(message: string) {
+    return (
+      normalizeProductCategoryOrNull(message) !== null ||
+      /商品|产品|数码|电子产品|淘宝|天猫|京东|得物|拼多多|抖音|旗舰店|官方店|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士/i.test(
+        message,
+      )
     );
   }
 
@@ -423,8 +439,7 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     }
     if (intent === "shopping_advice") {
       return this.buildShoppingAdviceFallback(
-        input.latestUserMessage,
-        input.userMemoryContext,
+        input,
       );
     }
     if (intent === "compare_candidates") {
@@ -461,11 +476,16 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     );
   }
 
-  private buildShoppingAdviceFallback(
-    message: string,
-    userMemoryContext?: Record<string, unknown> | null,
-  ): string {
-    const gender = this.extractShoppingGender(message, userMemoryContext);
+  private buildShoppingAdviceFallback(input: ConversationTurnParseInput): string {
+    const message = input.latestUserMessage;
+    const category = normalizeProductCategory(
+      input.effectiveFilter.categoryScope ?? input.productProfile?.category ?? message,
+      "general",
+    );
+    if (category !== "shoe") {
+      return this.buildCategoryAdviceFallback(message, category);
+    }
+    const gender = this.extractShoppingGender(message, input.userMemoryContext);
     const genderPrefix =
       gender === "male" ? "男生" : gender === "female" ? "女生" : "";
 
@@ -497,6 +517,25 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     }
 
     return "选鞋我会先看使用场景、预算、脚感需求和搭配风格。走路多优先缓震和支撑，想百搭优先低调配色，运动场景再按跑步、篮球或训练细分。需要我按这个方向帮你搜一批具体款吗？";
+  }
+
+  private buildCategoryAdviceFallback(message: string, category: string) {
+    if (category === "computer") {
+      const student = /学生|上课|学习|校园|大学|高中/i.test(message);
+      if (/笔记本|laptop|notebook|便携/i.test(message) || student) {
+        const subject = student ? "学生用电脑" : "笔记本电脑";
+        return `${subject}我会先看预算、便携性、续航、性能和售后。上课和宿舍两头带建议优先轻薄本或全能本，至少 16GB 内存和 512GB 固态；如果要剪视频、建模或游戏，再看独显和散热。需要我按这个方向帮你搜索具体型号吗？`;
+      }
+      return "选电脑我会先看预算、用途、便携性、性能、屏幕和售后。办公学习优先轻薄本，创作和游戏再看独显、散热和扩展能力。需要我按这个方向帮你搜索具体型号吗？";
+    }
+    if (category === "phone") {
+      return "选手机我会先看预算、系统偏好、续航、拍照、性能和存储。日常使用优先续航和手感，游戏或拍照再分别看芯片、散热和影像配置。需要我按这个方向帮你搜索具体机型吗？";
+    }
+    if (category === "headphones") {
+      return "选耳机我会先看佩戴方式、降噪、音质、通话和续航。通勤优先主动降噪和佩戴稳定，运动场景重点看防水和不易掉。需要我按这个方向帮你搜索具体型号吗？";
+    }
+    const label = getProductCategoryDefinition(category).labelZh;
+    return `选${label}我会先看使用场景、预算、核心参数和售后，再按你的偏好缩小范围。需要我按这个方向帮你搜索具体商品吗？`;
   }
 
   private extractShoppingGender(

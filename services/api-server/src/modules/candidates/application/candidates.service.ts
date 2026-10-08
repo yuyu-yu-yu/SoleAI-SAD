@@ -80,13 +80,14 @@ export class CandidatesService {
       ),
     );
     const cursor = await this.candidateCursorAdapter.findActive(snapshot.id);
+    const appliedFilter = this.candidateViewAdapter.buildAppliedFilterView(
+      snapshot.appliedFilterJson,
+    );
 
     return {
       candidateSnapshotId: snapshot.id,
       degraded: snapshot.degraded,
-      appliedFilter: this.candidateViewAdapter.buildAppliedFilterView(
-        snapshot.appliedFilterJson,
-      ),
+      appliedFilter,
       fallback: snapshot.degraded
         ? this.candidateViewAdapter.buildFallbackView(
             fallbackSnapshot?.payloadJson ?? null,
@@ -99,7 +100,7 @@ export class CandidatesService {
       searchProgress: this.candidateViewAdapter.buildSearchProgress(
         items as Array<{ platformName: string; candidateItemId: string }>,
       ),
-      requiredInfo: this.candidateViewAdapter.buildRequiredInfoView(),
+      requiredInfo: this.candidateViewAdapter.buildRequiredInfoView(appliedFilter),
       items,
     };
   }

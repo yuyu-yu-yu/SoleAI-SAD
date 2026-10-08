@@ -316,7 +316,10 @@ export function normalizeProductCategoryOrNull(
   if (exact) return exact;
 
   for (const [alias, category] of CATEGORY_ALIAS_LOOKUP.entries()) {
-    if (alias.length >= 2 && token.includes(alias)) {
+    if (
+      (alias.length >= 2 || isSingleCjkCategoryAlias(alias)) &&
+      token.includes(alias)
+    ) {
       return category;
     }
   }
@@ -362,4 +365,8 @@ function normalizeCategoryToken(value: unknown) {
   return typeof value === 'string'
     ? value.trim().toLowerCase().replace(/[\s_-]+/g, '')
     : '';
+}
+
+function isSingleCjkCategoryAlias(token: string) {
+  return token.length === 1 && /[\u3400-\u9fff]/u.test(token);
 }
