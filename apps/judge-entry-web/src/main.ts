@@ -144,6 +144,7 @@ const categoryOptions = [
   ['tablet', 'tablet · 平板'],
   ['keyboard', 'keyboard · 键盘'],
   ['mouse', 'mouse · 鼠标'],
+  ['home_appliance', 'home_appliance · 家电'],
   ['digital_other', 'digital_other · 其他数码'],
 ]
   .map(([value, label]) => `<option value="${value}">${label}</option>`)
