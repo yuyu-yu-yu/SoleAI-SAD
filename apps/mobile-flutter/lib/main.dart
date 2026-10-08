@@ -1722,11 +1722,13 @@ class RemoteRefineResult {
 class TrendOutfitDraft {
   const TrendOutfitDraft({
     required this.trendSummary,
+    required this.outfitAdvice,
     required this.recommendations,
     required this.fallback,
   });
 
   final String trendSummary;
+  final List<String> outfitAdvice;
   final List<TrendOutfitProductDraft> recommendations;
   final bool fallback;
 
@@ -1735,8 +1737,13 @@ class TrendOutfitDraft {
         .map((item) => TrendOutfitProductDraft.fromJson(_softMap(item)))
         .where((item) => item.title.isNotEmpty)
         .toList(growable: false);
+    final outfitAdvice = _jsonList(json['outfitAdvice'])
+        .map((item) => item.toString().trim())
+        .where((item) => item.isNotEmpty)
+        .toList(growable: false);
     return TrendOutfitDraft(
       trendSummary: json['trendSummary']?.toString() ?? '',
+      outfitAdvice: outfitAdvice,
       recommendations: recommendations,
       fallback: json['fallback'] == true,
     );
@@ -9730,6 +9737,8 @@ class FigmaTrendOutfitPanel extends StatelessWidget {
     final recommendations =
         trendOutfit?.recommendations.take(4).toList(growable: false) ??
             const <TrendOutfitProductDraft>[];
+    final outfitAdvice = trendOutfit?.outfitAdvice ?? const <String>[];
+    final visibleAdvice = outfitAdvice.take(4).toList(growable: false);
     if (isLoading && trendOutfit == null) {
       return Container(
         padding: const EdgeInsets.all(18),
@@ -9773,16 +9782,53 @@ class FigmaTrendOutfitPanel extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: const Color(0xFFE6E6E6)),
         ),
-        child: Text(
-          trendOutfit?.trendSummary.isNotEmpty == true
-              ? trendOutfit!.trendSummary
-              : '暂时没有可展示的搭配商品。',
-          style: const TextStyle(
-            color: _SoftCommerceTheme.muted,
-            fontSize: 13,
-            height: 20 / 13,
-            fontWeight: FontWeight.w600,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              trendOutfit?.trendSummary.isNotEmpty == true
+                  ? trendOutfit!.trendSummary
+                  : '本地商品池暂时没有匹配到可直接推荐的搭配商品。',
+              style: const TextStyle(
+                color: _SoftCommerceTheme.muted,
+                fontSize: 13,
+                height: 20 / 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (visibleAdvice.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (var index = 0; index < visibleAdvice.length; index += 1) ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 5,
+                      height: 5,
+                      margin: const EdgeInsets.only(top: 8, right: 8),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF2E8B57),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        visibleAdvice[index],
+                        style: const TextStyle(
+                          color: _SoftCommerceTheme.ink,
+                          fontSize: 13,
+                          height: 20 / 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (index != visibleAdvice.length - 1)
+                  const SizedBox(height: 8),
+              ],
+            ],
+          ],
         ),
       );
     }
