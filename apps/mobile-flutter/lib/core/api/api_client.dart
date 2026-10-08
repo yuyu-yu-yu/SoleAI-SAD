@@ -747,10 +747,16 @@ class BackendProductProfile {
             ? _displayShoeType(typeTag)
             : _displayCategory(typeTag),
     ];
+    final displayTags = tags
+        .where((item) =>
+            item.trim().isNotEmpty && item.trim().toLowerCase() != 'general')
+        .toList(growable: false);
+    final keywordTags = keywords.map(_displayCategory);
     return [
       ...{
-        for (final item in tags)
-          if (item.trim().isNotEmpty) item.trim(),
+        for (final item in displayTags.isEmpty ? keywordTags : displayTags)
+          if (item.trim().isNotEmpty && item.trim().toLowerCase() != 'general')
+            item.trim(),
       },
     ];
   }
@@ -838,6 +844,10 @@ class BackendProductProfile {
       'keyboard': '键盘',
       'mouse': '鼠标',
       'digitalother': '数码产品',
+      'book': '图书',
+      'books': '图书',
+      'storybook': '绘本',
+      'general': '',
     };
     return aliases[token] ?? value.trim();
   }
