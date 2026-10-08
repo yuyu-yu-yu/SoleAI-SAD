@@ -479,6 +479,10 @@ class ShoppingApiClient {
     if (text.contains('最低') || text.contains('低价') || text.contains('便宜')) {
       filters['sortRule'] = 'price_asc';
     }
+    final platformFilter = _extractPlatformFilter(text);
+    if (platformFilter != null) {
+      filters[platformFilter.key] = platformFilter.value;
+    }
     return filters;
   }
 
@@ -495,6 +499,43 @@ class ShoppingApiClient {
 
     final rangeLimit = RegExp(r'(\d{3,5})\s*(?:以内|以下|内)').firstMatch(text);
     return rangeLimit?.group(1);
+  }
+
+  static MapEntry<String, List<String>>? _extractPlatformFilter(String text) {
+    final platforms = <String>{
+      if (RegExp(r'淘宝|淘保|掏宝|tao\s*bao|taobao|\btb\b', caseSensitive: false)
+          .hasMatch(text))
+        'taobao',
+      if (RegExp(r'天猫|添猫|tmall|t\s*mall|\btm\b', caseSensitive: false)
+          .hasMatch(text))
+        'tmall',
+      if (RegExp(r'京东|京冬|jing\s*dong|jingdong|\bjd\b', caseSensitive: false)
+          .hasMatch(text))
+        'jd',
+      if (RegExp(r'得物|得务|毒\s*(?:app)?|de\s*wu|dewu', caseSensitive: false)
+          .hasMatch(text))
+        'dewu',
+      if (RegExp(r'拼多多|拼夕夕|拼多|p\s*dd|pdd|pin\s*duo\s*duo', caseSensitive: false)
+          .hasMatch(text))
+        'pdd',
+      if (RegExp(r'抖音|抖荫|dou\s*yin|douyin|\bdy\b|tik\s*tok|tiktok',
+              caseSensitive: false)
+          .hasMatch(text))
+        'douyin',
+      if (RegExp(r'闲鱼|咸鱼|鲜鱼|先鱼|xian\s*yu|xianyu', caseSensitive: false)
+          .hasMatch(text))
+        'xianyu',
+    };
+    if (platforms.isEmpty) return null;
+
+    final excludes = RegExp(
+      r'不看|别看|不要|别要|排除|去掉|剔除|过滤掉|屏蔽|exclude|remove|without|not\s+(?:show|see|include)|no\s+',
+      caseSensitive: false,
+    ).hasMatch(text);
+    return MapEntry(
+      excludes ? 'platformsExclude' : 'platformsInclude',
+      platforms.toList(growable: false),
+    );
   }
 }
 

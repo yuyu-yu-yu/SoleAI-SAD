@@ -6352,6 +6352,10 @@ enum FigmaResultSearchStage {
   loadingMore,
 }
 
+const double _figmaResultBottomComposerHeight = 62;
+const double _figmaResultBottomComposerBottomInset = 16;
+const double _figmaResultBottomComposerContentGap = 72;
+
 class _FigmaResultsPageState extends State<FigmaResultsPage> {
   late final TextEditingController _promptController;
   late final ScrollController _scrollController;
@@ -7518,7 +7522,11 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   @override
   Widget build(BuildContext context) {
     final bottomPadding = MediaQuery.of(context).padding.bottom;
-    final footerBottomClearance = 104 + bottomPadding;
+    final composerBottom =
+        _figmaResultBottomComposerBottomInset + bottomPadding;
+    final footerBottomClearance = composerBottom +
+        _figmaResultBottomComposerHeight +
+        _figmaResultBottomComposerContentGap;
     final hasImageContext = widget.imageFile != null;
     final heroHeight = hasImageContext ? figmaResultHeroHeight(context) : 0.0;
     final topSpacer = hasImageContext
@@ -7746,7 +7754,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           Positioned(
             left: 24,
             right: 24,
-            bottom: 16 + bottomPadding,
+            bottom: composerBottom,
             child: FigmaResultBottomComposer(
               controller: _promptController,
               isListening: _isListening,
@@ -9943,7 +9951,7 @@ class FigmaResultBottomComposer extends StatelessWidget {
       child: BackdropFilter(
         filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
         child: Container(
-          height: 62,
+          height: _figmaResultBottomComposerHeight,
           padding: const EdgeInsets.fromLTRB(25, 9, 9, 9),
           decoration: BoxDecoration(
             color: _SoftCommerceTheme.surface.withValues(alpha: 0.80),
