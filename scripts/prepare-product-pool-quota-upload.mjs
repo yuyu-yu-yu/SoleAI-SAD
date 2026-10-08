@@ -334,7 +334,7 @@ function buildSourceSets(files) {
     },
     taobao: {
       platform: 'taobao',
-      files: files.filter((file) => ['.json', '.xlsx'].includes(file.ext) && /淘宝|taobao|tmall|天猫/i.test(file.fullText)),
+      files: files.filter((file) => file.ext === '.json' && /淘宝|taobao|tmall|天猫/i.test(file.fullText)),
     },
   };
 }
