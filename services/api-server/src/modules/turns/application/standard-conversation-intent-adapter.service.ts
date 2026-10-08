@@ -9,6 +9,7 @@ import {
 import {
   displayPlatformLabel,
 } from "../../../common/platforms/platform-normalization";
+import { normalizeProductCategoryOrNull } from "../../../common/catalog/product-categories";
 import { extractShoppingFilterPatch } from "../../../common/shopping/shopping-filter-heuristics";
 import { ConversationIntentAdapter } from "./conversation-intent-adapter.interface";
 
@@ -343,7 +344,7 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   }
 
   private isExplicitFilterRequest(message: string) {
-    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|闲鱼|咸鱼|排除|不要|不看|去掉|改成|换成|想看|看.*鞋|找.*鞋|搜索.*鞋|搜.*鞋|买.*鞋|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
+    return /只看|仅看|筛选|过滤|限定|限制|控制在|预算|价位|不超过|低于|少于|最多|最高|以内|以下|以上|有货|现货|可拍|包邮|免邮|旗舰店|官方店|平台|淘宝|天猫|京东|得物|拼多多|抖音|闲鱼|咸鱼|排除|不要|不看|去掉|改成|换成|想看|看.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|找.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|搜索.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|搜.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|买.*(?:商品|产品|鞋|电脑|笔记本|手机|耳机|相机|手表|平板|键盘|鼠标)|按.*排序|价格优先|低价优先|好评优先|评分优先|最快|送达|到货|从低到高|从高到低|cheapest|free shipping|filter|only|under|below|exclude|sort/i.test(
       message,
     );
   }
@@ -351,8 +352,19 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   private isProductSearchRequest(message: string) {
     if (this.isGeneralChat(message)) return false;
     if (this.isAdviceFirstQuestion(message)) return false;
-    return /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐一双|推荐.*鞋|买一双|只看|仅看|筛选).*(?:鞋|shoe|shoes|sneaker|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士|淘宝|天猫|京东|得物|拼多多)|(?:男鞋|女鞋|跑鞋|篮球鞋|板鞋|休闲鞋|小白鞋|sneaker|shoes)|(?:Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士).*(?:预算|以内|以下|有货|现货|只看|鞋)/i.test(
-      message,
+    return (
+      /(?:想买|要买|准备买|帮我找|找一下|搜索|搜一下|看看|看一下|换成|改成|改口|推荐|买一双|买一台|买台|买个|只看|仅看|筛选)/i.test(
+        message,
+      ) && this.hasProductSearchSignal(message)
+    );
+  }
+
+  private hasProductSearchSignal(message: string) {
+    return (
+      normalizeProductCategoryOrNull(message) !== null ||
+      /商品|产品|数码|电子产品|淘宝|天猫|京东|得物|拼多多|抖音|旗舰店|官方店|Nike|耐克|Adidas|阿迪|Puma|彪马|New Balance|新百伦|Asics|亚瑟士/i.test(
+        message,
+      )
     );
   }
 
