@@ -1345,6 +1345,9 @@ export class TurnsService {
   ) {
     const continuation = this.findSearchContinuation(message, context);
     if (!continuation) return message;
+    if (continuation.trigger === "affirmative_reply") {
+      return continuation.queryMessage;
+    }
     return `${continuation.queryMessage} ${message}`.trim();
   }
 
@@ -1862,7 +1865,6 @@ export class TurnsService {
     if (/板鞋|滑板|skate/i.test(message)) return "skate";
     if (/足球鞋|football/i.test(message)) return "football";
     if (/训练鞋|training/i.test(message)) return "training";
-    if (/休闲|通勤|日常|casual|lifestyle/i.test(message)) return "lifestyle";
     return null;
   }
 

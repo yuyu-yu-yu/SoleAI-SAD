@@ -37,6 +37,7 @@ type SessionsInternals = {
   ): {
     category: string;
     brand: string | null;
+    shoeType: string | null;
     size: string | null;
     keywords: string[];
   };
@@ -70,6 +71,7 @@ type TurnsInternals = {
   ): {
     category: string;
     brand: string | null;
+    shoeType: string | null;
     size: string | null;
     keywords: string[];
   };
@@ -570,7 +572,7 @@ async function main() {
   assert.equal(confirmedSearch.intent, 'refine_filter');
   assert.equal(
     turns.resolveTurnSearchMessage('好的', searchOfferContext),
-    '有什么适合通勤穿的鞋吗 好的',
+    '有什么适合通勤穿的鞋吗',
   );
 
   const directContextualSearch = makeInput('直接为我搜索', {
@@ -706,6 +708,7 @@ async function main() {
     { sortRule: 'relevance_desc' },
   );
   assert.equal(inferredShoeTurnProfile.category, 'shoe');
+  assert.equal(inferredShoeTurnProfile.shoeType, null);
   assert.ok(inferredShoeTurnProfile.keywords.includes('鞋'));
   assert.equal(inferredShoeTurnProfile.keywords.includes('百货'), false);
 
