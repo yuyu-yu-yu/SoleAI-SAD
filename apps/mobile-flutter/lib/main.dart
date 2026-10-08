@@ -6414,7 +6414,9 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     sessionShoppingCartStore.addListener(_handleCartStoreChanged);
     unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncShortlistFromCart();
+      if (!mounted) return;
+      _syncShortlistFromCart();
+      _jumpResultsSheetToPreviewPosition();
     });
     _hasMoreCandidates =
         !_sessionId.startsWith('LOCAL-') || widget.pendingRemoteSession != null;
@@ -6974,10 +6976,28 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   Future<void> _scrollResultsToTop() async {
     if (!_scrollController.hasClients) return;
     await _scrollController.animateTo(
-      0,
+      _resultsSheetPreviewScrollOffset(),
       duration: const Duration(milliseconds: 520),
       curve: Curves.easeOutCubic,
     );
+  }
+
+  void _jumpResultsSheetToPreviewPosition() {
+    if (widget.imageFile == null || !_scrollController.hasClients) return;
+    _scrollController.jumpTo(_resultsSheetPreviewScrollOffset());
+  }
+
+  double _resultsSheetPreviewScrollOffset() {
+    if (widget.imageFile == null) return 0;
+    final heroHeight = figmaResultHeroHeight(context);
+    final topSpacer = heroHeight - 24;
+    final targetTop = MediaQuery.sizeOf(context).height * 0.32;
+    final targetOffset = max(0.0, topSpacer - targetTop);
+    if (!_scrollController.hasClients) return targetOffset;
+    final position = _scrollController.position;
+    return targetOffset
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
   }
 
   void _collectCardsForShuffle() {
@@ -7730,18 +7750,40 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
               right: 0,
               top: 0,
               height: heroHeight,
-              child: FigmaSubjectSelectionOverlay(
-                imageFile: widget.imageFile!,
-                selection: _subjectSelection,
-                isAdjusting: _adjustingSubject,
-                enabled: !_waitingForRemote &&
-                    !_adjustingSubject &&
-                    !_sessionId.startsWith('LOCAL-'),
-                onSelectionChanged: (selection) {
-                  setState(() => _subjectSelection = selection);
-                },
-                onSelectionSubmitted: (selection) {
-                  unawaited(_adjustSubjectSelection(selection));
+              child: ListenableBuilder(
+                listenable: _scrollController,
+                builder: (context, _) {
+                  final scrollOffset = _scrollController.hasClients
+                      ? _scrollController.offset
+                          .clamp(0.0, heroHeight)
+                          .toDouble()
+                      : 0.0;
+                  final visiblePhotoHeight = (topSpacer - scrollOffset)
+                      .clamp(0.0, heroHeight)
+                      .toDouble();
+                  final isPhotoFullyExposed = scrollOffset <= 1;
+                  final canSubmitSelection = isPhotoFullyExposed &&
+                      !_adjustingSubject &&
+                      !_sessionId.startsWith('LOCAL-');
+                  return IgnorePointer(
+                    ignoring: !isPhotoFullyExposed,
+                    child: ClipRect(
+                      child: FigmaSubjectSelectionOverlay(
+                        imageFile: widget.imageFile!,
+                        selection: _subjectSelection,
+                        isAdjusting: _adjustingSubject,
+                        visibleHeight: visiblePhotoHeight,
+                        enabled: isPhotoFullyExposed,
+                        canSubmit: canSubmitSelection,
+                        onSelectionChanged: (selection) {
+                          setState(() => _subjectSelection = selection);
+                        },
+                        onSelectionSubmitted: (selection) {
+                          unawaited(_adjustSubjectSelection(selection));
+                        },
+                      ),
+                    ),
+                  );
                 },
               ),
             ),
@@ -7955,7 +7997,9 @@ class FigmaSubjectSelectionOverlay extends StatefulWidget {
   const FigmaSubjectSelectionOverlay({
     required this.imageFile,
     required this.selection,
+    required this.visibleHeight,
     required this.enabled,
+    required this.canSubmit,
     required this.isAdjusting,
     required this.onSelectionChanged,
     required this.onSelectionSubmitted,
@@ -7964,7 +8008,9 @@ class FigmaSubjectSelectionOverlay extends StatefulWidget {
 
   final File imageFile;
   final RecognitionImageSelection selection;
+  final double visibleHeight;
   final bool enabled;
+  final bool canSubmit;
   final bool isAdjusting;
   final ValueChanged<RecognitionImageSelection> onSelectionChanged;
   final ValueChanged<RecognitionImageSelection> onSelectionSubmitted;
@@ -8135,7 +8181,7 @@ class _FigmaSubjectSelectionOverlayState
   }
 
   void _submitSelection() {
-    if (!widget.enabled) return;
+    if (!widget.canSubmit) return;
     widget.onSelectionSubmitted(_activeSelection);
   }
 
@@ -8143,49 +8189,63 @@ class _FigmaSubjectSelectionOverlayState
   Widget build(BuildContext context) {
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final boxSize = constraints.biggest;
-          final imageRect = _imageRectFor(boxSize);
-          final selectionRect = _selectionRectFor(imageRect);
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned.fromRect(
-                rect: selectionRect,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onPanUpdate: widget.enabled
-                      ? (details) => _moveSelection(details, imageRect)
-                      : null,
-                  onPanEnd: widget.enabled ? (_) => _submitSelection() : null,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.90),
-                        width: 2,
+      child: ClipRect(
+        clipper: _TopVisibleHeightClipper(widget.visibleHeight),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final boxSize = constraints.biggest;
+            final imageRect = _imageRectFor(boxSize);
+            final selectionRect = _selectionRectFor(imageRect);
+            const confirmButtonSize = 42.0;
+            const confirmButtonGap = 10.0;
+            final confirmOnRight =
+                selectionRect.right + confirmButtonGap + confirmButtonSize <=
+                    boxSize.width - 12;
+            final confirmLeft = confirmOnRight
+                ? selectionRect.right + confirmButtonGap
+                : max(12.0,
+                    selectionRect.left - confirmButtonGap - confirmButtonSize);
+            final confirmTop = (selectionRect.center.dy - confirmButtonSize / 2)
+                .clamp(12.0, max(12.0, boxSize.height - confirmButtonSize - 12))
+                .toDouble();
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fromRect(
+                  rect: selectionRect,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onPanUpdate: widget.enabled
+                        ? (details) => _moveSelection(details, imageRect)
+                        : null,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.90),
+                          width: 2,
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        color: Colors.white.withValues(alpha: 0.10),
                       ),
-                      borderRadius: BorderRadius.circular(12),
-                      color: Colors.white.withValues(alpha: 0.10),
                     ),
                   ),
                 ),
-              ),
-              ..._buildHandles(imageRect, selectionRect),
-              if (widget.isAdjusting)
+                ..._buildHandles(imageRect, selectionRect),
                 Positioned(
-                  left: selectionRect.center.dx - 12,
-                  top: selectionRect.center.dy - 12,
-                  width: 24,
-                  height: 24,
-                  child: const CircularProgressIndicator(
-                    strokeWidth: 2.4,
-                    color: Colors.white,
+                  left: confirmLeft,
+                  top: confirmTop,
+                  width: confirmButtonSize,
+                  height: confirmButtonSize,
+                  child: _SubjectSelectionConfirmButton(
+                    enabled: widget.canSubmit,
+                    isBusy: widget.isAdjusting,
+                    onTap: _submitSelection,
                   ),
                 ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -8236,7 +8296,6 @@ class _FigmaSubjectSelectionOverlayState
         onPanUpdate: widget.enabled
             ? (details) => _resizeSelection(details, imageRect, handle)
             : null,
-        onPanEnd: widget.enabled ? (_) => _submitSelection() : null,
         child: Center(
           child: Container(
             width: 16,
@@ -8254,6 +8313,73 @@ class _FigmaSubjectSelectionOverlayState
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopVisibleHeightClipper extends CustomClipper<Rect> {
+  const _TopVisibleHeightClipper(this.visibleHeight);
+
+  final double visibleHeight;
+
+  @override
+  Rect getClip(Size size) {
+    return Rect.fromLTWH(
+      0,
+      0,
+      size.width,
+      visibleHeight.clamp(0.0, size.height).toDouble(),
+    );
+  }
+
+  @override
+  bool shouldReclip(covariant _TopVisibleHeightClipper oldClipper) {
+    return oldClipper.visibleHeight != visibleHeight;
+  }
+}
+
+class _SubjectSelectionConfirmButton extends StatelessWidget {
+  const _SubjectSelectionConfirmButton({
+    required this.enabled,
+    required this.isBusy,
+    required this.onTap,
+  });
+
+  final bool enabled;
+  final bool isBusy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = enabled && !isBusy;
+    return Material(
+      color: Colors.white.withValues(alpha: active || isBusy ? 0.94 : 0.54),
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      elevation: 5,
+      shadowColor: Colors.black.withValues(alpha: 0.28),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: active ? onTap : null,
+        child: Center(
+          child: isBusy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: _SoftCommerceTheme.ink,
+                  ),
+                )
+              : Icon(
+                  Icons.check_rounded,
+                  size: 24,
+                  color: active
+                      ? _SoftCommerceTheme.ink
+                      : _SoftCommerceTheme.ink.withValues(alpha: 0.42),
+                ),
         ),
       ),
     );
