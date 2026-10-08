@@ -78,7 +78,7 @@ const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
 const RELEVANCE_PRICE_TIE_THRESHOLD = 0.1;
 const SEARCH_RESULT_POLICY_VERSION =
-  "tag_then_ann_v1_no_parallel_ann_noise";
+  "tag_then_ann_v2_keep_tag_pool_when_ann_sparse";
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -354,8 +354,8 @@ export class LocalProductSearchProviderService implements SearchProvider {
     );
 
     return [...verified, ...fastPath]
-      .filter(
-        (candidate) => !imageSearch || this.meetsResultThreshold(candidate),
+      .filter((candidate) =>
+        this.meetsImageSearchThreshold(candidate, imageSearch, filters),
       )
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
       .slice(0, resultLimit)
@@ -1097,6 +1097,25 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private meetsResultThreshold(candidate: VerifiedCandidate) {
     return candidate.finalScore >= this.resultMinScore();
+  }
+
+  private meetsImageSearchThreshold(
+    candidate: VerifiedCandidate,
+    imageSearch: boolean,
+    filters: Record<string, unknown>,
+  ) {
+    if (!imageSearch || this.meetsResultThreshold(candidate)) return true;
+    if (filters.requireProfileTagMatch !== true) return false;
+    if (!candidate.recallSources.has("tag")) return false;
+    return candidate.tagMatchScore >= this.tagOnlyResultMinScore();
+  }
+
+  private tagOnlyResultMinScore() {
+    const configured = this.config.get<number>("search.tagOnlyResultMinScore");
+    if (typeof configured !== "number" || !Number.isFinite(configured)) {
+      return 0.3;
+    }
+    return this.clamp01(configured);
   }
 
   private searchTimeoutMs() {
