@@ -121,6 +121,7 @@ export class TurnsService {
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
       include: {
+        imageAsset: true,
         profileSnapshot: true,
         queryImagePreprocessSnapshots: {
           orderBy: { createdAt: "desc" },
@@ -286,6 +287,7 @@ export class TurnsService {
       if (snapshotRefineResult) return snapshotRefineResult;
     }
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
+    const sessionAssetIsText = this.isTextQueryAsset(session.imageAsset);
     this.applyCategoryChangeToFilter(
       filterMerge.effectiveFilter,
       searchRequestMessage,
@@ -304,7 +306,8 @@ export class TurnsService {
     filterMerge.effectiveFilter.categoryScope = searchProfile.category;
     Object.assign(filterMerge.rawJson, filterMerge.effectiveFilter);
     const latestPreprocessIsText =
-      this.isTextQueryPreprocessSnapshot(latestPreprocess);
+      this.isTextQueryPreprocessSnapshot(latestPreprocess) ||
+      sessionAssetIsText;
     const canReuseExistingQueryEmbedding =
       !profile || normalizeProductCategory(profile.category) === searchProfile.category;
     const existingQueryEmbedding = canReuseExistingQueryEmbedding
@@ -1278,6 +1281,12 @@ export class TurnsService {
       preprocess?.selectionSource === "text_query" ||
       preprocess?.selectionSource === "text_turn"
     );
+  }
+
+  private isTextQueryAsset(
+    asset: { sourceType?: string | null } | null | undefined,
+  ) {
+    return asset?.sourceType === "text_query";
   }
 
   private normalizePositiveLimit(value: unknown, fallback: number) {

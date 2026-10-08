@@ -92,6 +92,9 @@ type TurnsInternals = {
   isTextQueryPreprocessSnapshot(
     preprocess: { selectionSource?: string | null } | null | undefined,
   ): boolean;
+  isTextQueryAsset(
+    asset: { sourceType?: string | null } | null | undefined,
+  ): boolean;
 };
 
 const baseParsedTurn: ConversationTurnParseResult = {
@@ -585,6 +588,8 @@ async function main() {
     turns.isTextQueryPreprocessSnapshot({ selectionSource: 'auto' }),
     false,
   );
+  assert.equal(turns.isTextQueryAsset({ sourceType: 'text_query' }), true);
+  assert.equal(turns.isTextQueryAsset({ sourceType: 'upload' }), false);
   assert.equal(
     turns.resolveTurnSearchMessage('好的', searchOfferContext),
     '有什么适合通勤穿的鞋吗',
