@@ -88,10 +88,13 @@ export default () => ({
       process.env.SEARCH_INITIAL_DETAILED_PROFILE_WAIT_MS ?? 1500,
     ),
     lightweightProfileWaitMs: Number(
-      process.env.SEARCH_LIGHTWEIGHT_PROFILE_WAIT_MS ?? 25000,
+      process.env.SEARCH_LIGHTWEIGHT_PROFILE_WAIT_MS ?? 30000,
     ),
     detailedProfileTimeoutMs: Number(
       process.env.SEARCH_DETAILED_PROFILE_TIMEOUT_MS ?? 30000,
+    ),
+    categoryRecognitionTimeoutMs: Number(
+      process.env.SEARCH_CATEGORY_RECOGNITION_TIMEOUT_MS ?? 30000,
     ),
     visualVerifyMaxCandidates: Number(
       process.env.VISUAL_VERIFY_MAX_CANDIDATES ??
@@ -160,7 +163,7 @@ export default () => ({
     jpegQuality: Number(process.env.QUERY_IMAGE_CROP_JPEG_QUALITY ?? 82),
     storeCropInObjectStorage: parseBoolean(
       process.env.QUERY_IMAGE_STORE_CROP_IN_COS,
-      false,
+      true,
     ),
     localCategoryMinConfidence: Number(
       process.env.QUERY_LOCAL_CATEGORY_MIN_CONFIDENCE ?? 0.04,

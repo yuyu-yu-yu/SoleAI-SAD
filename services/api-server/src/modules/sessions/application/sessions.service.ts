@@ -1240,12 +1240,20 @@ export class SessionsService {
       queryImageUrl: input.queryImageUrl,
     });
     if (!profile || !this.hasLightweightSearchSignals(profile)) {
-      return {
-        candidates: [],
-        fallback: this.fallbackService.buildFallbackReason(
-          "LIGHTWEIGHT_PROFILE_UNAVAILABLE",
-        ),
-      };
+      const fallbackProfile = this.buildPendingImageProfile(input.categoryHint);
+      return this.searchFastAnnShoesWithFallback({
+        keywords: fallbackProfile.keywords,
+        profile: fallbackProfile,
+        assetId: input.asset.id,
+        queryEmbedding: input.queryEmbedding,
+        queryImageUrl: input.queryImageUrl,
+        filters: input.filters,
+        category:
+          fallbackProfile.category === "general"
+            ? undefined
+            : fallbackProfile.category,
+        embeddingKind: "visual",
+      });
     }
 
     const runSearch = (resolvedProfile: ProductProfileResult) => {
@@ -1647,13 +1655,19 @@ export class SessionsService {
   }
 
   private hasLightweightSearchSignals(profile: ProductProfileResult) {
+    const generalKeywords = new Set(productCategoryKeywords("general"));
     return Boolean(
       this.toString(profile.brand) ||
         this.toString(profile.modelLine) ||
         this.toString(profile.colorFamily) ||
         this.toString(profile.colorway) ||
         this.toString(profile.shoeType) ||
-        this.toString(profile.color),
+        this.toString(profile.color) ||
+        profile.category !== "general" ||
+        profile.keywords.some(
+          (keyword) =>
+            Boolean(this.toString(keyword)) && !generalKeywords.has(keyword),
+        ),
     );
   }
 
@@ -1687,7 +1701,11 @@ export class SessionsService {
   }
 
   private categoryRecognitionTimeoutMs() {
-    return 1500;
+    const configured =
+      this.config.get<number>("search.categoryRecognitionTimeoutMs") ?? 30000;
+    return Number.isFinite(configured) && configured > 0
+      ? Math.max(1000, Math.floor(configured))
+      : 30000;
   }
 
   private initialDetailedProfileWaitMs() {
@@ -1701,10 +1719,10 @@ export class SessionsService {
   private lightweightProfileWaitMs() {
     const configured =
       this.config.get<number>("search.lightweightProfileWaitMs") ??
-      this.initialDetailedProfileWaitMs();
+      this.detailedProfileTimeoutMs();
     return Number.isFinite(configured) && configured > 0
       ? Math.max(1000, Math.floor(configured))
-      : this.initialDetailedProfileWaitMs();
+      : this.detailedProfileTimeoutMs();
   }
 
   private detailedProfileTimeoutMs() {
@@ -2237,38 +2255,44 @@ export class SessionsService {
     extraAppliedFilter?: Record<string, unknown>;
   }) {
     const candidateSnapshotId = createId("cand_snap");
-    await this.prisma.candidateSnapshot.create({
-      data: {
-        id: candidateSnapshotId,
-        sessionId: input.sessionId,
-        turnIndex: input.turnIndex,
-        degraded: input.fallback !== null,
-        appliedFilterJson: toJsonString({
-          ...input.appliedFilter,
-          ...(input.extraAppliedFilter ?? {}),
-          fallbackReason: input.fallback?.reason ?? null,
-        }),
-        items: {
-          create: input.candidates.map((item, index) =>
-            this.candidateItemAdapter.toCandidateItemData({
-              item,
-              rank: index + 1,
-              pageIndex: Math.floor(index / this.initialReturnLimit()),
-            }),
-          ),
-        },
-      },
-    });
-    if (input.fallback) {
-      await this.prisma.fallbackSnapshot.create({
+    await this.prisma.$transaction(async (tx) => {
+      await tx.candidateSnapshot.create({
         data: {
-          id: createId("fallback_snap"),
+          id: candidateSnapshotId,
           sessionId: input.sessionId,
-          reason: input.fallback.reason,
-          payloadJson: toJsonString(input.fallback),
+          turnIndex: input.turnIndex,
+          degraded: input.fallback !== null,
+          appliedFilterJson: toJsonString({
+            ...input.appliedFilter,
+            ...(input.extraAppliedFilter ?? {}),
+            fallbackReason: input.fallback?.reason ?? null,
+          }),
         },
       });
-    }
+
+      const itemData = input.candidates.map((item, index) =>
+        this.candidateItemAdapter.toCandidateItemCreateManyData({
+          snapshotId: candidateSnapshotId,
+          item,
+          rank: index + 1,
+          pageIndex: Math.floor(index / this.initialReturnLimit()),
+        }),
+      );
+      if (itemData.length > 0) {
+        await tx.candidateItem.createMany({ data: itemData });
+      }
+
+      if (input.fallback) {
+        await tx.fallbackSnapshot.create({
+          data: {
+            id: createId("fallback_snap"),
+            sessionId: input.sessionId,
+            reason: input.fallback.reason,
+            payloadJson: toJsonString(input.fallback),
+          },
+        });
+      }
+    });
     return candidateSnapshotId;
   }
 

@@ -523,7 +523,7 @@ export class SearchDebugService {
 
   private applyCategoryScope(products: Product[], category: string | null) {
     const normalized = normalizeProductCategoryOrNull(category);
-    if (!normalized) {
+    if (!normalized || normalized === 'general') {
       return products;
     }
     return products.filter((product) =>

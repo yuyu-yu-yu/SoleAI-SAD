@@ -176,20 +176,23 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const filters = this.withProfileBrandScope(input.filters ?? {}, profile);
     const categoryScope =
       input.category ?? this.toString(filters.categoryScope) ?? profile.category;
-    const products = await this.loadVerifiedProducts({
+    let products = await this.loadVerifiedProducts({
       filters,
       category: categoryScope,
     });
+    if (products.length === 0 && this.isSpecificCategory(categoryScope)) {
+      products = await this.loadVerifiedProducts({ filters, category: null });
+    }
     if (products.length === 0 || input.queryEmbedding.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
     if (filteredByUser.length === 0) return [];
 
-    const scopedProducts = this.applyCategoryScope(
+    let scopedProducts = this.applyCategoryScope(
       filteredByUser,
       categoryScope,
     );
-    if (scopedProducts.length === 0) return [];
+    if (scopedProducts.length === 0) scopedProducts = filteredByUser;
     const priceStats = this.computePriceStats(scopedProducts);
     const annResults = await this.recallByAnn({
       queryEmbedding: input.queryEmbedding,
@@ -227,7 +230,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     );
 
     return fastPath
-      .filter((candidate) => candidate.finalScore >= this.resultMinScore())
+      .filter((candidate) => candidate.finalScore >= this.imageBackfillMinScore())
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
       .slice(0, resultLimit)
       .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));
@@ -260,20 +263,30 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const profile = input.profile ?? this.profileFromKeywords(input.keywords);
     const filters = this.withProfileBrandScope(input.filters ?? {}, profile);
     const categoryScope = this.toString(filters.categoryScope) ?? profile.category;
-    const products = await this.loadVerifiedProducts({
+    let products = await this.loadVerifiedProducts({
       filters,
       category: categoryScope,
     });
+    if (
+      products.length === 0 &&
+      imageSearch &&
+      this.isSpecificCategory(categoryScope)
+    ) {
+      products = await this.loadVerifiedProducts({ filters, category: null });
+    }
     if (products.length === 0) return [];
 
     const filteredByUser = this.applyUserFilters(products, filters);
     if (filteredByUser.length === 0) return [];
 
-    const scopedProducts = this.applyCategoryScope(
+    let scopedProducts = this.applyCategoryScope(
       filteredByUser,
       categoryScope,
     );
-    if (scopedProducts.length === 0) return [];
+    if (scopedProducts.length === 0) {
+      if (!imageSearch) return [];
+      scopedProducts = filteredByUser;
+    }
     const priceStats = this.computePriceStats(scopedProducts);
 
     const tagResults = this.recallByTags(
@@ -282,8 +295,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
       priceStats,
       recallWindow,
     );
-    if (tagResults.length === 0) return [];
-    const tagProductIds = this.uniqueProductIds(tagResults);
+    if (tagResults.length === 0 && !imageSearch) return [];
+    const tagProductIds =
+      tagResults.length > 0
+        ? this.uniqueProductIds(tagResults)
+        : scopedProducts.map((product) => product.id);
     const queryEmbedding = input.queryEmbedding
       ? input.queryEmbedding
       : await this.queryEmbeddingAdapter.buildQueryEmbedding({
@@ -318,7 +334,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
       .filter((candidate) =>
         this.passesProfileCandidate(candidate, profile, filters),
       )
-      .filter((candidate) => candidate.recallSources.has("tag"))
+      .filter((candidate) =>
+        imageSearch
+          ? candidate.recallSources.has("ann") ||
+            candidate.recallSources.has("tag")
+          : candidate.recallSources.has("tag"),
+      )
       .sort(
         (a, b) =>
           b.annScore - a.annScore ||
@@ -563,7 +584,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const filters = input?.filters ?? {};
     const where: Prisma.ProductWhereInput = { tagStatus: "verified" };
     const category = normalizeProductCategoryOrNull(input?.category ?? "");
-    if (category) where.category = category;
+    if (category && category !== "general") where.category = category;
 
     const platform = this.toString(filters.platform);
     const platformsInclude = this.toStringArray(filters.platformsInclude);
@@ -1233,7 +1254,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
 
   private applyCategoryScope(products: Product[], category: string | null) {
     const normalized = normalizeProductCategoryOrNull(category);
-    if (!normalized) {
+    if (!normalized || normalized === "general") {
       return products;
     }
     return products.filter((product) => {
@@ -1241,6 +1262,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (normalized === "shoe") return this.hasShoeTextSignal(product);
       return true;
     });
+  }
+
+  private isSpecificCategory(category: string | null | undefined) {
+    const normalized = normalizeProductCategoryOrNull(category);
+    return Boolean(normalized && normalized !== "general");
   }
 
   private hasShoeTextSignal(product: Product) {

@@ -32,7 +32,7 @@ export class StandardCandidateItemAdapterService implements CandidateItemAdapter
       productUrl: input.item.productUrl,
       matchSummaryJson: toJsonString(input.item.matchSummary),
       normalizedAttributesJson: toJsonString(input.item.normalizedAttributes),
-      rawPayloadJson: toJsonString(input.item.rawPayload),
+      rawPayloadJson: toJsonString(this.compactRawPayload(input.item.rawPayload)),
       recommendationReasonJson: toJsonArrayString(input.item.recommendationReason),
       rank: input.rank,
       pageIndex: input.pageIndex,
@@ -77,6 +77,28 @@ export class StandardCandidateItemAdapterService implements CandidateItemAdapter
     return typeof value === 'object' && value !== null && !Array.isArray(value)
       ? (value as JsonRecord)
       : {};
+  }
+
+  private compactRawPayload(rawPayload: JsonRecord) {
+    const productRawPayload = this.asRecord(rawPayload.productRawPayload);
+    const compactProductRawPayload: JsonRecord = {};
+    for (const key of [
+      'shop',
+      'fulfillment',
+      'attributes',
+      'skuOptions',
+      'skuMatrix',
+      'priceHistory',
+      'adapter',
+    ]) {
+      if (productRawPayload[key] !== undefined) {
+        compactProductRawPayload[key] = productRawPayload[key];
+      }
+    }
+    return {
+      ...rawPayload,
+      productRawPayload: compactProductRawPayload,
+    };
   }
 
   private toString(value: unknown) {
