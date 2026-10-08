@@ -32,6 +32,7 @@ const TTL = {
   extract: 60 * 60 * 12,
   recommend: 60 * 60 * 2,
 };
+const RECOMMENDATION_CACHE_SCHEMA_VERSION = 'trend-outfit-advice-v1';
 
 @Injectable()
 export class TrendOutfitService {
@@ -59,9 +60,13 @@ export class TrendOutfitService {
     const baseProduct = this.normalizeBaseProduct(baseInput);
     const baseProductHash = stableHash(baseProduct);
     const productPoolVersion = await this.productMatcher.getProductPoolVersion();
+    const recommendationCacheVersion = stableHash({
+      productPoolVersion,
+      schema: RECOMMENDATION_CACHE_SCHEMA_VERSION,
+    });
     const recommendCacheKey = TREND_CACHE_KEYS.recommend(
       baseProductHash,
-      productPoolVersion,
+      recommendationCacheVersion,
     );
     const debugEnabled = dto.debug === true;
     const cachedResponse = debugEnabled
@@ -75,20 +80,33 @@ export class TrendOutfitService {
       baseProduct,
       baseProductHash,
       searchResults: search.results,
-      forceFallback: search.failed || search.results.length === 0,
+      forceFallback: search.results.length === 0,
     });
-    const recommendations = await this.productMatcher.matchProducts({
-      baseProduct,
-      outfitCandidates: extraction.result.outfitCandidates,
-      limit: 8,
-    });
+    const shouldMatchLocalProducts =
+      !extraction.fallback || extraction.result.evidenceSources.length > 0;
+    const recommendations = shouldMatchLocalProducts
+      ? await this.productMatcher.matchProducts({
+          baseProduct,
+          outfitCandidates: extraction.result.outfitCandidates,
+          limit: 8,
+        })
+      : [];
     const matchingFallback =
       recommendations.length === 0 ||
       recommendations.some((item) => item.reason.includes('已放宽类目限制'));
+    const outfitAdvice =
+      recommendations.length === 0
+        ? this.buildOutfitAdvice({
+            baseProduct,
+            extraction: extraction.result,
+            hasPublicEvidence: extraction.result.evidenceSources.length > 0,
+          })
+        : [];
 
     const response: TrendOutfitResponse = {
       baseProduct,
       trendSummary: extraction.result.trendSummary,
+      outfitAdvice,
       recommendations,
       evidenceSources: extraction.result.evidenceSources,
       fallback: extraction.fallback || matchingFallback,
@@ -313,10 +331,55 @@ export class TrendOutfitService {
     const candidates = this.ruleBasedOutfitCandidates(baseProduct);
     return {
       trendSummary:
-        '公开穿搭内容暂不可用，已根据商品类目、颜色、风格和场景标签生成本地搭配候选。',
+        searchResults.length > 0
+          ? '公开穿搭内容已找到，但结构化抽取暂不可用，先根据搜索结果和商品标签整理搭配方向。'
+          : '公开穿搭内容暂不可用，先根据商品类目、颜色、风格和场景标签整理搭配方向。',
       outfitCandidates: candidates,
       evidenceSources: this.toEvidenceSources(searchResults),
     };
+  }
+
+  private buildOutfitAdvice(input: {
+    baseProduct: TrendOutfitBaseProduct;
+    extraction: TrendOutfitExtractionResult;
+    hasPublicEvidence: boolean;
+  }) {
+    const candidates = input.extraction.outfitCandidates.slice(0, 4);
+    if (candidates.length === 0) {
+      return [
+        this.joinAdviceSentence([
+          `当前本地商品池没有找到适合搭配「${input.baseProduct.title}」的可售单品`,
+          '可以先从同色系配饰、基础上装和低饱和下装里挑选',
+        ]),
+      ];
+    }
+
+    return candidates.map((candidate) => {
+      const keywords = candidate.keywords.slice(0, 4).join('、');
+      const styleTags = candidate.styleTags.slice(0, 2).join('、');
+      const sceneTags = candidate.sceneTags.slice(0, 2).join('、');
+      const sourceIntro = input.hasPublicEvidence
+        ? '公开穿搭里更常见'
+        : '当前可先按规则尝试';
+      const details = [
+        keywords ? `优先看 ${keywords}` : null,
+        styleTags ? `风格贴近 ${styleTags}` : null,
+        sceneTags ? `适合 ${sceneTags}` : null,
+      ].filter((item): item is string => Boolean(item));
+      return this.joinAdviceSentence([
+        `${candidate.displayCategory}：${sourceIntro}的方向`,
+        ...details,
+        candidate.reason,
+      ]);
+    });
+  }
+
+  private joinAdviceSentence(parts: string[]) {
+    const text = parts
+      .map((part) => part.trim().replace(/[。；;,\s]+$/g, ''))
+      .filter(Boolean)
+      .join('；');
+    return text.endsWith('。') ? text : `${text}。`;
   }
 
   private ruleBasedOutfitCandidates(

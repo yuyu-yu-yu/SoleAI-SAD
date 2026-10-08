@@ -65,6 +65,7 @@ export interface TrendOutfitRecommendation {
 export interface TrendOutfitResponse {
   baseProduct: TrendOutfitBaseProduct;
   trendSummary: string;
+  outfitAdvice: string[];
   recommendations: TrendOutfitRecommendation[];
   evidenceSources: TrendEvidenceSource[];
   fallback: boolean;
