@@ -76,9 +76,8 @@ interface PriceStats {
 
 const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
-const RELEVANCE_PRICE_TIE_THRESHOLD = 0.1;
 const SEARCH_RESULT_POLICY_VERSION =
-  "tag_then_ann_v2_keep_tag_pool_when_ann_sparse";
+  "tag_then_ann_v3_match_only_default_sort";
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -803,7 +802,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
   ) {
     const sortRule = this.toString(filters.sortRule) ?? "relevance_desc";
     if (sortRule === "relevance_desc") {
-      return this.compareByRelevanceThenPrice(a, b);
+      return this.compareByMatchScore(a, b);
     }
     if (sortRule === "rating_desc") {
       const ratingDelta =
@@ -814,7 +813,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (Number.isFinite(ratingDelta) && ratingDelta !== 0) {
         return ratingDelta;
       }
-      return this.compareByRelevanceThenPrice(a, b);
+      return this.compareByMatchScore(a, b);
     }
     if (sortRule === "delivery_asc") {
       const deliveryDelta =
@@ -825,12 +824,19 @@ export class LocalProductSearchProviderService implements SearchProvider {
       if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0) {
         return deliveryDelta;
       }
-      return this.compareByRelevanceThenPrice(a, b);
+      return this.compareByMatchScore(a, b);
     }
 
     const priceA = Number(a.product.priceAmount);
     const priceB = Number(b.product.priceAmount);
     const priceDelta = priceA - priceB;
+    if (
+      sortRule === "price_asc" &&
+      Number.isFinite(priceDelta) &&
+      priceDelta !== 0
+    ) {
+      return priceDelta;
+    }
     if (
       sortRule === "price_desc" &&
       Number.isFinite(priceDelta) &&
@@ -838,24 +844,47 @@ export class LocalProductSearchProviderService implements SearchProvider {
     ) {
       return -priceDelta;
     }
-    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
-    return this.compareByRelevanceThenPrice(a, b);
+    return this.compareByMatchScore(a, b);
   }
 
-  private compareByRelevanceThenPrice(
-    a: Pick<VerifiedCandidate, "finalScore" | "product">,
-    b: Pick<VerifiedCandidate, "finalScore" | "product">,
+  private compareByMatchScore(
+    a: Pick<
+      VerifiedCandidate,
+      "annScore" | "tagMatchScore" | "visualVerifyScore" | "product"
+    >,
+    b: Pick<
+      VerifiedCandidate,
+      "annScore" | "tagMatchScore" | "visualVerifyScore" | "product"
+    >,
   ) {
-    const scoreDelta = b.finalScore - a.finalScore;
-    if (Math.abs(scoreDelta) > RELEVANCE_PRICE_TIE_THRESHOLD) {
-      return scoreDelta;
-    }
+    const scoreDelta = this.matchSortScore(b) - this.matchSortScore(a);
+    if (scoreDelta !== 0) return scoreDelta;
 
-    const priceA = Number(a.product.priceAmount);
-    const priceB = Number(b.product.priceAmount);
-    const priceDelta = priceA - priceB;
-    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
-    return scoreDelta;
+    const annDelta = b.annScore - a.annScore;
+    if (annDelta !== 0) return annDelta;
+
+    const tagDelta = b.tagMatchScore - a.tagMatchScore;
+    if (tagDelta !== 0) return tagDelta;
+
+    const visualDelta = b.visualVerifyScore - a.visualVerifyScore;
+    if (visualDelta !== 0) return visualDelta;
+
+    return a.product.id.localeCompare(b.product.id);
+  }
+
+  private matchSortScore(
+    candidate: Pick<
+      VerifiedCandidate,
+      "annScore" | "tagMatchScore" | "visualVerifyScore"
+    >,
+  ) {
+    return Number(
+      this.clamp01(
+        candidate.annScore * 0.55 +
+          candidate.tagMatchScore * 0.35 +
+          candidate.visualVerifyScore * 0.1,
+      ).toFixed(6),
+    );
   }
 
   private scoreTagMatch(product: Product, profile: ProductProfileResult) {

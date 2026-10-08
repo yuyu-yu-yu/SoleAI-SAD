@@ -899,7 +899,7 @@ export class TurnsService {
       if (sortRule === "delivery_asc") {
         return this.compareSnapshotItemsByDelivery(left, right);
       }
-      return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+      return this.compareSnapshotItemsByMatchScore(left, right);
     });
   }
 
@@ -912,20 +912,29 @@ export class TurnsService {
     if (Number.isFinite(priceDelta) && priceDelta !== 0) {
       return direction === "asc" ? priceDelta : -priceDelta;
     }
-    return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+    return this.compareSnapshotItemsByMatchScore(left, right);
   }
 
-  private compareSnapshotItemsByRelevanceThenPrice(
+  private compareSnapshotItemsByMatchScore(
     left: CandidateItem,
     right: CandidateItem,
   ) {
     const scoreDelta =
-      this.itemRelevanceScore(right) - this.itemRelevanceScore(left);
-    if (Math.abs(scoreDelta) > 0.1) return scoreDelta;
-
-    const priceDelta = this.itemPrice(left) - this.itemPrice(right);
-    if (Number.isFinite(priceDelta) && priceDelta !== 0) return priceDelta;
+      this.itemMatchSortScore(right) - this.itemMatchSortScore(left);
     if (scoreDelta !== 0) return scoreDelta;
+
+    const annDelta = this.itemAnnScore(right) - this.itemAnnScore(left);
+    if (annDelta !== 0) return annDelta;
+
+    const tagDelta =
+      this.itemTagMatchScore(right) - this.itemTagMatchScore(left);
+    if (tagDelta !== 0) return tagDelta;
+
+    const visualDelta =
+      this.itemVisualMatchConfidence(right) -
+      this.itemVisualMatchConfidence(left);
+    if (visualDelta !== 0) return visualDelta;
+
     return (left.rank ?? 0) - (right.rank ?? 0);
   }
 
@@ -936,7 +945,7 @@ export class TurnsService {
     const ratingDelta =
       this.itemRatingScore(right) - this.itemRatingScore(left);
     if (Number.isFinite(ratingDelta) && ratingDelta !== 0) return ratingDelta;
-    return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+    return this.compareSnapshotItemsByMatchScore(left, right);
   }
 
   private compareSnapshotItemsByDelivery(
@@ -947,22 +956,36 @@ export class TurnsService {
       this.itemDeliveryDays(left) - this.itemDeliveryDays(right);
     if (Number.isFinite(deliveryDelta) && deliveryDelta !== 0)
       return deliveryDelta;
-    return this.compareSnapshotItemsByRelevanceThenPrice(left, right);
+    return this.compareSnapshotItemsByMatchScore(left, right);
   }
 
-  private itemRelevanceScore(item: CandidateItem) {
-    const summary = fromJson<Record<string, unknown>>(
-      item.matchSummaryJson,
-      {},
+  private itemMatchSortScore(item: CandidateItem) {
+    const score =
+      this.itemAnnScore(item) * 0.55 +
+      this.itemTagMatchScore(item) * 0.35 +
+      this.itemVisualMatchConfidence(item) * 0.1;
+    return Number(
+      Math.max(0, Math.min(1, Number.isFinite(score) ? score : 0)).toFixed(6),
     );
-    return (
-      this.toNumber(summary.displayScore) ??
-      this.toNumber(summary.matchScore) ??
-      this.toNumber(summary.visualMatchConfidence) ??
-      this.toNumber(summary.finalScore) ??
-      this.toNumber(summary.annScore) ??
-      0
-    );
+  }
+
+  private itemAnnScore(item: CandidateItem) {
+    const summary = this.itemMatchSummary(item);
+    return this.toNumber(summary.annScore) ?? 0;
+  }
+
+  private itemTagMatchScore(item: CandidateItem) {
+    const summary = this.itemMatchSummary(item);
+    return this.toNumber(summary.tagMatchScore) ?? 0;
+  }
+
+  private itemVisualMatchConfidence(item: CandidateItem) {
+    const summary = this.itemMatchSummary(item);
+    return this.toNumber(summary.visualMatchConfidence) ?? 0;
+  }
+
+  private itemMatchSummary(item: CandidateItem) {
+    return fromJson<Record<string, unknown>>(item.matchSummaryJson, {});
   }
 
   private itemPrice(item: CandidateItem) {
