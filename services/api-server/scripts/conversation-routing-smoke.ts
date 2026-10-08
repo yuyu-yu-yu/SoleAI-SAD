@@ -16,6 +16,15 @@ type SessionsInternals = {
 };
 
 type TurnsInternals = {
+  forceProductSearchTurn(
+    message: string,
+    parsedTurn: ConversationTurnParseResult,
+    context: ConversationTurnParseInput,
+  ): ConversationTurnParseResult;
+  resolveTurnSearchMessage(
+    message: string,
+    context: ConversationTurnParseInput,
+  ): string;
   buildPostSearchAssistantMessage(input: {
     message: string;
     parsedTurn: ConversationTurnParseResult;
@@ -326,6 +335,127 @@ async function main() {
   const turns = new (TurnsService as never as new (...args: unknown[]) => TurnsInternals)(
     ...new Array(12).fill(null),
   );
+  const searchOfferContext = makeInput('好的', {
+    turnIndex: 1,
+    recentMessages: [
+      {
+        turnIndex: 0,
+        role: 'user',
+        content: '有什么适合通勤穿的鞋吗',
+        metadata: {},
+        createdAt: new Date(0).toISOString(),
+      },
+      {
+        turnIndex: 0,
+        role: 'assistant',
+        content: '需要我直接帮你搜索具体商品吗？',
+        metadata: {},
+        createdAt: new Date(1).toISOString(),
+      },
+      {
+        turnIndex: 1,
+        role: 'user',
+        content: '好的',
+        metadata: {},
+        createdAt: new Date(2).toISOString(),
+      },
+    ],
+  });
+  const confirmedSearch = turns.forceProductSearchTurn(
+    '好的',
+    baseParsedTurn,
+    searchOfferContext,
+  );
+  assert.equal(confirmedSearch.intent, 'refine_filter');
+  assert.equal(
+    turns.resolveTurnSearchMessage('好的', searchOfferContext),
+    '有什么适合通勤穿的鞋吗 好的',
+  );
+
+  const directContextualSearch = makeInput('直接为我搜索', {
+    turnIndex: 2,
+    recentMessages: [
+      ...searchOfferContext.recentMessages,
+      {
+        turnIndex: 1,
+        role: 'assistant',
+        content: '如果之后需要搜索具体通勤鞋款，随时告诉我。',
+        metadata: {},
+        createdAt: new Date(3).toISOString(),
+      },
+      {
+        turnIndex: 2,
+        role: 'user',
+        content: '直接为我搜索',
+        metadata: {},
+        createdAt: new Date(4).toISOString(),
+      },
+    ],
+  });
+  const directContextualSearchTurn = turns.forceProductSearchTurn(
+    '直接为我搜索',
+    baseParsedTurn,
+    directContextualSearch,
+  );
+  assert.equal(directContextualSearchTurn.intent, 'refine_filter');
+  assert.equal(
+    turns.resolveTurnSearchMessage(
+      '直接为我搜索',
+      directContextualSearch,
+    ),
+    '有什么适合通勤穿的鞋吗 直接为我搜索',
+  );
+
+  const unrelatedAcknowledgement = turns.forceProductSearchTurn(
+    '好的',
+    baseParsedTurn,
+    makeInput('好的', {
+      recentMessages: [
+        {
+          turnIndex: 0,
+          role: 'assistant',
+          content: '今天辛苦了。',
+          metadata: {},
+          createdAt: new Date(0).toISOString(),
+        },
+      ],
+    }),
+  );
+  assert.equal(unrelatedAcknowledgement.intent, 'general_chat');
+
+  const staleOfferAcknowledgement = turns.forceProductSearchTurn(
+    '好的',
+    baseParsedTurn,
+    makeInput('好的', {
+      turnIndex: 2,
+      recentMessages: [
+        ...searchOfferContext.recentMessages.slice(0, 2),
+        {
+          turnIndex: 1,
+          role: 'user',
+          content: '谢谢',
+          metadata: {},
+          createdAt: new Date(2).toISOString(),
+        },
+        {
+          turnIndex: 1,
+          role: 'assistant',
+          content: '不客气。',
+          metadata: {},
+          createdAt: new Date(3).toISOString(),
+        },
+        {
+          turnIndex: 2,
+          role: 'user',
+          content: '好的',
+          metadata: {},
+          createdAt: new Date(4).toISOString(),
+        },
+      ],
+    }),
+  );
+  assert.equal(staleOfferAcknowledgement.intent, 'general_chat');
+
   assert.equal(
     turns.isSnapshotOnlySortTurn({
       filterPatch: { sortRule: 'relevance_desc' },

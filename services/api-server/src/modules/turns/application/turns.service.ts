@@ -25,6 +25,7 @@ import {
   extractShoppingFilterPatch,
 } from "../../../common/shopping/shopping-filter-heuristics";
 import {
+  ConversationTurnParseInput,
   ConversationTurnParseResult,
   ProductProfileResult,
 } from "../../../adapters/model/model-adapter.interface";
@@ -142,9 +143,14 @@ export class TurnsService {
       latestUserMessage: dto.message,
       productProfile: profile,
     });
+    const searchRequestMessage = this.resolveTurnSearchMessage(
+      dto.message,
+      context,
+    );
     const parsedTurn = this.forceProductSearchTurn(
       dto.message,
       await this.conversationIntentAdapter.parseTurn(context),
+      context,
     );
     const currentFilter = this.filterState.normalizeState(
       context.effectiveFilter,
@@ -273,11 +279,11 @@ export class TurnsService {
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
     const searchProfile = this.buildTurnSearchProfile(
       profile,
-      dto.message,
+      searchRequestMessage,
       filterMerge.effectiveFilter,
     );
     const searchKeywords = this.buildTurnKeywords(
-      dto.message,
+      searchRequestMessage,
       keywords,
       searchProfile,
     );
@@ -306,7 +312,7 @@ export class TurnsService {
     });
     const { candidates, fallback } = searchResult;
     const assistantMessage = this.buildPostSearchAssistantMessage({
-      message: dto.message,
+      message: searchRequestMessage,
       parsedTurn,
       candidates,
       fallback,
@@ -1207,8 +1213,10 @@ export class TurnsService {
   private forceProductSearchTurn(
     message: string,
     parsedTurn: ConversationTurnParseResult,
+    context: ConversationTurnParseInput,
   ): ConversationTurnParseResult {
-    if (this.isAdviceFirstQuestion(message)) {
+    const searchContinuation = this.findSearchContinuation(message, context);
+    if (this.isAdviceFirstQuestion(message) && !searchContinuation) {
       return parsedTurn;
     }
     const localPatch = this.buildLocalFilterPatch(message);
@@ -1236,6 +1244,7 @@ export class TurnsService {
       };
     }
     const shouldSearch =
+      searchContinuation !== null ||
       this.isProductSearchRequest(message) ||
       this.isExplicitFilterRequest(message) ||
       (hasLocalPatch && !this.isAdviceOnlyQuestion(message));
@@ -1260,8 +1269,119 @@ export class TurnsService {
       raw: {
         ...(parsedTurn.raw ?? {}),
         forcedBy: "turns_service_product_search_guard",
+        ...(searchContinuation
+          ? {
+              searchContinuation: searchContinuation.trigger,
+              inheritedSearchMessage: searchContinuation.queryMessage,
+            }
+          : {}),
       },
     };
+  }
+
+  private resolveTurnSearchMessage(
+    message: string,
+    context: ConversationTurnParseInput,
+  ) {
+    const continuation = this.findSearchContinuation(message, context);
+    if (!continuation) return message;
+    return `${continuation.queryMessage} ${message}`.trim();
+  }
+
+  private findSearchContinuation(
+    message: string,
+    context: ConversationTurnParseInput,
+  ): {
+    queryMessage: string;
+    trigger: "affirmative_reply" | "contextual_search_command";
+  } | null {
+    const normalized = message.trim();
+    const affirmativeReply =
+      /^(好|好的|好啊|可以|行|行的|没问题|需要|要|嗯|嗯嗯|对|是的|当然|搜吧|搜索吧|帮我搜|帮我搜索|麻烦了|开始吧)[\s。！!，,]*$/i.test(
+        normalized,
+      );
+    const contextualSearchCommand =
+      /^(?:请|麻烦)?(?:直接|现在|马上)?(?:为我|帮我)?(?:搜索|搜一下|搜|找一下|找)(?:具体商品|具体款|商品|鞋款|一批)?(?:吧|一下)?[\s。！!，,]*$/i.test(
+        normalized,
+      );
+    if (!affirmativeReply && !contextualSearchCommand) return null;
+
+    const previousMessages = context.recentMessages.filter(
+      (item) =>
+        !(
+          item.role === "user" &&
+          item.turnIndex === context.turnIndex &&
+          item.content.trim() === normalized
+        ),
+    );
+    const offerIndex = this.findLastIndex(previousMessages, (item) => {
+      if (item.role !== "assistant") return false;
+      return this.isSearchOfferMessage(item.content);
+    });
+    if (offerIndex < 0) return null;
+    if (affirmativeReply) {
+      const latestAssistantIndex = this.findLastIndex(
+        previousMessages,
+        (item) => item.role === "assistant",
+      );
+      if (latestAssistantIndex !== offerIndex) return null;
+    }
+
+    for (let index = offerIndex - 1; index >= 0; index -= 1) {
+      const candidate = previousMessages[index];
+      if (candidate.role !== "user") continue;
+      const candidateMessage = candidate.content.trim();
+      if (
+        candidateMessage.length === 0 ||
+        this.isAcknowledgementMessage(candidateMessage) ||
+        this.isContextOnlySearchCommand(candidateMessage)
+      ) {
+        continue;
+      }
+      if (
+        this.isAdviceFirstQuestion(candidateMessage) ||
+        this.isProductSearchRequest(candidateMessage) ||
+        /鞋|shoe|shoes|sneaker|通勤|上班|上课|跑步|篮球|休闲|穿搭|商品|产品/i.test(
+          candidateMessage,
+        )
+      ) {
+        return {
+          queryMessage: candidateMessage,
+          trigger: affirmativeReply
+            ? "affirmative_reply"
+            : "contextual_search_command",
+        };
+      }
+    }
+    return null;
+  }
+
+  private isSearchOfferMessage(message: string) {
+    return /(?:需要|要不要|是否|可以|要我|让我|我来).{0,12}(?:帮你|为你)?.{0,8}(?:搜索|搜一批|搜一下|找一批|找具体|搜索具体)|(?:搜索|搜一批|搜一下|找一批|找具体|搜索具体).{0,12}(?:吗|么|？|\?)/i.test(
+      message,
+    );
+  }
+
+  private isAcknowledgementMessage(message: string) {
+    return /^(好|好的|好啊|可以|行|行的|没问题|嗯|嗯嗯|对|是的|当然|谢谢|感谢|麻烦了)[\s。！!，,]*$/i.test(
+      message.trim(),
+    );
+  }
+
+  private isContextOnlySearchCommand(message: string) {
+    return /^(?:请|麻烦)?(?:直接|现在|马上)?(?:为我|帮我)?(?:搜索|搜一下|搜|找一下|找)(?:具体商品|具体款|商品|鞋款|一批)?(?:吧|一下)?[\s。！!，,]*$/i.test(
+      message.trim(),
+    );
+  }
+
+  private findLastIndex<T>(
+    items: T[],
+    predicate: (item: T) => boolean,
+  ): number {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      if (predicate(items[index])) return index;
+    }
+    return -1;
   }
 
   private buildLocalFilterPatch(message: string): Record<string, unknown> {
