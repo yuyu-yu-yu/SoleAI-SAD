@@ -148,6 +148,7 @@ export class CandidatesService {
         queryEmbedding: context.queryEmbedding,
         queryImageUrl: null,
         embeddingKind:
+          context.preprocess?.selectionSource === "text_query" ||
           context.preprocess?.selectionSource === "text_turn"
             ? "multimodal"
             : "visual",

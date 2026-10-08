@@ -303,6 +303,8 @@ export class TurnsService {
     );
     filterMerge.effectiveFilter.categoryScope = searchProfile.category;
     Object.assign(filterMerge.rawJson, filterMerge.effectiveFilter);
+    const latestPreprocessIsText =
+      this.isTextQueryPreprocessSnapshot(latestPreprocess);
     const canReuseExistingQueryEmbedding =
       !profile || normalizeProductCategory(profile.category) === searchProfile.category;
     const existingQueryEmbedding = canReuseExistingQueryEmbedding
@@ -324,9 +326,14 @@ export class TurnsService {
       keywords: searchKeywords,
       filters: filterMerge.effectiveFilter,
       profile: searchProfile,
-      assetId: session.assetId,
+      assetId: latestPreprocessIsText ? undefined : session.assetId,
       queryEmbedding: queryEmbedding.length > 0 ? queryEmbedding : undefined,
-      embeddingKind: existingQueryEmbedding.length > 0 ? "visual" : undefined,
+      embeddingKind:
+        existingQueryEmbedding.length > 0
+          ? latestPreprocessIsText
+            ? "multimodal"
+            : "visual"
+          : undefined,
     });
     const { candidates, fallback } = searchResult;
     const assistantMessage = this.buildPostSearchAssistantMessage({
@@ -1261,6 +1268,15 @@ export class TurnsService {
       this.searchProvider.searchMoreShoes &&
       queryEmbedding &&
       queryEmbedding.length > 0,
+    );
+  }
+
+  private isTextQueryPreprocessSnapshot(
+    preprocess: { selectionSource?: string | null } | null | undefined,
+  ) {
+    return (
+      preprocess?.selectionSource === "text_query" ||
+      preprocess?.selectionSource === "text_turn"
     );
   }
 

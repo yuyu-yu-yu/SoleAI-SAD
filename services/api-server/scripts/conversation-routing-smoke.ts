@@ -89,6 +89,9 @@ type TurnsInternals = {
     items: Array<Record<string, unknown>>,
     filters: Record<string, unknown>,
   ): Array<Record<string, unknown>>;
+  isTextQueryPreprocessSnapshot(
+    preprocess: { selectionSource?: string | null } | null | undefined,
+  ): boolean;
 };
 
 const baseParsedTurn: ConversationTurnParseResult = {
@@ -570,6 +573,18 @@ async function main() {
     searchOfferContext,
   );
   assert.equal(confirmedSearch.intent, 'refine_filter');
+  assert.equal(
+    turns.isTextQueryPreprocessSnapshot({ selectionSource: 'text_query' }),
+    true,
+  );
+  assert.equal(
+    turns.isTextQueryPreprocessSnapshot({ selectionSource: 'text_turn' }),
+    true,
+  );
+  assert.equal(
+    turns.isTextQueryPreprocessSnapshot({ selectionSource: 'auto' }),
+    false,
+  );
   assert.equal(
     turns.resolveTurnSearchMessage('好的', searchOfferContext),
     '有什么适合通勤穿的鞋吗',
