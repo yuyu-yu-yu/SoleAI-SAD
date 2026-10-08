@@ -79,7 +79,7 @@ export class SearchDebugService {
   async run(input: SearchDebugInput) {
     const startedAt = Date.now();
     const timeline: TimelineStep[] = [];
-    const categoryHint = normalizeProductCategory(input.categoryHint ?? 'shoe');
+    const categoryHint = normalizeProductCategory(input.categoryHint ?? 'general');
     const resultLimit = this.normalizePositiveInteger(input.resultLimit, 30, 100);
     const topK = this.normalizePositiveInteger(
       input.topK,

@@ -136,7 +136,7 @@ export class SessionsService {
     if (!asset) throw new NotFoundException("IMAGE_ASSET_NOT_FOUND");
 
     const sessionId = createId("sess");
-    const category = normalizeProductCategory(dto.categoryHint ?? "shoe");
+    const category = normalizeProductCategory(dto.categoryHint ?? "general");
     const hasInitialSubjectSelection = !!dto.initialSubjectSelection?.box;
     const initialSubjectSelection =
       dto.initialSubjectSelection?.box ?? this.defaultInitialSubjectSelection();
@@ -848,7 +848,7 @@ export class SessionsService {
 
     const baseProfile =
       this.candidateSearchContextAdapter.toProfile(session.profileSnapshot) ??
-      this.buildPendingImageProfile(session.categoryHint ?? "shoe");
+      this.buildPendingImageProfile(session.categoryHint ?? "general");
     const profile = this.mergeUserProductProfile(baseProfile, dto);
     await this.writeDetailedProfileSnapshot(sessionId, profile, {
       detailedProfileStatus: "ready",
@@ -1061,6 +1061,7 @@ export class SessionsService {
       stockOnly: false,
       ...(input.dto.filters ?? {}),
     });
+    initialFilter.categoryScope ??= input.category;
     const assistantMessage =
       await this.buildInitialConversationAssistantMessage({
         message: input.message,
@@ -1370,7 +1371,7 @@ export class SessionsService {
         input.categoryHint,
       );
     } catch {
-      return this.normalizeSupportedCategory(input.categoryHint, "shoe");
+      return this.normalizeSupportedCategory(input.categoryHint, "general");
     }
   }
 
@@ -1379,7 +1380,7 @@ export class SessionsService {
     categoryHint: string,
   ) {
     if (!categoryPromise) {
-      return this.normalizeSupportedCategory(categoryHint, "shoe");
+      return this.normalizeSupportedCategory(categoryHint, "general");
     }
     try {
       return await this.withTimeout(
@@ -1387,7 +1388,7 @@ export class SessionsService {
         this.categoryRecognitionTimeoutMs(),
       );
     } catch {
-      return this.normalizeSupportedCategory(categoryHint, "shoe");
+      return this.normalizeSupportedCategory(categoryHint, "general");
     }
   }
 
@@ -1490,19 +1491,20 @@ export class SessionsService {
     const raw = snapshot
       ? fromJson<Record<string, unknown>>(snapshot.rawJson, {})
       : {};
+    const category = normalizeProductCategory(
+      patch.categoryHint ?? raw.categoryHint ?? raw.category,
+      "general",
+    );
     await this.prisma.productProfileSnapshot.upsert({
       where: { sessionId },
       create: {
         id: createId("profile_snap"),
         sessionId,
-        category: normalizeProductCategory(
-          patch.categoryHint ?? raw.categoryHint ?? raw.category,
-          "shoe",
-        ),
+        category,
         brand: null,
         size: null,
         color: null,
-        keywordsJson: toJsonArrayString(["shoe"]),
+        keywordsJson: toJsonArrayString(productCategoryKeywords(category)),
         styleTagsJson: toJsonArrayString([]),
         sceneTagsJson: toJsonArrayString([]),
         confidence: 0,
@@ -1783,6 +1785,7 @@ export class SessionsService {
     if (this.isAdviceFirstQuestion(input.message)) {
       return this.buildLocalShoppingAdviceAssistantMessage(
         input.message,
+        input.profile.category,
         userMemoryContext?.derived ?? null,
       );
     }
@@ -1880,8 +1883,16 @@ export class SessionsService {
 
   private buildLocalShoppingAdviceAssistantMessage(
     message: string,
+    category: string,
     memory: UserMemoryContext["derived"] | null,
   ) {
+    const normalizedCategory = normalizeProductCategory(category, "general");
+    if (normalizedCategory !== "shoe") {
+      return this.buildLocalCategoryAdviceAssistantMessage(
+        message,
+        normalizedCategory,
+      );
+    }
     const gender = this.extractShoppingGender(message, memory);
     const genderPrefix =
       gender === "male" ? "男生" : gender === "female" ? "女生" : "";
@@ -1906,6 +1917,29 @@ export class SessionsService {
     }
 
     return "选鞋我会先看使用场景、预算、脚感需求和搭配风格。走路多优先缓震和支撑，想百搭优先低调配色，运动场景再按跑步、篮球或训练细分。需要我按这个方向帮你搜一批具体款吗？";
+  }
+
+  private buildLocalCategoryAdviceAssistantMessage(
+    message: string,
+    category: string,
+  ) {
+    if (category === "computer") {
+      const student = /学生|上课|学习|校园|大学|高中/i.test(message);
+      if (/笔记本|laptop|notebook|便携/i.test(message) || student) {
+        const subject = student ? "学生用电脑" : "笔记本电脑";
+        return `${subject}我会先看预算、便携性、续航、性能和售后。上课和宿舍两头带建议优先轻薄本或全能本，至少 16GB 内存和 512GB 固态；如果要剪视频、建模或游戏，再看独显和散热。需要我按这个方向帮你搜索具体型号吗？`;
+      }
+      return "选电脑我会先看预算、用途、便携性、性能、屏幕和售后。办公学习优先轻薄本，创作和游戏再看独显、散热和扩展能力。需要我按这个方向帮你搜索具体型号吗？";
+    }
+
+    const label = getProductCategoryDefinition(category).labelZh;
+    if (category === "phone") {
+      return "选手机我会先看预算、系统偏好、续航、拍照、性能和存储。日常使用优先续航和手感，游戏或拍照再分别看芯片、散热和影像配置。需要我按这个方向帮你搜索具体机型吗？";
+    }
+    if (category === "headphones") {
+      return "选耳机我会先看佩戴方式、降噪、音质、通话和续航。通勤优先主动降噪和佩戴稳定，运动场景重点看防水和不易掉。需要我按这个方向帮你搜索具体型号吗？";
+    }
+    return `选${label}我会先看使用场景、预算、核心参数和售后，再按你的偏好缩小范围。需要我按这个方向帮你搜索具体商品吗？`;
   }
 
   private extractShoppingGender(

@@ -15,5 +15,5 @@ export interface CandidateSearchContextAdapter {
   ): number[];
   toFilterRaw(filter: Pick<FilterSnapshot, 'rawJson'> | null): Record<string, unknown>;
   toProfile(snapshot: ProductProfileSnapshot | null): ProductProfileResult | null;
-  toKeywords(snapshot: Pick<ProductProfileSnapshot, 'keywordsJson'> | null): string[];
+  toKeywords(snapshot: Pick<ProductProfileSnapshot, 'keywordsJson' | 'category'> | null): string[];
 }

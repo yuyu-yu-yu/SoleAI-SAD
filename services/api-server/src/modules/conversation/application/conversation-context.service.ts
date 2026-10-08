@@ -9,7 +9,10 @@ import {
 } from '../../../adapters/model/model-adapter.interface';
 import { createId } from '../../../common/utils/id';
 import { toJsonString } from '../../../common/utils/json';
-import { normalizeProductCategory } from '../../../common/catalog/product-categories';
+import {
+  normalizeProductCategory,
+  normalizeProductCategoryOrNull,
+} from '../../../common/catalog/product-categories';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { ProfileSchemaRegistryService } from '../../prompt-assets/application/profile-schema-registry.service';
 import { PromptRegistryService } from '../../prompt-assets/application/prompt-registry.service';
@@ -62,9 +65,15 @@ export class ConversationContextService {
     const session = await this.prisma.querySession.findUnique({ where: { id: input.sessionId } });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
-    const category = normalizeProductCategory(session.categoryHint ?? 'shoe');
-    const [latestFilter, recentMessages, latestSummary, candidateSummary, userMemoryContext] = await Promise.all([
-      this.getLatestFilter(input.sessionId),
+    const latestFilter = await this.getLatestFilter(input.sessionId);
+    const category = normalizeProductCategory(
+      normalizeProductCategoryOrNull(input.latestUserMessage) ??
+        session.categoryHint ??
+        latestFilter.categoryScope ??
+        input.productProfile?.category,
+      'general',
+    );
+    const [recentMessages, latestSummary, candidateSummary, userMemoryContext] = await Promise.all([
       this.getRecentMessages(input.sessionId, 12),
       this.getLatestSummary(input.sessionId),
       this.getCandidateSummary(input.sessionId, 5),
@@ -98,7 +107,12 @@ export class ConversationContextService {
     });
     if (!session) throw new NotFoundException('SESSION_NOT_FOUND');
 
-    const [messages, summaries, latestFilter, candidateSummary, userMemoryContext] = await Promise.all([
+    const latestFilter = await this.getLatestFilter(sessionId);
+    const category = normalizeProductCategory(
+      session.categoryHint ?? latestFilter.categoryScope ?? session.profileSnapshot?.category,
+      'general',
+    );
+    const [messages, summaries, candidateSummary, userMemoryContext] = await Promise.all([
       this.prisma.conversationMessage.findMany({
         where: { sessionId },
         orderBy: [{ turnIndex: 'asc' }, { createdAt: 'asc' }],
@@ -107,17 +121,12 @@ export class ConversationContextService {
         where: { sessionId },
         orderBy: [{ coveredTurnIndex: 'desc' }, { createdAt: 'desc' }],
       }),
-      this.getLatestFilter(sessionId),
       this.getCandidateSummary(sessionId, 5),
       session.userId
-        ? this.userMemoryContext.getContext(
-            session.userId,
-            normalizeProductCategory(session.categoryHint ?? 'shoe'),
-          )
+        ? this.userMemoryContext.getContext(session.userId, category)
         : Promise.resolve(null),
     ]);
 
-    const category = normalizeProductCategory(session.categoryHint ?? 'shoe');
     const prompt = this.promptRegistry.getConversationPrompt(category);
     const outputSchema = this.promptRegistry.getFilterOutputSchema();
     const profileSchema = this.profileSchemaRegistry.getProfileSchema(category);

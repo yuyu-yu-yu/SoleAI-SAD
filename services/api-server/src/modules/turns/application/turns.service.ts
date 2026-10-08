@@ -10,7 +10,11 @@ import { createHash } from "crypto";
 import { CandidateItem } from "@prisma/client";
 import { PrismaService } from "../../../persistence/prisma/prisma.service";
 import { createId } from "../../../common/utils/id";
-import { fromJson, toJsonString } from "../../../common/utils/json";
+import {
+  fromJson,
+  toJsonArrayString,
+  toJsonString,
+} from "../../../common/utils/json";
 import {
   getProductCategoryDefinition,
   normalizeProductCategory,
@@ -298,8 +302,12 @@ export class TurnsService {
       searchProfile,
     );
     filterMerge.effectiveFilter.categoryScope = searchProfile.category;
-    const existingQueryEmbedding =
-      this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess);
+    Object.assign(filterMerge.rawJson, filterMerge.effectiveFilter);
+    const canReuseExistingQueryEmbedding =
+      !profile || normalizeProductCategory(profile.category) === searchProfile.category;
+    const existingQueryEmbedding = canReuseExistingQueryEmbedding
+      ? this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess)
+      : [];
     const generatedQueryEmbedding =
       existingQueryEmbedding.length > 0
         ? []
@@ -333,7 +341,9 @@ export class TurnsService {
       assistantMessage,
     };
     const candidateSnapshotId = createId("cand_snap");
-    let preprocessSnapshotId = latestPreprocess?.id ?? null;
+    let preprocessSnapshotId = canReuseExistingQueryEmbedding
+      ? (latestPreprocess?.id ?? null)
+      : null;
 
     await this.prisma.$transaction(async (tx) => {
       if (!preprocessSnapshotId && queryEmbedding.length > 0) {
@@ -435,7 +445,47 @@ export class TurnsService {
           currentTurnIndex: nextTurnIndex,
           status: fallback ? "degraded_ready" : "ready",
           stage: "candidate_ready",
+          categoryHint: searchProfile.category,
           degraded: fallback !== null,
+        },
+      });
+      await tx.productProfileSnapshot.upsert({
+        where: { sessionId },
+        create: {
+          id: createId("profile_snap"),
+          sessionId,
+          category: searchProfile.category,
+          brand: searchProfile.brand,
+          size: searchProfile.size,
+          color: searchProfile.color,
+          keywordsJson: toJsonArrayString(searchProfile.keywords),
+          styleTagsJson: toJsonArrayString(searchProfile.styleTags),
+          sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
+          confidence: searchProfile.confidence,
+          rawJson: toJsonString({
+            ...searchProfile.raw,
+            modelLine: searchProfile.modelLine ?? null,
+            colorFamily: searchProfile.colorFamily ?? null,
+            colorway: searchProfile.colorway ?? null,
+            shoeType: searchProfile.shoeType ?? null,
+          }),
+        },
+        update: {
+          category: searchProfile.category,
+          brand: searchProfile.brand,
+          size: searchProfile.size,
+          color: searchProfile.color,
+          keywordsJson: toJsonArrayString(searchProfile.keywords),
+          styleTagsJson: toJsonArrayString(searchProfile.styleTags),
+          sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
+          confidence: searchProfile.confidence,
+          rawJson: toJsonString({
+            ...searchProfile.raw,
+            modelLine: searchProfile.modelLine ?? null,
+            colorFamily: searchProfile.colorFamily ?? null,
+            colorway: searchProfile.colorway ?? null,
+            shoeType: searchProfile.shoeType ?? null,
+          }),
         },
       });
 
@@ -1535,6 +1585,10 @@ export class TurnsService {
     }
 
     const parts: string[] = [];
+    const category = normalizeProductCategory(
+      effectiveFilter.categoryScope,
+      "general",
+    );
     const priceMax = this.toString(
       filterPatch.priceMax ?? effectiveFilter.priceMax,
     );
@@ -1568,9 +1622,20 @@ export class TurnsService {
     const color = this.toString(filterPatch.color ?? effectiveFilter.color);
     if (color) parts.push(`只看${this.displayColor(color)}的结果`);
     const size = this.toString(filterPatch.size ?? effectiveFilter.size);
-    if (size) parts.push(`只看 ${size} 码的结果`);
+    if (size) {
+      parts.push(
+        category === "shoe" ? `只看 ${size} 码的结果` : `只看 ${size} 尺寸/规格的结果`,
+      );
+    }
     const brand = this.toString(filterPatch.brand ?? effectiveFilter.brand);
-    if (brand) parts.push(`只看 ${brand} 相关鞋款`);
+    if (brand) {
+      const label = getProductCategoryDefinition(category).labelZh;
+      parts.push(
+        category === "shoe"
+          ? `只看 ${brand} 相关鞋款`
+          : `只看 ${brand} 相关${category === "general" ? "商品" : label}`,
+      );
+    }
     if (filterPatch.shopType === "flagship" || effectiveFilter.shopType === "flagship") {
       parts.push("优先旗舰店结果");
     }
@@ -1671,22 +1736,24 @@ export class TurnsService {
       null;
     const shoeType =
       canUseShoeState
-        ? this.extractShoeType(message) ?? baseProfile?.shoeType ?? null
+        ? this.extractShoeType(message) ??
+          (sameBaseCategory ? baseProfile?.shoeType : null) ??
+          null
         : null;
     const gender = this.extractGender(message);
 
     return {
       category,
       brand,
-      modelLine: baseProfile?.modelLine ?? null,
+      modelLine: sameBaseCategory ? (baseProfile?.modelLine ?? null) : null,
       colorFamily: color,
-      colorway: baseProfile?.colorway ?? null,
+      colorway: sameBaseCategory ? (baseProfile?.colorway ?? null) : null,
       shoeType,
       size,
       color,
-      styleTags: baseProfile?.styleTags ?? [],
+      styleTags: sameBaseCategory ? (baseProfile?.styleTags ?? []) : [],
       sceneTags: [
-        ...(baseProfile?.sceneTags ?? []),
+        ...(sameBaseCategory ? (baseProfile?.sceneTags ?? []) : []),
         ...(category === "shoe" && shoeType ? [shoeType] : []),
         ...(category === "shoe" && gender ? [gender] : []),
       ].filter((item, index, items) => items.indexOf(item) === index),
@@ -1701,7 +1768,7 @@ export class TurnsService {
       }),
       confidence: Math.max(baseProfile?.confidence ?? 0, 0.68),
       raw: {
-        ...(baseProfile?.raw ?? {}),
+        ...(sameBaseCategory ? (baseProfile?.raw ?? {}) : {}),
         source: "turn_text_query",
         latestUserMessage: message,
         gender,
@@ -1772,8 +1839,8 @@ export class TurnsService {
     );
     filter.categoryScope = mentionedCategory;
     if (mentionedCategory === previousCategory) return;
-    delete filter.brand;
-    delete filter.size;
+    filter.brand = null;
+    filter.size = null;
   }
 
   private hasProductSearchSignal(message: string) {
