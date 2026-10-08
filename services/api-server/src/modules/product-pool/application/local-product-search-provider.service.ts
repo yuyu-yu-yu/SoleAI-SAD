@@ -77,7 +77,7 @@ interface PriceStats {
 const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
 const SEARCH_RESULT_POLICY_VERSION =
-  "tag_then_ann_v3_match_only_default_sort";
+  "tag_then_ann_v3_match_only_color_scope_v1";
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
@@ -668,6 +668,16 @@ export class LocalProductSearchProviderService implements SearchProvider {
     ) {
       return false;
     }
+    const color =
+      this.toString(filters.color) ??
+      this.toString(constraints.color) ??
+      this.toString(profile.colorFamily ?? profile.color ?? profile.colorway);
+    if (
+      color &&
+      !this.productMatchesColorScope(candidate.product, color, true)
+    ) {
+      return false;
+    }
 
     if (filters.requireProfileTagMatch !== true) return true;
     return candidate.recallSources.has("tag") && candidate.tagMatchScore > 0;
@@ -736,12 +746,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       ) {
         return false;
       }
-      if (
-        color &&
-        !this.normalize(product.colorFamily)?.includes(
-          this.normalize(color) ?? "",
-        )
-      ) {
+      if (color && !this.productMatchesColorScope(product, color, true)) {
         return false;
       }
       return true;
@@ -891,10 +896,20 @@ export class LocalProductSearchProviderService implements SearchProvider {
     let score = 0;
     if (this.matchBrand(product.brand, profile.brand)) score += 0.3;
     if (this.match(product.modelLine, profile.modelLine)) score += 0.28;
-    if (this.match(product.colorFamily, profile.colorFamily ?? profile.color)) {
+    if (
+      this.productMatchesProfileColor(
+        product,
+        profile.colorFamily ?? profile.color,
+      )
+    ) {
       score += 0.18;
     }
-    if (this.match(product.colorway, profile.colorway)) score += 0.1;
+    if (
+      this.match(product.colorway, profile.colorway) ||
+      this.productMatchesProfileColor(product, profile.colorway)
+    ) {
+      score += 0.1;
+    }
     if (this.matchShoeType(product.shoeType, profile.shoeType)) score += 0.08;
     if (this.match(product.category, profile.category)) score += 0.06;
     return Number(this.clamp01(score).toFixed(6));
@@ -1218,6 +1233,102 @@ export class LocalProductSearchProviderService implements SearchProvider {
       titleBrands.size === 0 ||
       (titleBrands.size === 1 && titleBrands.has(expectedBrand))
     );
+  }
+
+  private productMatchesProfileColor(
+    product: Product,
+    color?: string | null,
+  ) {
+    if (!color) return false;
+    return this.productMatchesColorScope(product, color, true);
+  }
+
+  private productMatchesColorScope(
+    product: Product,
+    expectedColor: string,
+    requireKnownColor: boolean,
+  ) {
+    const expectedFamilies = this.normalizeColorFamilies(expectedColor);
+    if (expectedFamilies.size === 0) return false;
+
+    const productFamilies = this.productColorFamilies(product);
+    if (productFamilies.size === 0) {
+      return requireKnownColor
+        ? false
+        : this.match(product.colorFamily, expectedColor) ||
+            this.match(product.colorway, expectedColor) ||
+            this.match(product.title, expectedColor);
+    }
+
+    return this.colorFamiliesCompatible(expectedFamilies, productFamilies);
+  }
+
+  private productColorFamilies(product: Product) {
+    const primary = this.normalizeColorFamilies(product.colorFamily);
+    if (primary.size > 0) return primary;
+    const colorway = this.normalizeColorFamilies(product.colorway);
+    if (colorway.size > 0) return colorway;
+    return this.colorFamiliesFromValues([
+      product.title,
+      product.modelLine,
+      product.keywordsJson,
+    ]);
+  }
+
+  private colorFamiliesFromValues(values: Array<string | null | undefined>) {
+    const families = new Set<string>();
+    for (const value of values) {
+      for (const family of this.normalizeColorFamilies(value)) {
+        families.add(family);
+      }
+    }
+    return families;
+  }
+
+  private colorFamiliesCompatible(
+    expectedFamilies: Set<string>,
+    productFamilies: Set<string>,
+  ) {
+    if (expectedFamilies.has("multi")) {
+      return productFamilies.has("multi") || productFamilies.size > 1;
+    }
+    if (productFamilies.has("multi")) return false;
+    if (expectedFamilies.size !== productFamilies.size) return false;
+    return [...expectedFamilies].every((family) => productFamilies.has(family));
+  }
+
+  private normalizeColorFamilies(value?: string | null) {
+    const raw = value?.trim().toLowerCase();
+    const families = new Set<string>();
+    if (!raw) return families;
+
+    const compact = this.normalizeCompact(raw) ?? "";
+    const has = (pattern: RegExp) => pattern.test(raw) || pattern.test(compact);
+    const add = (family: string) => families.add(family);
+
+    if (has(/blackwhite|whiteblack|黑白|熊猫|panda/i)) {
+      add("black");
+      add("white");
+    }
+    if (has(/^(multi|multicolor|multi_color)$|彩色|多色|拼色|撞色|multicolou?r|multi[-_\s]?color/i)) {
+      add("multi");
+    }
+    if (has(/black|纯黑|黑色|黑鞋|黑款|雅黑/u)) add("black");
+    if (has(/white|offwhite|ivory|纯白|白色|白鞋|小白鞋|米白|奶白|象牙白|乳白/u)) {
+      add("white");
+    }
+    if (has(/gray|grey|silver|灰色|灰鞋|银色|银灰/u)) add("gray");
+    if (has(/blue|navy|蓝色|蓝鞋|藏青|宝蓝|天蓝/u)) add("blue");
+    if (has(/red|红色|红鞋|酒红|枣红/u)) add("red");
+    if (has(/green|绿色|绿鞋|军绿|墨绿/u)) add("green");
+    if (has(/yellow|gold|黄色|黄鞋|金色|金黄/u)) add("yellow");
+    if (has(/brown|khaki|tan|棕色|棕鞋|褐色|咖色|卡其/u)) add("brown");
+    if (has(/beige|cream|米色|杏色|奶油色/u)) add("beige");
+    if (has(/pink|粉色|粉鞋|玫粉/u)) add("pink");
+    if (has(/purple|violet|紫色|紫鞋/u)) add("purple");
+    if (has(/orange|橙色|橘色|橙鞋|橘鞋/u)) add("orange");
+
+    return families;
   }
 
   private detectKnownBrands(value?: string | null) {

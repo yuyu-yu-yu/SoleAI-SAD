@@ -131,13 +131,19 @@ export function extractBrand(message: string) {
 export function extractColor(message: string) {
   const aliases: Array<[string, RegExp]> = [
     ["black_white", /黑白|熊猫|black\s*white|white\s*black/i],
-    ["white", /白色|白的|白鞋|米白|奶白|ivory|white/i],
+    ["white", /白色|白的|白鞋|小白鞋|米白|奶白|象牙白|乳白|off\s*white|ivory|white/i],
     ["black", /黑色|黑的|黑鞋|black/i],
-    ["gray", /灰色|灰的|grey|gray/i],
-    ["blue", /蓝色|蓝的|blue/i],
-    ["red", /红色|红的|red/i],
-    ["green", /绿色|绿的|green/i],
-    ["brown", /棕色|棕的|褐色|咖色|卡其|brown|khaki/i],
+    ["gray", /灰色|灰的|银色|银灰|grey|gray|silver/i],
+    ["blue", /蓝色|蓝的|藏青|宝蓝|天蓝|blue|navy/i],
+    ["red", /红色|红的|酒红|枣红|red/i],
+    ["green", /绿色|绿的|军绿|墨绿|green/i],
+    ["yellow", /黄色|黄的|金色|金黄|yellow|gold/i],
+    ["brown", /棕色|棕的|褐色|咖色|卡其|brown|khaki|tan/i],
+    ["beige", /米色|杏色|奶油色|beige|cream/i],
+    ["pink", /粉色|粉的|玫粉|pink/i],
+    ["purple", /紫色|紫的|purple|violet/i],
+    ["orange", /橙色|橘色|orange/i],
+    ["multi", /彩色|多色|拼色|撞色|multicolou?r|multi[-_\s]?color/i],
   ];
   for (const [color, pattern] of aliases) {
     if (pattern.test(message) && !isExclusionNear(message, pattern)) return color;

@@ -72,6 +72,7 @@ import {
 } from "../../../common/catalog/product-categories";
 import {
   extractBrand as extractBrandHeuristic,
+  extractColor as extractColorHeuristic,
   extractPriceMax as extractPriceMaxHeuristic,
   extractShoeSize as extractShoeSizeHeuristic,
   extractShoppingFilterPatch,
@@ -1625,7 +1626,9 @@ export class SessionsService {
     const brand = this.toString(profile.brand);
     const shoeType =
       profile.category === "shoe" ? this.toString(profile.shoeType) : null;
-    const color = this.toString(profile.color ?? profile.colorFamily);
+    const color = this.toString(
+      profile.colorFamily ?? profile.color ?? profile.colorway,
+    );
     return {
       ...filters,
       ...(brand
@@ -1957,15 +1960,7 @@ export class SessionsService {
   ): ProductProfileResult {
     const lower = message.toLowerCase();
     const category = normalizeProductCategory(message, categoryHint);
-    const colorFamily = /白|white/.test(lower)
-      ? "white"
-      : /黑|black/.test(lower)
-        ? "black"
-        : /蓝|blue/.test(lower)
-          ? "blue"
-          : /棕|brown/.test(lower)
-            ? "brown"
-            : null;
+    const colorFamily = extractColorHeuristic(message);
     const memoryBrand =
       memory?.favoriteBrands.length === 1 ? memory.favoriteBrands[0] : null;
     const memoryColor =

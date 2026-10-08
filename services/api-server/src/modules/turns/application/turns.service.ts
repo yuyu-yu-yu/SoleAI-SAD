@@ -1483,7 +1483,13 @@ export class TurnsService {
     if (normalized === "blue") return "蓝色";
     if (normalized === "red") return "红色";
     if (normalized === "green") return "绿色";
+    if (normalized === "yellow") return "黄色";
     if (normalized === "brown") return "棕色";
+    if (normalized === "beige") return "米色";
+    if (normalized === "pink") return "粉色";
+    if (normalized === "purple") return "紫色";
+    if (normalized === "orange") return "橙色";
+    if (normalized === "multi") return "多色";
     return color;
   }
 
