@@ -22,6 +22,7 @@ interface CatalogState {
 
 const DEFAULT_API_BASE =
   localStorage.getItem('catalog-api-base') ??
+  import.meta.env.PUBLIC_API_BASE_URL ??
   import.meta.env.VITE_API_BASE_URL ??
   'https://apiserver.zeabur.app';
 
@@ -55,7 +56,8 @@ app.innerHTML = `
           品类标签和 embedding 状态。该页面只读取公开展示接口，不包含上传、删除或重建等运维操作。
         </p>
         <div class="hero-actions">
-          <a class="link-button" href="/">图片搜索测试</a>
+          <a class="link-button" href="/">评委入口</a>
+          <a class="link-button" href="/debug.html">图片搜索测试</a>
           <a class="link-button" href="/product-pool.html">运维中心</a>
         </div>
       </div>

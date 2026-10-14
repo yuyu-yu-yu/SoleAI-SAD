@@ -131,8 +131,9 @@ if (path === '/adapt-debugger') {
 } else {
 const defaultApiBase =
   localStorage.getItem('debug-api-base') ??
+  import.meta.env.PUBLIC_API_BASE_URL ??
   import.meta.env.VITE_API_BASE_URL ??
-  'http://127.0.0.1:3000';
+  'https://apiserver.zeabur.app';
 
 const categoryOptions = [
   ['shoe', 'shoe · 鞋'],
