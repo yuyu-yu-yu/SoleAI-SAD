@@ -3,6 +3,12 @@ import { resolve } from 'node:path';
 
 export default defineConfig({
   envPrefix: ['VITE_', 'PUBLIC_'],
+  server: {
+    allowedHosts: ['judge.zeabur.app', '.zeabur.app'],
+  },
+  preview: {
+    allowedHosts: ['judge.zeabur.app', '.zeabur.app'],
+  },
   build: {
     rollupOptions: {
       input: {
