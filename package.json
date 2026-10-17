@@ -14,6 +14,10 @@
   "scripts": {
     "api:dev": "npm --workspace services/api-server run start:dev",
     "api:build": "npm --workspace services/api-server run build",
+    "api:test": "npm --workspace services/api-server run test",
+    "api:test:unit": "npm --workspace services/api-server run test:unit",
+    "api:test:e2e": "npm --workspace services/api-server run test:e2e",
+    "api:test:ci": "npm --workspace services/api-server run test:ci",
     "api:smoke:cache": "npm --workspace services/api-server run smoke:cache",
     "api:smoke:conversation": "npm --workspace services/api-server run smoke:conversation",
     "api:audit:natural-language": "npm --workspace services/api-server run audit:natural-language",

@@ -19,6 +19,13 @@ export class StandardSearchEventAdapterService implements SearchEventAdapter {
       ? fromJson<Record<string, unknown>>(session.profileSnapshot.rawJson, {})
       : {};
     const candidateItems = candidateSnapshot?.items ?? [];
+    const verifiedCount = candidateItems.filter((item) => {
+      const summary = fromJson<Record<string, unknown>>(
+        item.matchSummaryJson,
+        {},
+      );
+      return summary.verificationStatus === 'verified';
+    }).length;
 
     return [
       {
@@ -103,8 +110,8 @@ export class StandardSearchEventAdapterService implements SearchEventAdapter {
         type: 'verify_progress',
         sessionId,
         data: {
-          verifiedCount: candidateItems.length,
-          totalSelectedForVerification: candidateItems.length,
+          verifiedCount,
+          totalSelectedForVerification: verifiedCount,
         },
       },
       {

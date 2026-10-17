@@ -17,6 +17,9 @@ export class StandardProductSearchResultAdapterService
   toCandidateSeed(candidate: ProductSearchCandidateRecord): CandidateSeed {
     const product = candidate.product;
     const displayScore = this.displayMatchScore(candidate);
+    const verificationStatus = candidate.verification.verificationStatus;
+    const visualMatchConfidence =
+      verificationStatus === 'verified' ? candidate.visualVerifyScore : null;
     const productRawPayload = fromJson<Record<string, unknown>>(
       product.rawPayloadJson,
       {},
@@ -55,12 +58,14 @@ export class StandardProductSearchResultAdapterService
         matchScore: displayScore,
         sameProduct: candidate.verification.sameProduct,
         sameColorway: candidate.verification.sameColorway,
+        verificationStatus,
+        verificationSource: candidate.verification.verificationSource,
         annScore: candidate.annScore,
         rawAnnScore: candidate.rawAnnScore,
         annPassedMinScore: candidate.annPassedMinScore,
         embeddingKind: candidate.embeddingKind ?? null,
         tagMatchScore: candidate.tagMatchScore,
-        visualMatchConfidence: candidate.visualVerifyScore,
+        visualMatchConfidence,
         finalScore: candidate.finalScore,
       },
       normalizedAttributes: {
@@ -125,8 +130,7 @@ export class StandardProductSearchResultAdapterService
       candidate.tagMatchScore,
     );
     if (!Number.isFinite(rawScore) || rawScore <= 0) return 0;
-    if (rawScore >= 0.68) return this.clamp01(rawScore);
-    return this.clamp01(0.3 + rawScore * 1.6);
+    return this.clamp01(rawScore);
   }
 
   private buildRecommendationReason(candidate: ProductSearchCandidateRecord) {
@@ -134,8 +138,12 @@ export class StandardProductSearchResultAdapterService
       `综合匹配分 ${candidate.finalScore.toFixed(3)}`,
       `图像向量匹配 ${candidate.annScore.toFixed(3)}`,
       `标签匹配 ${candidate.tagMatchScore.toFixed(3)}`,
-      `视觉复核置信度 ${candidate.visualVerifyScore.toFixed(2)}`,
     ];
+    if (candidate.verification.verificationStatus === 'verified') {
+      reasons.push(`视觉复核置信度 ${candidate.visualVerifyScore.toFixed(2)}`);
+    } else {
+      reasons.push('该候选尚未经过逐商品视觉复核');
+    }
     if (candidate.product.stockStatus === 'in_stock') {
       reasons.push('当前标记为有货');
     }

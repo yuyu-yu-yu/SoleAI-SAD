@@ -801,9 +801,12 @@ export class LocalProductSearchProviderService implements SearchProvider {
       visualVerifyScore,
       finalScore: this.scoreFinal(candidate, visualVerifyScore),
       verification: {
-        sameProduct: true,
-        sameColorway: candidate.annScore >= 0.78,
+        sameProduct: null,
+        sameColorway: null,
         confidence: visualVerifyScore,
+        verificationStatus: "not_verified",
+        verificationSource:
+          candidate.annScore > 0 ? "ann_only" : "tag_only",
         raw: {
           mode,
           annScore: candidate.annScore,
