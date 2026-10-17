@@ -9,6 +9,7 @@ import { StorageAdapter } from "../storage/storage-adapter.interface";
 import { OBJECT_STORAGE_ADAPTER } from "../storage/storage.constants";
 import {
   CandidateVisualVerificationInput,
+  CandidateVisualVerificationResult,
   ConversationIntent,
   ConversationTurnParseInput,
   ConversationTurnParseResult,
@@ -386,7 +387,9 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
     );
   }
 
-  async verifyCandidateVisualMatch(input: CandidateVisualVerificationInput) {
+  async verifyCandidateVisualMatch(
+    input: CandidateVisualVerificationInput,
+  ): Promise<CandidateVisualVerificationResult> {
     const vision = this.resolveVisionConfig();
     if (
       !vision ||
@@ -454,6 +457,8 @@ export class OpenAiCompatibleModelAdapterService implements ModelAdapter {
       sameProduct: result.sameProduct === true,
       sameColorway: result.sameColorway === true,
       confidence: this.toNumber(result.confidence, 0),
+      verificationStatus: 'verified',
+      verificationSource: 'model',
       raw: { provider: "openai_compatible_vision", result },
     };
   }

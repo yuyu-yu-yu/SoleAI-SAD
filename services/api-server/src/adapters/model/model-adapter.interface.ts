@@ -68,9 +68,11 @@ export interface CandidateVisualVerificationInput {
 }
 
 export interface CandidateVisualVerificationResult {
-  sameProduct: boolean;
-  sameColorway: boolean;
+  sameProduct: boolean | null;
+  sameColorway: boolean | null;
   confidence: number;
+  verificationStatus: 'verified' | 'not_verified' | 'failed' | 'timeout';
+  verificationSource: 'model' | 'product_id' | 'ann_only' | 'tag_only';
   raw: Record<string, unknown>;
 }
 
