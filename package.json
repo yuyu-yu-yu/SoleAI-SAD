@@ -16,6 +16,8 @@
     "api:build": "npm --workspace services/api-server run build",
     "api:smoke:cache": "npm --workspace services/api-server run smoke:cache",
     "api:smoke:conversation": "npm --workspace services/api-server run smoke:conversation",
+    "api:audit:natural-language": "npm --workspace services/api-server run audit:natural-language",
+    "api:audit:natural-language:local": "npm --workspace services/api-server run audit:natural-language:local",
     "api:smoke:cloud": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/cloud-smoke-full.ps1",
     "product-pool:import": "node scripts/import-product-pool.mjs",
     "product-pool:import:seed": "node scripts/import-product-pool.mjs --file samples/product-pool/generated/taobao_real_shoes_20260604-first80-verified.json",
