@@ -21,9 +21,10 @@ const defaultApiBase =
   import.meta.env.VITE_API_BASE_URL ??
   'http://127.0.0.1:3000';
 const defaultToken = localStorage.getItem('ops-maintenance-token') ?? '';
+const defaultCloudMode = isCloudApiBase(defaultApiBase);
 
 const state = {
-  activeView: 'batches' as ActiveView,
+  activeView: (defaultCloudMode ? 'products' : 'batches') as ActiveView,
   stats: null as ProductPoolStats | null,
   batches: [] as BatchSummary[],
   batchTotal: 0,
@@ -34,7 +35,7 @@ const state = {
   products: [] as ProductListItem[],
   productTotal: 0,
   productOffset: 0,
-  productLimit: 30,
+  productLimit: defaultCloudMode ? 5 : 30,
   selectedProduct: null as ProductDetail | null,
   selectedProductIds: new Set<string>(),
   loading: new Set<string>(),
@@ -217,6 +218,7 @@ document.addEventListener('change', (event) => {
 });
 
 renderTokenState();
+switchView(state.activeView);
 void refreshAll();
 
 const pollTimer = window.setInterval(() => {
@@ -232,18 +234,33 @@ window.addEventListener('beforeunload', () => window.clearInterval(pollTimer));
 
 async function refreshAll() {
   saveConnection();
+  if (isCloudMode()) {
+    await loadProducts(false);
+    state.stats = null;
+    renderStatsFallback('云端演示模式默认跳过重统计接口，避免大库统计拖慢首屏。');
+    setConnectionHealthy(state.productTotal > 0);
+    if (state.productTotal > 0) {
+      toast(`已加载云端商品池，共 ${number(state.productTotal)} 条商品。`);
+    }
+    return;
+  }
+  const statsPromise = withTimeout(api.stats(), 8000, '云端概览统计响应超时');
+  await Promise.all([loadBatches(false), loadProducts(false)]);
   try {
-    const [stats] = await Promise.all([
-      api.stats(),
-      loadBatches(false),
-      loadProducts(false),
-    ]);
+    const stats = await statsPromise;
     state.stats = stats;
     renderStats();
     setConnectionHealthy(true);
   } catch (error) {
-    setConnectionHealthy(false);
-    toast(errorMessage(error), 'error');
+    state.stats = null;
+    renderStatsFallback(errorMessage(error));
+    setConnectionHealthy(state.productTotal > 0);
+    toast(
+      state.productTotal > 0
+        ? `概览统计暂不可用，商品列表已加载 ${number(state.productTotal)} 条。`
+        : errorMessage(error),
+      state.productTotal > 0 ? 'success' : 'error',
+    );
   }
 }
 
@@ -282,12 +299,42 @@ async function loadProducts(showErrors = true) {
       'category',
       'hasEmbedding',
     ]);
-    const result = await api.products(params);
+    let result = await withTimeout(
+      api.products(params),
+      isCloudMode() ? 8000 : 20000,
+      '商品列表响应超时',
+    );
+    if (isCloudMode() && result.items.length === 0 && state.productLimit > 1) {
+      params.set('limit', '1');
+      result = await withTimeout(api.products(params), 8000, '商品列表响应超时');
+    }
     state.products = result.items;
     state.productTotal = result.total;
     state.selectedProductIds.clear();
     renderProducts();
   } catch (error) {
+    if (isCloudMode() && state.productLimit > 1) {
+      try {
+        const fallbackParams = new URLSearchParams({
+          limit: '1',
+          offset: String(state.productOffset),
+        });
+        const result = await withTimeout(
+          api.products(fallbackParams),
+          8000,
+          '商品列表响应超时',
+        );
+        state.products = result.items;
+        state.productTotal = result.total;
+        state.productLimit = 1;
+        state.selectedProductIds.clear();
+        renderProducts();
+        toast(`云端商品池较慢，已切换为轻量展示，共 ${number(result.total)} 条商品。`);
+        return;
+      } catch {
+        // Fall through to the normal error state.
+      }
+    }
     tableError('productRows', errorMessage(error), 9);
     if (showErrors) toast(errorMessage(error), 'error');
   } finally {
@@ -636,6 +683,22 @@ function renderStats() {
   `;
 }
 
+function renderStatsFallback(reason: string) {
+  element('metricStrip').innerHTML = [
+    metricCard(
+      '商品总量',
+      state.productTotal > 0 ? number(state.productTotal) : '--',
+      state.productTotal > 0 ? '来自商品列表接口' : '等待商品列表加载',
+    ),
+    metricCard('概览统计', '暂不可用', reason),
+    metricCard('Visual 覆盖', '--', '云端统计接口恢复后显示'),
+    metricCard('Multimodal 覆盖', '--', '云端统计接口恢复后显示'),
+  ].join('');
+  element('distributionPanel').innerHTML = emptyBlock(
+    '云端概览统计暂不可用，可继续在商品列表中查看和筛选云端商品。',
+  );
+}
+
 function renderBatches() {
   const target = element('batchRows');
   if (state.loading.has('batches') && state.batches.length === 0) {
@@ -943,6 +1006,14 @@ function saveConnection() {
   renderTokenState();
 }
 
+function isCloudMode() {
+  return isCloudApiBase(apiBaseInput.value);
+}
+
+function isCloudApiBase(value: string) {
+  return /apiserver\.zeabur\.app/i.test(value);
+}
+
 function renderTokenState() {
   const target = element('tokenState');
   const ready = tokenInput.value.trim().length > 0;
@@ -952,6 +1023,16 @@ function renderTokenState() {
 
 function setConnectionHealthy(healthy: boolean) {
   element('tokenState').classList.toggle('is-error', !healthy);
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string) {
+  let timer = 0;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    window.clearTimeout(timer);
+  });
 }
 
 function toast(message: string, tone: 'success' | 'error' = 'success') {
