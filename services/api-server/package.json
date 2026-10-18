@@ -22,10 +22,10 @@
   },
   "dependencies": {
     "@nestjs/cli": "^11.0.10",
-    "@nestjs/common": "^11.1.23",
+    "@nestjs/common": "11.1.23",
     "@nestjs/config": "^4.0.4",
-    "@nestjs/core": "^11.1.23",
-    "@nestjs/platform-express": "^11.1.23",
+    "@nestjs/core": "11.1.23",
+    "@nestjs/platform-express": "11.1.23",
     "@nestjs/schematics": "^11.0.7",
     "@prisma/client": "^6.19.3",
     "@types/node": "^22.10.2",
