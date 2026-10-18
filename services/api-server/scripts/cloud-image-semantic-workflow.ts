@@ -70,7 +70,7 @@ async function uploadImage() {
   const extension = extname(imagePath).toLowerCase();
   const form = new FormData();
   form.set('variantType', 'compressed_recognition');
-  form.set('sourceType', 'android_camera');
+  form.set('sourceType', 'camera');
   form.set('isPrimaryRecognitionAsset', 'true');
   form.set(
     'file',
@@ -114,9 +114,9 @@ function candidateItems(data: JsonRecord) {
 
 function assertImageScoreThreshold(items: JsonRecord[]) {
   for (const item of items) {
-    const score = Number(record(item.matchSummary).annScore);
+    const score = Number(record(item.matchSummary).finalScore);
     if (Number.isFinite(score) && score > 0 && score < 0.55) {
-      throw new Error(`candidate ANN score below 0.55: ${score}`);
+      throw new Error(`candidate final score below 0.55: ${score}`);
     }
   }
 }
