@@ -199,7 +199,7 @@ export const PRODUCT_CATEGORY_DEFINITIONS = [
     group: 'digital',
     labelZh: '电脑',
     labelEn: 'Computer',
-    aliases: ['computer', 'laptop', 'notebook', 'desktop', 'pc', '电脑', '笔记本', '笔记本电脑', '台式机'],
+    aliases: ['computer', 'laptop', 'notebook', 'desktop', 'pc', '电脑', '笔记本', '笔记本电脑', '游戏本', '本子', '台式机'],
     classifierHints: ['computer', 'laptop', 'notebook computer', 'desktop PC', '电脑', '笔记本电脑'],
     detectionClasses: ['laptop', 'computer', 'keyboard monitor'],
     keywords: ['computer', 'laptop', '电脑'],
@@ -363,7 +363,12 @@ export function productCategoryDetectionClasses() {
 
 function normalizeCategoryToken(value: unknown) {
   return typeof value === 'string'
-    ? value.trim().toLowerCase().replace(/[\s_-]+/g, '')
+    ? value
+        .normalize('NFKC')
+        .replace(/[\u200B-\u200D\u2060\uFEFF]/gu, '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_-]+/g, '')
     : '';
 }
 
