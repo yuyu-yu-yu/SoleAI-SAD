@@ -15,6 +15,7 @@ import {
   normalizeProductCategoryOrNull,
 } from "../../../common/catalog/product-categories";
 import { extractShoppingFilterPatch } from "../../../common/shopping/shopping-filter-heuristics";
+import { analyzeShoppingLanguage } from "../../../common/shopping/shopping-language-analyzer";
 import { ConversationIntentAdapter } from "./conversation-intent-adapter.interface";
 
 const INTENTS: ConversationIntent[] = [
@@ -60,6 +61,11 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       ),
       confidence: this.toConfidence(parsed.confidence),
       raw: this.toRecord(parsed.raw),
+      semanticOperations: parsed.semanticOperations ?? [],
+      candidateRefs: parsed.candidateRefs ?? [],
+      profilePatch: this.toRecord(parsed.profilePatch),
+      profileRemove: this.toStringArray(parsed.profileRemove),
+      rejectedOperations: parsed.rejectedOperations ?? [],
     };
   }
 
@@ -68,40 +74,155 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   ): ConversationTurnParseResult | null {
     const message = input.latestUserMessage;
     if (this.isAdviceFirstQuestion(message)) return null;
-
-    const filterPatch = this.extractFilterPatch(message);
+    const analysis = analyzeShoppingLanguage(message, input);
+    const filterPatch = analysis.filterPatch;
+    const filterRemove = analysis.filterRemove;
     const hasPatch = Object.keys(filterPatch).length > 0;
-    if (this.isResetRequest(message)) {
+    const hasRemove = filterRemove.length > 0;
+
+    if (/刚才说错了|我说错了|前面说错了|不对但没说|correction$/iu.test(analysis.correctedText)) {
+      return {
+        intent: "ask_clarification",
+        filterPatch: {},
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage: "没关系，请告诉我需要改成什么条件。",
+        confidence: 0.99,
+        raw: { provider: "local_semantic_v2", localClassifier: "incomplete_correction" },
+        rejectedOperations: [{ field: "filterState", code: "CORRECTION_VALUE_REQUIRED", message: "请告诉我需要改成什么条件。" }],
+      };
+    }
+
+    if (/算了[，,。\s]*不买了|不买了|不想买了|停止推荐/iu.test(analysis.correctedText)) {
+      return {
+        intent: "general_chat",
+        filterPatch: {},
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage: "好的，本次商品搜索已停止。",
+        confidence: 0.99,
+        raw: { provider: "local_semantic_v2", localClassifier: "stop_shopping" },
+      };
+    }
+
+    if (/销量|新品|最新/iu.test(analysis.correctedText) && /排序|优先|先看|按/iu.test(analysis.correctedText)) {
+      return {
+        intent: "ask_clarification",
+        filterPatch: {},
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage: "当前商品数据没有可靠的销量或上新时间，暂时不能按该条件排序。你可以改用价格、评分、送达速度或匹配度排序。",
+        confidence: 0.99,
+        raw: {
+          provider: "local_semantic_v2",
+          normalizedText: analysis.normalizedText,
+          correctedText: analysis.correctedText,
+        },
+        semanticOperations: analysis.semanticOperations,
+        candidateRefs: analysis.candidateRefs,
+        rejectedOperations: [{ field: "sortRule", code: "SORT_SIGNAL_UNAVAILABLE", message: "当前没有可靠的销量或上新时间。" }],
+      };
+    }
+
+    if (analysis.rejectedOperations.length > 0) {
+      return {
+        intent: "ask_clarification",
+        filterPatch: {},
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage: analysis.clarificationMessage ?? "这条要求存在冲突，请确认后再试。",
+        confidence: 0.98,
+        raw: {
+          provider: "local_semantic_v2",
+          normalizedText: analysis.normalizedText,
+          correctedText: analysis.correctedText,
+        },
+        semanticOperations: analysis.semanticOperations,
+        candidateRefs: analysis.candidateRefs,
+        rejectedOperations: analysis.rejectedOperations,
+      };
+    }
+
+    if (analysis.shouldResetPreviousFilters) {
       return {
         intent: "reset_filter",
         filterPatch,
-        filterRemove: [],
+        filterRemove,
         shouldResetPreviousFilters: true,
         assistantMessage: this.buildFallbackAssistantMessage(filterPatch),
-        confidence: hasPatch ? 0.74 : 0.7,
+        confidence: 0.98,
         raw: {
-          provider: "local_conversation_fast_path",
+          provider: "local_semantic_v2",
           localClassifier: "reset_filter",
+          normalizedText: analysis.normalizedText,
+          correctedText: analysis.correctedText,
         },
+        semanticOperations: analysis.semanticOperations,
+        candidateRefs: analysis.candidateRefs,
+        profilePatch: analysis.profilePatch,
+        profileRemove: analysis.profileRemove,
+      };
+    }
+
+    if (analysis.shouldRestorePreviousFilter) {
+      return {
+        intent: "reset_filter",
+        filterPatch: {},
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage: "正在恢复上一轮筛选条件。",
+        confidence: 0.98,
+        raw: {
+          provider: "local_semantic_v2",
+          localClassifier: "restore_previous_filter",
+          restorePreviousFilter: true,
+          normalizedText: analysis.normalizedText,
+          correctedText: analysis.correctedText,
+        },
+        semanticOperations: analysis.semanticOperations,
+        candidateRefs: analysis.candidateRefs,
       };
     }
 
     if (
-      hasPatch &&
+      (hasPatch || hasRemove || analysis.candidateRefs.length > 0) &&
       (this.isExplicitFilterRequest(message) ||
-        this.isProductSearchRequest(message))
+        this.isProductSearchRequest(message) ||
+        analysis.semanticOperations.length > 0)
     ) {
+      const removingCandidate = /去掉|排除|不要这个|这个不要|删除|换一批|这批都不喜欢|这批都不要/iu.test(message) && analysis.candidateRefs.length > 0;
+      if (removingCandidate) {
+        filterPatch.excludedCandidateItemIds = analysis.candidateRefs.map((item) => item.candidateItemId);
+        const productIds = analysis.candidateRefs.map((item) => item.productId).filter((item): item is string => Boolean(item));
+        if (productIds.length > 0) filterPatch.excludedProductIds = productIds;
+      }
+      const candidateIntent = analysis.candidateRefs.length > 0 && !removingCandidate
+        ? /对比|比较|比一下|比一比/iu.test(message)
+          ? "compare_candidates"
+          : /为什么|原因|推荐依据|怎么样|如何/iu.test(message)
+            ? "explain_result"
+            : "shopping_advice"
+        : "refine_filter";
       return {
-        intent: "refine_filter",
+        intent: candidateIntent,
         filterPatch,
-        filterRemove: [],
+        filterRemove,
         shouldResetPreviousFilters: false,
-        assistantMessage: this.buildFallbackAssistantMessage(filterPatch),
-        confidence: 0.78,
+        assistantMessage:
+          analysis.candidateRefs.length > 0 && !removingCandidate
+            ? this.buildReferencedCandidateMessage(candidateIntent, analysis.candidateRefs)
+            : this.buildFallbackAssistantMessage(filterPatch),
+        confidence: 0.96,
         raw: {
-          provider: "local_conversation_fast_path",
-          localClassifier: "deterministic_filter",
+          provider: "local_semantic_v2",
+          localClassifier: "semantic_operation_v2",
+          normalizedText: analysis.normalizedText,
+          correctedText: analysis.correctedText,
         },
+        semanticOperations: analysis.semanticOperations,
+        candidateRefs: analysis.candidateRefs,
+        profilePatch: analysis.profilePatch,
+        profileRemove: analysis.profileRemove,
       };
     }
 
@@ -342,7 +463,7 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     ) {
       return false;
     }
-    return /重新开始|重新来|重置|清空|算了|从头|看所有平台|所有平台|start over|reset|clear/i.test(
+    return /重新开始|重新来|重置|清空|从头|看所有平台|所有平台|start over|reset|clear/i.test(
       message,
     );
   }
@@ -385,7 +506,10 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   }
 
   private extractFilterPatch(message: string): Record<string, unknown> {
-    return extractShoppingFilterPatch(message);
+    const semanticPatch = analyzeShoppingLanguage(message).filterPatch;
+    return Object.keys(semanticPatch).length > 0
+      ? semanticPatch
+      : extractShoppingFilterPatch(message);
   }
 
   private buildFallbackAssistantMessage(filterPatch: Record<string, unknown>) {
@@ -455,6 +579,21 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       return this.buildGeneralChatFallback(input.latestUserMessage);
     }
     return "收到，我会结合当前上下文继续处理。";
+  }
+
+  private buildReferencedCandidateMessage(
+    intent: ConversationIntent,
+    refs: Array<{ ordinal: number; title: string }>,
+  ) {
+    if (intent === "compare_candidates" && refs.length >= 2) {
+      return `你引用的是第 ${refs[0].ordinal} 项“${refs[0].title}”和第 ${refs[1].ordinal} 项“${refs[1].title}”。我会只基于这两项的价格、店铺、库存和匹配信息进行比较。`;
+    }
+    const ref = refs[0];
+    if (!ref) return "请告诉我想查看哪一项候选商品。";
+    if (intent === "explain_result") {
+      return `你问的是第 ${ref.ordinal} 项“${ref.title}”。它的解释只会使用这一项的匹配信息和当前筛选条件。`;
+    }
+    return `你问的是第 ${ref.ordinal} 项“${ref.title}”，后续建议只针对这一项。`;
   }
 
   private buildGeneralChatFallback(message: string) {

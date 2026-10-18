@@ -28,7 +28,11 @@ Intent boundary:
 - When there are existing candidates, short follow-up commands such as "只看500以下", "只看黑色", "只看京东", or "按价格排序" should be refine_filter.
 
 Filter patch rules:
-- Allowed patch fields: priceMin, priceMax, platformsInclude, platformsExclude, excludedProductIds, excludedCandidateItemIds, sortRule, stockOnly, urgentDeliveryPreferred, timeConstraintDays, shopType, color, brand, size.
+- Allowed patch fields come from the supplied JSON Schema. Use categoryScope, freeShippingOnly, brandsInclude/Exclude, colorsInclude/Exclude, sizesInclude, sizeSystem, sizeMin/Max and preferences when applicable. Never output searchPipelineMode.
+- Multiple brands, colors, sizes, or platforms mean OR within the same include array. Use the matching exclude array for negative values.
+- "不限/随便/无所谓/不是必须/不要求/取消" removes only the named field. Do not claim success unless filterRemove or filterPatch contains the real operation.
+- "优先/最好/尽量" is a soft preference. Put it in preferences; do not turn it into a hard filter unless the user says "必须/只看/仅看".
+- A request containing multiple product categories must use ask_clarification because one session searches one category at a time.
 - Use platformsInclude for "only look at", "just show", "only JD and Dewu".
 - Use platformsExclude for "do not show", "exclude", "remove PDD".
 - Normalize platform aliases before returning them: jd/京东/京冬 -> jd; pdd/拼多多/拼夕夕 -> pdd; dewu/得物/毒 -> dewu; douyin/抖音 -> douyin; xianyu/闲鱼/咸鱼/鲜鱼 -> xianyu; taobao/淘宝 -> taobao; tmall/天猫 -> tmall.

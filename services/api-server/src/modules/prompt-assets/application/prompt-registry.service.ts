@@ -2,6 +2,10 @@ import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeProductCategory } from '../../../common/catalog/product-categories';
+import {
+  buildConversationFilterOutputSchema,
+  CONVERSATION_FILTER_OUTPUT_VERSION,
+} from '../../../common/shopping/conversation-filter-definition';
 
 export interface ConversationPromptResource {
   version: string;
@@ -39,8 +43,8 @@ export class PromptRegistryService {
     const cached = this.cache.get(key);
     if (cached) return cached as JsonSchemaResource;
 
-    const schema = this.readJsonFile('conversation/filter-output.schema.json');
-    const version = typeof schema.version === 'string' ? schema.version : 'conversation-filter-output-v1';
+    const schema = buildConversationFilterOutputSchema();
+    const version = CONVERSATION_FILTER_OUTPUT_VERSION;
     const resource = { version, schema };
     this.cache.set(key, resource);
     return resource;

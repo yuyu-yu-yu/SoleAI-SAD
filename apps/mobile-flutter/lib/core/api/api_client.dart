@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
+import '../services/device_identity_store.dart';
+
 enum ProductSearchPipelineMode {
   currentAnnThenRefine('current_ann_then_refine'),
   lightTagAnnFusion('light_tag_ann_fusion');
@@ -25,17 +27,17 @@ class ShoppingApiClient {
     http.Client? httpClient,
     this.timeout = const Duration(seconds: 60),
     this.enableAutoAuth = true,
-  }) : _httpClient = httpClient ?? http.Client();
+    DeviceIdentityStore deviceIdentityStore = const DeviceIdentityStore(),
+  })  : _httpClient = httpClient ?? http.Client(),
+        _deviceIdentityStore = deviceIdentityStore;
 
   final String baseUrl;
   final Duration timeout;
   final bool enableAutoAuth;
   final http.Client _httpClient;
+  final DeviceIdentityStore _deviceIdentityStore;
   String? _accessToken;
   Future<String?>? _pendingAuth;
-
-  static const _deviceEmail = 'legacy@example.invalid';
-  static const _devicePassword = 'REDACTED_TEST_ONLY';
 
   Uri endpoint(String path) {
     final normalizedBase = baseUrl.endsWith('/')
@@ -269,20 +271,23 @@ class ShoppingApiClient {
     await _deleteJson('/api/v1/users/me/profile/blocks/$blockId');
   }
 
-  Future<String?> getShoeSizePreference(
-      {String deviceId = 'mobile_mvp'}) async {
+  Future<String?> getShoeSizePreference({String? deviceId}) async {
+    final resolvedDeviceId =
+        deviceId ?? (await _deviceIdentityStore.getOrCreate()).deviceId;
     final data =
-        await _getJson('/api/v1/preferences/shoe-size?deviceId=$deviceId');
+        await _getJson('/api/v1/preferences/shoe-size?deviceId=$resolvedDeviceId');
     final shoeSize = data['shoeSize'];
     return shoeSize?.toString();
   }
 
   Future<void> saveShoeSizePreference({
     required String shoeSize,
-    String deviceId = 'mobile_mvp',
+    String? deviceId,
   }) async {
+    final resolvedDeviceId =
+        deviceId ?? (await _deviceIdentityStore.getOrCreate()).deviceId;
     await _postJson('/api/v1/preferences/shoe-size', {
-      'deviceId': deviceId,
+      'deviceId': resolvedDeviceId,
       'shoeSize': shoeSize,
     });
   }
@@ -396,11 +401,12 @@ class ShoppingApiClient {
   }
 
   Future<String?> _loginOrRegisterDeviceUser() async {
+    final identity = await _deviceIdentityStore.getOrCreate();
     try {
       return _tokenFromAuthResponse(
         await _postJsonWithoutAuth('/api/v1/auth/login', {
-          'email': _deviceEmail,
-          'password': _devicePassword,
+          'email': identity.email,
+          'password': identity.password,
         }),
       );
     } on ShoppingApiException catch (error) {
@@ -410,17 +416,17 @@ class ShoppingApiClient {
     try {
       return _tokenFromAuthResponse(
         await _postJsonWithoutAuth('/api/v1/auth/register', {
-          'email': _deviceEmail,
-          'password': _devicePassword,
-          'displayName': 'Mobile MVP User',
+          'email': identity.email,
+          'password': identity.password,
+          'displayName': 'Mobile Device User',
         }),
       );
     } on ShoppingApiException catch (error) {
       if (error.code != 'AUTH_EMAIL_ALREADY_REGISTERED') rethrow;
       return _tokenFromAuthResponse(
         await _postJsonWithoutAuth('/api/v1/auth/login', {
-          'email': _deviceEmail,
-          'password': _devicePassword,
+          'email': identity.email,
+          'password': identity.password,
         }),
       );
     }

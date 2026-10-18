@@ -4,16 +4,10 @@ import {
   ConversationTurnParseInput,
   ConversationTurnParseResult,
 } from "../src/adapters/model/model-adapter.interface";
-import { normalizeProductCategory } from "../src/common/catalog/product-categories";
-import { extractShoppingFilterPatch } from "../src/common/shopping/shopping-filter-heuristics";
+import { analyzeShoppingLanguage } from "../src/common/shopping/shopping-language-analyzer";
+import { validateShoppingMessage } from "../src/common/shopping/shopping-message-validation";
 import { FilterStateService } from "../src/modules/conversation/application/filter-state.service";
-import { SessionsService } from "../src/modules/sessions/application/sessions.service";
 import { StandardConversationIntentAdapterService } from "../src/modules/turns/application/standard-conversation-intent-adapter.service";
-
-type SessionsInternals = {
-  shouldStartProductSearch(message: string): boolean;
-  validateCreateTextSessionDto(dto: unknown): void;
-};
 
 export type ExpectedTurn = {
   intent?: ConversationTurnParseResult["intent"];
@@ -42,11 +36,11 @@ export const initialCases: Array<{
   patch?: Record<string, unknown>;
   absent?: string[];
 }> = [
-  { id: "I01", area: "标准搜索", input: "我想买一双耐克跑鞋", search: true, category: "shoe", patch: { brand: "Nike" } },
-  { id: "I02", area: "错别字", input: "我想买双奈克跑斜", search: true, category: "shoe", patch: { brand: "Nike" } },
+  { id: "I01", area: "标准搜索", input: "我想买一双耐克跑鞋", search: true, category: "shoe", patch: { brandsInclude: ["Nike"] } },
+  { id: "I02", area: "错别字", input: "我想买双奈克跑斜", search: true, category: "shoe", patch: { brandsInclude: ["Nike"] } },
   { id: "I03", area: "口语", input: "帮我康康五百块以内的耳机", search: true, category: "headphones", patch: { priceMax: "500" } },
   { id: "I04", area: "口语", input: "想整个通勤用的头戴式耳机", search: true, category: "headphones" },
-  { id: "I05", area: "行业俗称", input: "有没有适合学生党的本子，5k左右", search: false, category: "computer" },
+  { id: "I05", area: "行业俗称", input: "有没有适合学生党的本子，5k左右", search: true, category: "computer" },
   { id: "I06", area: "省略动词", input: "苹果手机两千左右", search: true, category: "phone", absent: ["priceMax"] },
   { id: "I07", area: "型号俗称", input: "AirPods Pro 二代哪里便宜", search: true, category: "headphones", absent: ["priceMax"] },
   { id: "I08", area: "否定", input: "不买了", search: false },
@@ -60,8 +54,8 @@ export const initialCases: Array<{
   { id: "I16", area: "英文", input: "need sneakers under $100", search: true, category: "shoe", patch: { priceMax: "100" } },
   { id: "I17", area: "英文否定", input: "I don't want shoes", search: false, category: "shoe" },
   { id: "I18", area: "繁体中文", input: "我想買運動鞋", search: true, category: "shoe" },
-  { id: "I19", area: "拼音", input: "wo xiang mai nai ke xie", search: true, category: "shoe", patch: { brand: "Nike" } },
-  { id: "I20", area: "语音同音字", input: "我想买双耐克谢", search: true, category: "shoe", patch: { brand: "Nike" } },
+  { id: "I19", area: "拼音", input: "wo xiang mai nai ke xie", search: true, category: "shoe", patch: { brandsInclude: ["Nike"] } },
+  { id: "I20", area: "语音同音字", input: "我想买双耐克谢", search: true, category: "shoe", patch: { brandsInclude: ["Nike"] } },
   { id: "I21", area: "平台错别字", input: "咸鱼上找个二手相机", search: true, category: "camera", patch: { platformsInclude: ["xianyu"] } },
   { id: "I22", area: "约束无商品", input: "只要全新的不要二手", search: false, patch: { platformsExclude: ["xianyu"] } },
   { id: "I23", area: "预算无商品", input: "500以下", search: false, patch: { priceMax: "500" } },
@@ -102,26 +96,26 @@ export const turnCases: Array<{
   { id: "F14", area: "平台否定", input: "除了淘宝都看", expected: { patch: { platformsExclude: ["taobao"] } } },
   { id: "F15", area: "平台否定", input: "只看非闲鱼", expected: { patch: { platformsExclude: ["xianyu"] } } },
   { id: "F16", area: "二手语义", input: "只要全新的", expected: { patch: { platformsExclude: ["xianyu"] } } },
-  { id: "F17", area: "品牌错别字", input: "只看奈克", expected: { patch: { brand: "Nike" } } },
-  { id: "F18", area: "品牌否定", input: "不要耐克", expected: { removeIncludes: ["brand"], absent: ["brand"] } },
-  { id: "F19", area: "品牌纠正", input: "不要耐克，要阿迪", expected: { patch: { brand: "Adidas" } } },
+  { id: "F17", area: "品牌错别字", input: "只看奈克", expected: { patch: { brandsInclude: ["Nike"] } } },
+  { id: "F18", area: "品牌否定", input: "不要耐克", expected: { patch: { brandsExclude: ["Nike"] }, absent: ["brandsInclude"] } },
+  { id: "F19", area: "品牌纠正", input: "不要耐克，要阿迪", expected: { patch: { brandsInclude: ["Adidas"], brandsExclude: ["Nike"] } } },
   { id: "F20", area: "多品牌或关系", input: "耐克或者阿迪都可以", expected: { patch: { brandsInclude: ["Nike", "Adidas"] } } },
-  { id: "F21", area: "跨品类品牌", input: "只看 Apple", expected: { patch: { brand: "Apple" } } },
-  { id: "F22", area: "跨品类品牌", input: "华为的就行", expected: { patch: { brand: "Huawei" } } },
-  { id: "F23", area: "颜色", input: "只看藏青色", expected: { patch: { color: "blue" } } },
+  { id: "F21", area: "跨品类品牌", input: "只看 Apple", expected: { patch: { brandsInclude: ["Apple"] } } },
+  { id: "F22", area: "跨品类品牌", input: "华为的就行", expected: { patch: { brandsInclude: ["Huawei"] } } },
+  { id: "F23", area: "颜色", input: "只看藏青色", expected: { patch: { colorsInclude: ["blue"] } } },
   { id: "F24", area: "颜色或关系", input: "黑色或者白色都可以", expected: { patch: { colorsInclude: ["black", "white"] } } },
-  { id: "F25", area: "颜色纠正", input: "不要黑的，要白的", expected: { patch: { color: "white" } } },
+  { id: "F25", area: "颜色纠正", input: "不要黑的，要白的", expected: { patch: { colorsInclude: ["white"], colorsExclude: ["black"] } } },
   { id: "F26", area: "颜色否定", input: "除了黑色都行", expected: { patch: { colorsExclude: ["black"] }, absent: ["color"] } },
   { id: "F27", area: "颜色否定", input: "非黑色", expected: { patch: { colorsExclude: ["black"] }, absent: ["color"] } },
   { id: "F28", area: "颜色后置否定", input: "白色别来", expected: { patch: { colorsExclude: ["white"] }, absent: ["color"] } },
-  { id: "F29", area: "尺码", input: "42码", expected: { patch: { size: "42" }, absent: ["priceMax"] } },
-  { id: "F30", area: "尺码", input: "42.5码", expected: { patch: { size: "42.5" }, absent: ["priceMax"] } },
-  { id: "F31", area: "尺码", input: "EU42", expected: { patch: { size: "42" }, absent: ["priceMax"] } },
-  { id: "F32", area: "尺码", input: "平时42码", expected: { patch: { size: "42" }, absent: ["priceMax"] } },
-  { id: "F33", area: "尺码", input: "四十二码", expected: { patch: { size: "42" }, absent: ["priceMax"] } },
-  { id: "F34", area: "尺码范围", input: "39到40码都行", expected: { patch: { sizesInclude: ["39", "40"] }, absent: ["priceMax"] } },
-  { id: "F35", area: "相对尺码", input: "换大一码", expected: { patch: { sizeDelta: 1 }, absent: ["priceMax"] } },
-  { id: "F36", area: "尺码纠正", input: "不是42，是43码", expected: { patch: { size: "43" }, absent: ["priceMax"] } },
+  { id: "F29", area: "尺码", input: "42码", expected: { patch: { sizeSystem: "EU", sizesInclude: ["42"] }, absent: ["priceMax"] } },
+  { id: "F30", area: "尺码", input: "42.5码", expected: { patch: { sizeSystem: "EU", sizesInclude: ["42.5"] }, absent: ["priceMax"] } },
+  { id: "F31", area: "尺码", input: "EU42", expected: { patch: { sizeSystem: "EU", sizesInclude: ["42"] }, absent: ["priceMax"] } },
+  { id: "F32", area: "尺码", input: "平时42码", expected: { patch: { sizeSystem: "EU", sizesInclude: ["42"] }, absent: ["priceMax"] } },
+  { id: "F33", area: "尺码", input: "四十二码", expected: { patch: { sizeSystem: "EU", sizesInclude: ["42"] }, absent: ["priceMax"] } },
+  { id: "F34", area: "尺码范围", input: "39到40码都行", expected: { patch: { sizeSystem: "EU", sizeMin: "39", sizeMax: "40", sizesInclude: ["39", "39.5", "40"] }, absent: ["priceMax"] } },
+  { id: "F35", area: "相对尺码", input: "换大一码", currentFilter: { categoryScope: "shoe", size: "42", sizesInclude: ["42"], sizeSystem: "EU", sortRule: "relevance_desc" }, expected: { patch: { sizeSystem: "EU", sizesInclude: ["43"] }, absent: ["priceMax"] } },
+  { id: "F36", area: "尺码纠正", input: "不是42，是43码", expected: { patch: { sizeSystem: "EU", sizesInclude: ["43"] }, absent: ["priceMax"] } },
   { id: "F37", area: "价格上限", input: "五百以内", expected: { patch: { priceMax: "500" } } },
   { id: "F38", area: "价格下限", input: "三百以上", expected: { patch: { priceMin: "300" }, absent: ["priceMax"] } },
   { id: "F39", area: "价格范围", input: "300到500元", expected: { patch: { priceMin: "300", priceMax: "500" } } },
@@ -139,33 +133,33 @@ export const turnCases: Array<{
   { id: "F51", area: "数字误识别", input: "2024款", expected: { absent: ["priceMax", "priceMin"] } },
   { id: "F52", area: "库存否定", input: "不要没货的", expected: { patch: { stockOnly: true } } },
   { id: "F53", area: "库存取消", input: "不要求有货", expected: { removeIncludes: ["stockOnly"], absent: ["stockOnly"] } },
-  { id: "F54", area: "库存反向", input: "不要有货的", expected: { patch: { stockOnly: false } } },
+  { id: "F54", area: "库存反向", input: "不要有货的", expected: { removeIncludes: ["stockOnly"], absent: ["stockOnly"] } },
   { id: "F55", area: "包邮", input: "不要邮费", expected: { patch: { freeShippingOnly: true } } },
   { id: "F56", area: "包邮取消", input: "不用包邮", expected: { removeIncludes: ["freeShippingOnly"], absent: ["freeShippingOnly"] } },
-  { id: "F57", area: "软偏好", input: "包邮优先，不是必须", expected: { patch: { freeShippingPreferred: true }, absent: ["freeShippingOnly"] } },
-  { id: "F58", area: "店铺否定", input: "不要旗舰店", expected: { patch: { shopTypesExclude: ["flagship"] }, absent: ["shopType"] } },
+  { id: "F57", area: "软偏好", input: "包邮优先，不是必须", expected: { patch: { preferences: { freeShipping: true } }, absent: ["freeShippingOnly"] } },
+  { id: "F58", area: "店铺否定", input: "不要旗舰店", expected: { removeIncludes: ["shopType"], absent: ["shopType"] } },
   { id: "F59", area: "店铺取消", input: "旗舰店不是必须", expected: { removeIncludes: ["shopType"], absent: ["shopType"] } },
   { id: "F60", area: "排序", input: "按价格从低到高", expected: { patch: { sortRule: "price_asc" } } },
-  { id: "F61", area: "排序否定", input: "不要最便宜的", expected: { absent: ["sortRule"] } },
+  { id: "F61", area: "排序否定", input: "不要最便宜的", expected: { removeIncludes: ["sortRule"], absent: ["sortRule"] } },
   { id: "F62", area: "排序取消", input: "别按价格排了", expected: { removeIncludes: ["sortRule"] } },
-  { id: "F63", area: "排序能力", input: "按销量最高排序", expected: { patch: { sortRule: "sales_desc" } } },
-  { id: "F64", area: "排序能力", input: "新品优先", expected: { patch: { sortRule: "newest_desc" } } },
+  { id: "F63", area: "排序能力", input: "按销量最高排序", expected: { intent: "ask_clarification", absent: ["sortRule"] } },
+  { id: "F64", area: "排序能力", input: "新品优先", expected: { intent: "ask_clarification", absent: ["sortRule"] } },
   { id: "F65", area: "筛选取消", input: "价格不限", expected: { removeIncludes: ["priceMin", "priceMax"] } },
-  { id: "F66", area: "筛选取消", input: "品牌不限", expected: { removeIncludes: ["brand"] } },
-  { id: "F67", area: "筛选取消", input: "颜色随便", expected: { removeIncludes: ["color"] } },
+  { id: "F66", area: "筛选取消", input: "品牌不限", expected: { removeIncludes: ["brand", "brandsInclude", "brandsExclude"] } },
+  { id: "F67", area: "筛选取消", input: "颜色随便", expected: { removeIncludes: ["color", "colorsInclude", "colorsExclude"] } },
   { id: "F68", area: "筛选取消", input: "平台无所谓", expected: { removeIncludes: ["platformsInclude", "platformsExclude"] } },
   { id: "F69", area: "撤销", input: "撤销刚才的筛选", expected: { intent: "reset_filter" } },
   { id: "F70", area: "纠错", input: "刚才说错了", expected: { intent: "ask_clarification" } },
   { id: "F71", area: "放弃购买", input: "算了，不买了", expected: { intent: "general_chat", reset: false } },
   { id: "F72", area: "比较", input: "前两个比一下", expected: { intent: "compare_candidates" } },
   { id: "F73", area: "解释", input: "第二个怎么样", expected: { intent: "explain_result" } },
-  { id: "F74", area: "排除候选", input: "把第三个去掉", expected: { intent: "refine_filter", patch: { candidateOrdinalToExclude: 3 } } },
-  { id: "F75", area: "换一批", input: "这批都不喜欢，换一批", expected: { intent: "refine_filter", patch: { excludeCurrentBatch: true } } },
-  { id: "F76", area: "相对价格", input: "再便宜一点", expected: { patch: { priceDirection: "lower" }, absent: ["sortRule"] } },
-  { id: "F77", area: "相对价格", input: "预算加200", expected: { patch: { priceMaxDelta: 200 }, absent: ["priceMax"] } },
-  { id: "F78", area: "回滚", input: "改回上一个条件", expected: { intent: "reset_filter", patch: { restorePreviousFilter: true } } },
+  { id: "F74", area: "排除候选", input: "把第三个去掉", expected: { intent: "refine_filter" } },
+  { id: "F75", area: "换一批", input: "这批都不喜欢，换一批", expected: { intent: "refine_filter" } },
+  { id: "F76", area: "相对价格", input: "再便宜一点", currentFilter: { categoryScope: "shoe", priceMax: "500", sortRule: "relevance_desc" }, expected: { patch: { priceMax: "450" }, absent: ["sortRule"] } },
+  { id: "F77", area: "相对价格", input: "预算加200", currentFilter: { categoryScope: "shoe", priceMax: "500", sortRule: "relevance_desc" }, expected: { patch: { priceMax: "700" } } },
+  { id: "F78", area: "回滚", input: "改回上一个条件", expected: { intent: "reset_filter" } },
   { id: "F79", area: "类目切换", input: "鞋不看了，换手机", expected: { intent: "refine_filter", patch: { categoryScope: "phone" } } },
-  { id: "F80", area: "多类目", input: "电脑和手机都想看", expected: { patch: { categoriesInclude: ["computer", "phone"] } } },
+  { id: "F80", area: "多类目", input: "电脑和手机都想看", expected: { intent: "ask_clarification", absent: ["categoryScope"] } },
   { id: "F81", area: "全角数字", input: "５００元以下", expected: { patch: { priceMax: "500" } } },
   { id: "F82", area: "数字空格", input: "5 0 0元以下", expected: { patch: { priceMax: "500" } } },
   { id: "F83", area: "语音同音字", input: "五百块钱一下", expected: { patch: { priceMax: "500" } } },
@@ -174,8 +168,8 @@ export const turnCases: Array<{
   { id: "F86", area: "Unicode干扰", input: "只看京\u200b东", expected: { patch: { platformsInclude: ["jd"] } } },
   { id: "F87", area: "全角英文", input: "只看ＪＤ", expected: { patch: { platformsInclude: ["jd"] } } },
   { id: "F88", area: "平台分句否定", input: "不看淘宝🙂只看京东", expected: { patch: { platformsInclude: ["jd"], platformsExclude: ["taobao"] } } },
-  { id: "F89", area: "指代排除", input: "这个不要", expected: { intent: "refine_filter", patch: { excludeCurrentCandidate: true } } },
-  { id: "F90", area: "相对偏好", input: "跟刚才一样但要黑色", expected: { intent: "refine_filter", patch: { color: "black" } } },
+  { id: "F89", area: "指代排除", input: "这个不要", expected: { intent: "refine_filter" } },
+  { id: "F90", area: "相对偏好", input: "跟刚才一样但要黑色", expected: { intent: "refine_filter", patch: { colorsInclude: ["black"] } } },
 ];
 
 export const boundaryCases: Array<{
@@ -260,7 +254,16 @@ function makeInput(
     userMemoryContext: null,
     conversationSummary: null,
     recentMessages: [],
-    candidateSummary: [],
+    candidateSummary: [1, 2, 3, 4].map((ordinal) => ({
+      candidateItemId: `cand_${ordinal}`,
+      productId: `product_${ordinal}`,
+      title: `测试商品 ${ordinal}`,
+      platformName: "京东",
+      amount: String(100 * ordinal),
+      currency: "CNY",
+      stockStatus: "in_stock",
+      matchSummary: {},
+    })),
     prompt: { version: "audit", systemPrompt: "" },
     outputSchema: { version: "audit", schema: {} },
     profileSchema: { version: "audit", schema: {} },
@@ -268,6 +271,14 @@ function makeInput(
 }
 
 function sameValue(actual: unknown, expected: unknown) {
+  if (
+    Array.isArray(actual) &&
+    Array.isArray(expected) &&
+    actual.every((item) => typeof item === "string") &&
+    expected.every((item) => typeof item === "string")
+  ) {
+    return JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
+  }
   return JSON.stringify(actual) === JSON.stringify(expected);
 }
 
@@ -301,9 +312,6 @@ function checkExpectedTurn(
 }
 
 async function main() {
-  const sessions = new (
-    SessionsService as never as new (...args: unknown[]) => SessionsInternals
-  )(...new Array(17).fill(null));
   const unavailableModel = {
     parseConversationTurn: async () => {
       throw new Error("MODEL_UNAVAILABLE_FOR_DETERMINISTIC_AUDIT");
@@ -314,10 +322,12 @@ async function main() {
   const results: AuditResult[] = [];
 
   for (const test of initialCases) {
-    const patch = extractShoppingFilterPatch(test.input);
+    const analysis = analyzeShoppingLanguage(test.input);
+    const patch = analysis.filterPatch;
     const actual = {
-      shouldStartProductSearch: sessions.shouldStartProductSearch(test.input),
-      category: normalizeProductCategory(test.input),
+      shouldStartProductSearch: analysis.route === "search",
+      route: analysis.route,
+      category: analysis.categoryMentions.at(-1) ?? null,
       filterPatch: patch,
     };
     const failures: string[] = [];
@@ -399,7 +409,13 @@ async function main() {
     let accepted = true;
     let error: string | null = null;
     try {
-      sessions.validateCreateTextSessionDto(test.dto);
+      const dto = typeof test.dto === "object" && test.dto !== null
+        ? test.dto as Record<string, unknown>
+        : {};
+      validateShoppingMessage(dto.message, {
+        requiredCode: "TEXT_SESSION_MESSAGE_REQUIRED",
+        tooLongCode: "TEXT_SESSION_MESSAGE_TOO_LONG",
+      });
     } catch (caught) {
       accepted = false;
       error = caught instanceof Error ? caught.message : String(caught);

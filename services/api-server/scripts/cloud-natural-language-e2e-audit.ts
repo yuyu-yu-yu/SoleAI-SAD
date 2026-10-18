@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import {
   boundaryCases,
@@ -46,8 +47,6 @@ type WorkflowCase = {
 };
 
 const DEFAULT_BASE_URL = "https://apiserver.zeabur.app";
-const MOBILE_EMAIL = "legacy@example.invalid";
-const MOBILE_PASSWORD = "REDACTED_TEST_ONLY";
 const REQUEST_TIMEOUT_MS = 60_000;
 const ALLOWED_PLATFORMS = new Set([
   "taobao",
@@ -291,9 +290,16 @@ function cliValue(name: string) {
 }
 
 const baseUrl = (cliValue("--base-url") ?? DEFAULT_BASE_URL).replace(/\/$/, "");
+const pipelineMode = cliValue("--mode") ?? "light_tag_ann_fusion";
+if (!["current_ann_then_refine", "light_tag_ann_fusion"].includes(pipelineMode)) {
+  throw new Error(`unsupported --mode: ${pipelineMode}`);
+}
+const deviceId = randomUUID();
+const mobileEmail = `mobile-${deviceId}@shopping-assistant.local`;
+const mobilePassword = randomBytes(32).toString("hex");
 const outputPath = resolve(
   process.cwd(),
-  cliValue("--output") ?? "../../artifacts/qa/cloud-natural-language-e2e-audit.json",
+  cliValue("--output") ?? `../../artifacts/qa/cloud-natural-language-e2e-audit-${pipelineMode}.json`,
 );
 const resume = process.argv.includes("--resume");
 const delayMs = Number(cliValue("--delay-ms") ?? 1500);
@@ -347,7 +353,7 @@ async function request(
 }
 
 async function authenticateLikeMobile() {
-  const loginBody = { email: MOBILE_EMAIL, password: MOBILE_PASSWORD };
+  const loginBody = { email: mobileEmail, password: mobilePassword };
   let response = await request("POST", "/api/v1/auth/login", loginBody, false);
   if (response.status >= 200 && response.status < 300) {
     accessToken = tokenFrom(response);
@@ -360,7 +366,7 @@ async function authenticateLikeMobile() {
   response = await request(
     "POST",
     "/api/v1/auth/register",
-    { ...loginBody, displayName: "Mobile MVP User" },
+    { ...loginBody, displayName: `NL Audit ${deviceId.slice(0, 8)}` },
     false,
   );
   if (!(response.status >= 200 && response.status < 300)) {
@@ -439,6 +445,14 @@ function validatePrice(
 
 function sameValue(actual: unknown, expected: unknown) {
   if (
+    Array.isArray(actual) &&
+    Array.isArray(expected) &&
+    actual.every((item) => typeof item === "string") &&
+    expected.every((item) => typeof item === "string")
+  ) {
+    return JSON.stringify([...actual].sort()) === JSON.stringify([...expected].sort());
+  }
+  if (
     (typeof actual === "string" || typeof actual === "number") &&
     (typeof expected === "string" || typeof expected === "number")
   ) {
@@ -468,6 +482,10 @@ function expectEffectiveAbsent(actual: JsonRecord, key: string) {
     : [
         `effectiveFilter.${key}: expected absent, actual ${JSON.stringify(value)}`,
       ];
+}
+
+function expectPipelineMode(actual: JsonRecord) {
+  return expectEffective(actual, "searchPipelineMode", pipelineMode);
 }
 
 function apiFailures(response: ApiResponse) {
@@ -560,15 +578,25 @@ function turnActual(response: ApiResponse) {
   };
 }
 
-async function createMobileTextSession(message: string) {
+async function createMobileTextSession(
+  message: string,
+  filters?: Record<string, unknown>,
+) {
   return request("POST", "/api/v1/sessions/text", {
     message,
     entrySource: "android_app",
+    filters: {
+      ...(filters ?? {}),
+      searchPipelineMode: pipelineMode,
+    },
   });
 }
 
 async function submitMobileTurn(sessionId: string, message: string) {
-  return request("POST", `/api/v1/sessions/${sessionId}/turns`, { message });
+  return request("POST", `/api/v1/sessions/${sessionId}/turns`, {
+    message,
+    filters: { searchPipelineMode: pipelineMode },
+  });
 }
 
 function groupForTurn(id: string) {
@@ -607,6 +635,16 @@ function buildReport(
   complete: boolean,
 ) {
   const failed = results.filter((item) => !item.passed);
+  const cloudAnomalies = failed.filter((item) => {
+    const status = item.actual.httpStatus;
+    const provider = item.actual.provider;
+    const reason = String(item.actual.providerReason ?? "");
+    return status === 0 || (typeof status === "number" && status >= 500) ||
+      (provider === "local_conversation_fallback" && /MODEL_|JSON|Unexpected end|Unterminated/iu.test(reason));
+  });
+  const cloudAnomalyKeys = new Set(cloudAnomalies.map(resultKey));
+  const semanticResults = results.filter((item) => !cloudAnomalyKeys.has(resultKey(item)));
+  const semanticFailed = semanticResults.filter((item) => !item.passed);
   const caseLatencies = results
     .map((item) => item.actual.elapsedMs)
     .filter((value): value is number => typeof value === "number" && value >= 0)
@@ -638,12 +676,14 @@ function buildReport(
   return {
     generatedAt: new Date().toISOString(),
     baseUrl,
+    searchPipelineMode: pipelineMode,
     complete,
     plannedCases,
     completedCases: results.length,
     transport: {
       clientContract: "mobile ShoppingApiClient HTTP contract",
       authentication: "mobile auto-login account",
+      accountIsolation: "fresh random device identity per audit run",
       entrySource: "android_app",
       requestTimeoutMs: REQUEST_TIMEOUT_MS,
       interCaseDelayMs: delayMs,
@@ -677,6 +717,18 @@ function buildReport(
       passRate: results.length > 0
         ? Number((((results.length - failed.length) / results.length) * 100).toFixed(1))
         : 0,
+    },
+    semanticTotals: {
+      cases: semanticResults.length,
+      passed: semanticResults.length - semanticFailed.length,
+      failed: semanticFailed.length,
+      passRate: semanticResults.length > 0
+        ? Number((((semanticResults.length - semanticFailed.length) / semanticResults.length) * 100).toFixed(1))
+        : 0,
+    },
+    cloudAnomalies: {
+      count: cloudAnomalies.length,
+      items: cloudAnomalies,
     },
     layerSummary,
     providerCounts,
@@ -721,13 +773,19 @@ async function afterCase(response: ApiResponse) {
   if (delayMs > 0) await sleep(delayMs);
 }
 
-async function seedTurnGroup(group: string) {
+async function seedTurnCase(
+  caseId: string,
+  currentFilter?: Record<string, unknown>,
+) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const seed = await createMobileTextSession("我想买一双耐克跑鞋");
+    const seed = await createMobileTextSession(
+      "我想买一双耐克跑鞋",
+      currentFilter,
+    );
     const sessionId = String(asRecord(dataFrom(seed).session).sessionId ?? "");
     if (apiFailures(seed).length === 0 && sessionId) return sessionId;
     console.log(
-      `Turn group ${group} seed attempt ${attempt} failed: HTTP ${seed.status}`,
+      `Turn case ${caseId} seed attempt ${attempt} failed: HTTP ${seed.status}`,
     );
     await waitForCloudRecovery();
   }
@@ -738,7 +796,7 @@ async function main() {
   const startedAt = new Date();
   const results: CloudAuditResult[] = loadCheckpoint();
   const completed = new Set(results.map(resultKey));
-  console.log(`Cloud natural-language E2E target: ${baseUrl}`);
+  console.log(`Cloud natural-language E2E target: ${baseUrl} (${pipelineMode})`);
   if (results.length > 0) {
     console.log(`Resuming from checkpoint: ${results.length}/${plannedCases} cases completed.`);
   }
@@ -781,6 +839,7 @@ async function main() {
           );
         }
       }
+      failures.push(...expectPipelineMode(actual));
     }
     results.push({
       id: test.id,
@@ -803,15 +862,12 @@ async function main() {
     await afterCase(response);
   }
 
-  const sessionsByGroup = new Map<string, string>();
   for (let index = 0; index < turnCases.length; index += 1) {
     const test = turnCases[index];
     if (completed.has(`turn:${test.id}`)) continue;
     const group = groupForTurn(test.id);
-    let sessionId = sessionsByGroup.get(group);
+    const sessionId = await seedTurnCase(test.id, test.currentFilter);
     if (!sessionId) {
-      sessionId = await seedTurnGroup(group);
-      if (!sessionId) {
         const failures = [`unable to seed cloud turn group ${group} after 3 attempts`];
         results.push({
           id: test.id,
@@ -826,15 +882,35 @@ async function main() {
         completed.add(`turn:${test.id}`);
         saveCheckpoint(results, startedAt);
         console.log(`[turn ${index + 1}/${turnCases.length}] ${test.id} FAIL (seed unavailable)`);
+      continue;
+    }
+    if (test.id === "F69" || test.id === "F78") {
+      const setup = await submitMobileTurn(sessionId, "先改成500元以下");
+      const setupFailures = apiFailures(setup);
+      if (setupFailures.length > 0) {
+        results.push({
+          id: test.id,
+          layer: "turn",
+          area: test.area,
+          input: test.input,
+          expected: test.expected as JsonRecord,
+          actual: { httpStatus: setup.status, setupFailure: setupFailures },
+          passed: false,
+          failures: setupFailures,
+        });
+        completed.add(`turn:${test.id}`);
+        saveCheckpoint(results, startedAt);
+        await afterCase(setup);
         continue;
       }
-      sessionsByGroup.set(group, sessionId);
+      await afterCase(setup);
     }
     const response = await submitMobileTurn(sessionId, test.input);
     const actual = turnActual(response);
     const failures = apiFailures(response);
     if (failures.length === 0) {
       failures.push(...checkExpectedTurn(actual, test.expected));
+      failures.push(...expectPipelineMode(actual));
     }
     results.push({
       id: test.id,
@@ -904,7 +980,10 @@ async function main() {
         setupEvidence,
       };
       failures = apiFailures(targetResponse);
-      if (failures.length === 0) failures.push(...test.validate(actual));
+      if (failures.length === 0) {
+        failures.push(...test.validate(actual));
+        failures.push(...expectPipelineMode(actual));
+      }
     }
     results.push({
       id: test.id,
@@ -929,7 +1008,10 @@ async function main() {
     const data = dataFrom(response);
     const actual = initialActual(response);
     const failures = apiFailures(response);
-    if (failures.length === 0) failures.push(...test.validate(data));
+    if (failures.length === 0) {
+      failures.push(...test.validate(data));
+      failures.push(...expectPipelineMode(actual));
+    }
     results.push({
       id: test.id,
       layer: "state",

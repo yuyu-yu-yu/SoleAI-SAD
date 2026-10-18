@@ -143,6 +143,47 @@ export interface ConversationTurnParseResult {
   assistantMessage: string;
   confidence: number;
   raw: Record<string, unknown>;
+  semanticOperations?: ConversationSemanticOperationV2[];
+  candidateRefs?: ConversationCandidateReference[];
+  profilePatch?: Record<string, unknown>;
+  profileRemove?: string[];
+  rejectedOperations?: ConversationRejectedOperation[];
+}
+
+export type ConversationSemanticOperationKind =
+  | 'set'
+  | 'remove'
+  | 'include'
+  | 'exclude'
+  | 'delta'
+  | 'prefer'
+  | 'avoid'
+  | 'reset'
+  | 'reference';
+
+export interface ConversationSemanticOperationV2 {
+  kind: ConversationSemanticOperationKind;
+  field: string;
+  value?: unknown;
+  values?: unknown[];
+  span?: { start: number; end: number; text: string };
+  polarity?: 'positive' | 'negative' | 'cancel';
+  confidence: number;
+  source: 'deterministic' | 'model' | 'request';
+}
+
+export interface ConversationCandidateReference {
+  candidateItemId: string;
+  productId?: string | null;
+  ordinal: number;
+  title: string;
+}
+
+export interface ConversationRejectedOperation {
+  field: string;
+  code: string;
+  message: string;
+  value?: unknown;
 }
 
 export interface ModelAdapter {
