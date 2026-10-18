@@ -7,7 +7,7 @@ type JsonRecord = Record<string, unknown>;
 const baseUrl = (cliValue('--base-url') ?? 'https://apiserver.zeabur.app').replace(/\/$/, '');
 const imagePath = resolve(
   process.cwd(),
-  cliValue('--image') ?? '../../samples/product-pool/generated/image/taobao-shoe-first10/1780020393113.png',
+  cliValue('--image') ?? '../../user_image_sample.jpg',
 );
 const outputPath = resolve(
   process.cwd(),
@@ -121,6 +121,19 @@ function assertImageScoreThreshold(items: JsonRecord[]) {
   }
 }
 
+function assertBrandScope(items: JsonRecord[], expectedBrand: string) {
+  for (const item of items) {
+    const brand = String(record(item.normalizedAttributes).brand ?? '').toLowerCase();
+    const title = String(item.title ?? '').toLowerCase();
+    if (brand && !brand.includes(expectedBrand.toLowerCase()) && !brand.includes('阿迪')) {
+      throw new Error(`candidate brand escaped ${expectedBrand} scope: ${brand}`);
+    }
+    if (/(?:nike|耐克)/iu.test(title) && !/(?:adidas|阿迪)/iu.test(title)) {
+      throw new Error(`candidate title conflicts with ${expectedBrand} scope: ${title}`);
+    }
+  }
+}
+
 async function runMode(assetId: string, mode: typeof modes[number]) {
   const created = await jsonRequest('POST', '/api/v1/sessions', {
     assetId,
@@ -170,6 +183,10 @@ async function runMode(assetId: string, mode: typeof modes[number]) {
 
   const selectedItems = candidateItems(selected);
   assertImageScoreThreshold(selectedItems);
+  assertBrandScope(selectedItems, 'Adidas');
+  if (initialItems.length + selectedItems.length === 0) {
+    throw new Error(`${mode}: image workflow returned no candidates at any stage`);
+  }
   const detailedProfileStatus = String(record(created.imageSearch).detailedProfileStatus ?? 'unknown');
   if (detailedProfileStatus === 'failed' && initialItems.length === 0) {
     throw new Error(`${mode}: tag failure did not fall back to visual candidates`);
@@ -179,6 +196,13 @@ async function runMode(assetId: string, mode: typeof modes[number]) {
     sessionId,
     initialCandidateCount: initialItems.length,
     selectedCandidateCount: selectedItems.length,
+    selectedBrands: [
+      ...new Set(
+        selectedItems
+          .map((item) => String(record(item.normalizedAttributes).brand ?? ''))
+          .filter(Boolean),
+      ),
+    ],
     detailedProfileStatus,
     tagFailureFallbackObserved: detailedProfileStatus === 'failed',
     profilePatchAndNaturalLanguageConsistent: true,
