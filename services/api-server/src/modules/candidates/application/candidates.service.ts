@@ -47,6 +47,21 @@ export class CandidatesService {
     private readonly trendOutfitService: TrendOutfitService,
   ) {}
 
+  emptyCandidateSet(appliedFilter: Record<string, unknown>) {
+    return {
+      candidateSnapshotId: null,
+      degraded: false,
+      appliedFilter,
+      fallback: null,
+      cursor: null,
+      sortOptions: this.candidateViewAdapter.buildSortOptions(),
+      searchProgress: this.candidateViewAdapter.buildSearchProgress([]),
+      requiredInfo:
+        this.candidateViewAdapter.buildRequiredInfoView(appliedFilter),
+      items: [],
+    };
+  }
+
   async getCurrentCandidates(sessionId: string) {
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },

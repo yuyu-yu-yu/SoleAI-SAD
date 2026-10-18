@@ -1071,11 +1071,14 @@ export class SessionsService {
     intent?: "general_chat" | "ask_clarification";
     assistantMessageOverride?: string | null;
   }) {
+    const semantic = analyzeShoppingLanguage(input.message);
     const initialFilter = this.withResolvedSearchPipelineMode({
       sortRule: "relevance_desc",
       stockOnly: false,
+      ...(semantic.rejectedOperations.length === 0 ? semantic.filterPatch : {}),
       ...(input.dto.filters ?? {}),
     });
+    for (const field of semantic.filterRemove) delete initialFilter[field];
     initialFilter.categoryScope ??= input.category;
     const assistantMessage =
       input.assistantMessageOverride ??
@@ -1179,9 +1182,9 @@ export class SessionsService {
             },
           });
 
-    const candidates = await this.candidatesService.getCurrentCandidates(
-      input.sessionId,
-    );
+    const candidates = candidateSnapshotId
+      ? await this.candidatesService.getCurrentCandidates(input.sessionId)
+      : this.candidatesService.emptyCandidateSet(initialFilter);
     const suggestions = await this.suggestionsService.getSuggestions(
       input.sessionId,
     );
@@ -2045,7 +2048,11 @@ export class SessionsService {
     categoryHint = "general",
   ): ProductProfileResult {
     const lower = message.toLowerCase();
-    const category = normalizeProductCategory(message, categoryHint);
+    const normalizedHint = normalizeProductCategory(categoryHint, "general");
+    const category =
+      normalizedHint === "general"
+        ? normalizeProductCategory(message, "general")
+        : normalizedHint;
     const colorFamily = extractColorHeuristic(message);
     const memoryColor =
       memory?.preferredColors.length === 1 ? memory.preferredColors[0] : null;

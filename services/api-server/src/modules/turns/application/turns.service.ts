@@ -1404,6 +1404,12 @@ export class TurnsService {
     parsedTurn: ConversationTurnParseResult,
     context: ConversationTurnParseInput,
   ): ConversationTurnParseResult {
+    if (
+      parsedTurn.intent === "ask_clarification" ||
+      (parsedTurn.rejectedOperations?.length ?? 0) > 0
+    ) {
+      return parsedTurn;
+    }
     const searchContinuation = this.findSearchContinuation(message, context);
     if (this.isAdviceFirstQuestion(message) && !searchContinuation) {
       return parsedTurn;
@@ -1897,10 +1903,12 @@ export class TurnsService {
     effectiveFilter: Record<string, unknown>,
     parsedTurn?: ConversationTurnParseResult,
   ): ProductProfileResult {
-    const mentionedCategory = normalizeProductCategoryOrNull(message);
+    const mentionedCategory =
+      analyzeShoppingLanguage(message).categoryMentions.at(-1) ??
+      normalizeProductCategoryOrNull(message);
     const category = normalizeProductCategory(
-      mentionedCategory ??
-        this.toString(effectiveFilter.categoryScope) ??
+      this.toString(effectiveFilter.categoryScope) ??
+        mentionedCategory ??
         baseProfile?.category,
       "general",
     );
@@ -2050,7 +2058,7 @@ export class TurnsService {
       normalizeProductCategoryOrNull(message);
     if (!mentionedCategory) return;
     const previousCategory = normalizeProductCategory(
-      filter.categoryScope ?? baseProfile?.category,
+      baseProfile?.category,
       mentionedCategory,
     );
     filter.categoryScope = mentionedCategory;
