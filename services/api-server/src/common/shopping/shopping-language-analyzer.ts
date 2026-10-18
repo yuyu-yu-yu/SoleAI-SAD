@@ -87,7 +87,8 @@ const DOMAIN_CORRECTIONS: Array<[RegExp, string]> = [
   [/康康/gu, '看看'],
   [/買/gu, '买'],
   [/運動鞋/gu, '运动鞋'],
-  [/(块钱|元)一下(?=$|[，,。；;!?！？])/gu, '$1以下'],
+  [/块钱一下(?=$|[，,。；;!?！？])/gu, '块以下'],
+  [/元一下(?=$|[，,。；;!?！？])/gu, '元以下'],
   [/\bwo\s+xiang\s+mai\s+nai\s+ke\s+xie\b/giu, '我想买耐克鞋'],
   [/\bnai\s+ke\b/giu, '耐克'],
   [/\bxian\s+yu\b/giu, '闲鱼'],
@@ -247,6 +248,10 @@ export function analyzeShoppingLanguage(
   const negativeSearch = isNegativeSearchRequest(correctedText);
   const productSubject = categoryAnalysis.mentions.length > 0 || hasProductSubject(correctedText);
   const onlyBroadSubject = isBroadOrInsufficientRequest(correctedText);
+  const hasStructuredOperation =
+    semanticOperations.length > 0 ||
+    Object.keys(filterPatch).length > 0 ||
+    filterRemove.size > 0;
   let route: InitialShoppingRoute = 'conversation';
   if (negativeSearch) route = 'conversation';
   else if (categoryAnalysis.ambiguous || onlyBroadSubject) route = 'clarification';
@@ -256,7 +261,7 @@ export function analyzeShoppingLanguage(
     (productSubject && Object.keys(filterPatch).length > 1) ||
     (productSubject && /\brtx\s*\d{3,4}\b|\b(?:iphone|mate|macbook)\s*\d*/iu.test(correctedText))
   ) route = 'search';
-  else if (explicitSearch || productSubject) route = 'clarification';
+  else if (explicitSearch || productSubject || hasStructuredOperation) route = 'clarification';
 
   const clarificationMessage =
     rejectedOperations[0]?.message ??
@@ -326,7 +331,12 @@ function parsePlatforms(
       });
     }
   }
-  if (isSecondHandPlatformExclusionMessage(clauses.join('，')) && !exclude.includes('xianyu')) {
+  const fullText = clauses.join('，');
+  if (
+    isSecondHandPlatformExclusionMessage(fullText) &&
+    /二手|旧货|闲置|转卖|全新|一手|只要.{0,3}新品|仅看.{0,3}新品/iu.test(fullText) &&
+    !exclude.includes('xianyu')
+  ) {
     exclude.push('xianyu');
     operations.push(operation('exclude', 'platforms', undefined, ['xianyu'], 'negative'));
   }
@@ -445,8 +455,12 @@ function parseBooleansAndShop(
   for (const clause of clauses) {
     const preferred = PREFERENCE_PATTERN.test(clause) && !HARD_PATTERN.test(clause);
     const cancel = CANCEL_PATTERN.test(clause) || NEGATIVE_PATTERN.test(clause);
-    if (/有货|现货|库存|in\s*stock/iu.test(clause)) {
-      if (cancel) {
+    if (/有货|现货|库存|没货|缺货|in\s*stock|out\s*of\s*stock/iu.test(clause)) {
+      const requireStock = /不要.{0,3}(?:没货|缺货)|(?:没货|缺货).{0,3}(?:不要|别来)|只看.{0,3}(?:有货|现货)/iu.test(clause);
+      if (requireStock) {
+        patch.stockOnly = true;
+        operations.push(operation('set', 'stockOnly', true));
+      } else if (cancel) {
         remove.add('stockOnly');
         operations.push(operation('remove', 'stockOnly', undefined, undefined, 'cancel'));
       } else {
@@ -454,11 +468,11 @@ function parseBooleansAndShop(
         operations.push(operation('set', 'stockOnly', true));
       }
     }
-    if (/包邮|免邮|免运费|free\s*shipping/iu.test(clause)) {
+    if (/包邮|免邮|免运费|不要邮费|不收邮费|free\s*shipping/iu.test(clause)) {
       if (preferred) {
         mergePreference(patch, 'freeShipping', true);
         operations.push(operation('prefer', 'freeShipping', true));
-      } else if (cancel) {
+      } else if (cancel && !/不要邮费|不收邮费/iu.test(clause)) {
         remove.add('freeShippingOnly');
         operations.push(operation('remove', 'freeShippingOnly', undefined, undefined, 'cancel'));
       } else {
@@ -533,7 +547,7 @@ function parsePrice(
     return;
   }
 
-  const excludedFloor = /(?:不要|不看|排除|低于)\D{0,5}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块)?\s*(?:以上|起)/iu.exec(text);
+  const excludedFloor = /(?:不要|不看|排除|低于)\D{0,5}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以上|起)/iu.exec(text);
   if (excludedFloor) {
     const value = parseShoppingNumber(excludedFloor[1]);
     if (value !== null) {
@@ -585,7 +599,7 @@ function parsePrice(
     return;
   }
 
-  const range = /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块)?\s*(?:到|至|[-~～])\s*(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块)?/iu.exec(text);
+  const range = /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:到|至|[-~～])\s*(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?/iu.exec(text);
   if (range) {
     const min = parseShoppingNumber(range[1]);
     const max = parseShoppingNumber(range[2]);
@@ -608,8 +622,8 @@ function parsePrice(
     return;
   }
 
-  const floor = /(?:不低于|至少|最低|高于|大于|超过|above|over|at\s*least)\D{0,6}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(text) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块)?\s*(?:以上|起)/iu.exec(text);
-  const ceiling = /(?:不超过|别超过|最高|最多|低于|小于|预算|under|below|up\s*to)\D{0,6}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(text) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块)?\s*(?:以内|以下|封顶)/iu.exec(text);
+  const floor = /(?:不低于|至少|最低|高于|大于|超过|above|over|at\s*least)\D{0,6}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(text) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以上|起)/iu.exec(text);
+  const ceiling = /(?:不超过|别超过|最高|最多|低于|小于|预算|under|below|up\s*to)\D{0,6}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(text) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以内|以下|封顶)/iu.exec(text);
   if (floor) {
     const value = parseShoppingNumber(floor[1]);
     if (value !== null) {
@@ -624,7 +638,7 @@ function parsePrice(
       operations.push(operation('set', 'priceMax', value));
     }
   }
-  const around = /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块)?\s*(?:左右|上下|附近)/iu.exec(text);
+  const around = /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:左右|上下|附近)/iu.exec(text);
   if (around) {
     const value = parseShoppingNumber(around[1]);
     if (value !== null) {

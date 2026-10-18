@@ -12,6 +12,9 @@ describe('shopping language analyzer', () => {
     ['推荐一下', 'clarification'],
     ['鞋', 'clarification'],
     ['买啥都行', 'clarification'],
+    ['500以下', 'clarification'],
+    ['只看京东', 'clarification'],
+    ['预算不限', 'clarification'],
     ['想整个通勤用的头戴式耳机', 'search'],
     ['AirPods Pro 二代哪里便宜', 'search'],
     ['我想买一双耐克跑鞋', 'search'],
@@ -107,6 +110,7 @@ describe('shopping language analyzer', () => {
     ['至少500但不超过1000', '500', '1000'],
     ['不要500以上的', undefined, '500'],
     ['预算不是500，是800', undefined, '800'],
+    ['五百块钱一下', undefined, '500'],
   ])('parses complex price %s', (input, min, max) => {
     const patch = analyzeShoppingLanguage(input).filterPatch;
     expect(patch.priceMin).toBe(min);
@@ -196,5 +200,18 @@ describe('shopping language analyzer', () => {
     expect(soft.freeShippingOnly).toBeUndefined();
     expect(soft.preferences).toEqual(expect.objectContaining({ freeShipping: true }));
     expect(analyzeShoppingLanguage('必须包邮').filterPatch.freeShippingOnly).toBe(true);
+  });
+
+  it('handles stock and shipping double-negation deterministically', () => {
+    expect(analyzeShoppingLanguage('不要没货的').filterPatch.stockOnly).toBe(true);
+    expect(analyzeShoppingLanguage('不要邮费').filterPatch.freeShippingOnly).toBe(true);
+    expect(analyzeShoppingLanguage('不要求有货').filterRemove).toContain('stockOnly');
+  });
+
+  it('does not treat new-arrival sorting as a second-hand platform exclusion', () => {
+    expect(analyzeShoppingLanguage('新品优先').filterPatch.platformsExclude).toBeUndefined();
+    expect(analyzeShoppingLanguage('只要全新的').filterPatch.platformsExclude).toEqual([
+      'xianyu',
+    ]);
   });
 });
