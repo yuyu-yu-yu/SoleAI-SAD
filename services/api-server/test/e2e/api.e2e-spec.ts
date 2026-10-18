@@ -42,6 +42,31 @@ describe('API HTTP contract', () => {
     expect(response.body.requestId).toMatch(/^req_/);
   });
 
+  it('returns clarification with an empty candidate contract and no snapshot', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/api/v1/sessions/text')
+      .send({
+        message: '推荐一下',
+        entrySource: 'android_app',
+        filters: { searchPipelineMode: 'light_tag_ann_fusion' },
+      })
+      .expect(201);
+
+    expect(response.body.data).toMatchObject({
+      intent: 'ask_clarification',
+      effectiveFilter: { searchPipelineMode: 'light_tag_ann_fusion' },
+      candidates: {
+        candidateSnapshotId: null,
+        degraded: false,
+        items: [],
+      },
+      textQuery: {
+        candidateSnapshotId: null,
+        stateChangingTurn: false,
+      },
+    });
+  });
+
   it('protects maintenance endpoints with the configured token', async () => {
     await request(app.getHttpServer())
       .get('/api/v1/product-pool/batches')
