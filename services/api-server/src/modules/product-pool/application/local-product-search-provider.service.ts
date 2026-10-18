@@ -230,7 +230,11 @@ export class LocalProductSearchProviderService implements SearchProvider {
     );
 
     return fastPath
-      .filter((candidate) => candidate.finalScore >= this.imageBackfillMinScore())
+      .filter(
+        (candidate) =>
+          candidate.finalScore >=
+          Math.max(this.imageBackfillMinScore(), this.resultMinScore()),
+      )
       .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
       .slice(0, resultLimit)
       .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));

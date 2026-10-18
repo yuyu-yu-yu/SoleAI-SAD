@@ -97,4 +97,44 @@ describe('image search pipeline fallback', () => {
       }),
     );
   });
+
+  it('keeps the 0.55 result threshold on the pure ANN fast path', async () => {
+    const service = Object.create(
+      LocalProductSearchProviderService.prototype,
+    ) as Record<string, any>;
+    service.normalizeResultLimit = () => 20;
+    service.recallWindow = () => 20;
+    service.withProfileBrandScope = (filters: unknown) => filters;
+    service.loadVerifiedProducts = jest.fn().mockResolvedValue([{ id: 'p1' }]);
+    service.applyUserFilters = (products: unknown) => products;
+    service.applyCategoryScope = (products: unknown) => products;
+    service.computePriceStats = () => ({});
+    service.recallByAnn = jest.fn().mockResolvedValue([]);
+    service.hasMeaningfulProfile = () => false;
+    service.fuseCandidates = () => [
+      { product: { id: 'low' }, styleId: null, initialScore: 0.54, annScore: 0.5, finalScore: 0.54 },
+      { product: { id: 'high' }, styleId: null, initialScore: 0.56, annScore: 0.5, finalScore: 0.56 },
+    ];
+    service.fusionKey = (id: string) => id;
+    service.passesProfileCandidate = () => true;
+    service.fastVerify = (candidate: unknown) => Promise.resolve(candidate);
+    service.imageBackfillMinScore = () => 0.38;
+    service.resultMinScore = () => 0.55;
+    service.compareVerifiedCandidates = () => 0;
+    service.searchResultAdapter = {
+      toCandidateSeed: (candidate: Record<string, unknown>) => candidate,
+    };
+
+    const result = await service.searchAnnOnly({
+      keywords: ['shoe'],
+      filters: {},
+      profile: { category: 'shoe', keywords: [] },
+      queryEmbedding: [0.1],
+      embeddingKind: 'visual',
+      limit: 20,
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].product.id).toBe('high');
+  });
 });
