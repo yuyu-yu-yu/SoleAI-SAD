@@ -502,17 +502,33 @@ export class LocalProductSearchProviderService implements SearchProvider {
     filters: Record<string, unknown>,
   ) {
     const constraints = this.asRecord(filters.profileSearchConstraints);
+    const explicitBrands = this.toStringArray(filters.brandsInclude);
+    const excludedBrands = this.toStringArray(filters.brandsExclude);
     const brand =
       this.toString(filters.brand) ??
-      this.toString(constraints.brand) ??
-      this.toString(profile.brand);
+      (explicitBrands.length === 0
+        ? this.toString(constraints.brand) ?? this.toString(profile.brand)
+        : null);
     if (
       brand &&
       !this.productMatchesBrandScope(candidate.product, brand, true)
     ) {
       return false;
     }
+    if (
+      explicitBrands.length > 0 &&
+      !explicitBrands.some((value) =>
+        this.productMatchesBrandScope(candidate.product, value, true),
+      )
+    ) return false;
+    if (
+      excludedBrands.some((value) =>
+        this.productMatchesBrandScope(candidate.product, value, false),
+      )
+    ) return false;
 
+    const explicitColors = this.toStringArray(filters.colorsInclude);
+    const excludedColors = this.toStringArray(filters.colorsExclude);
     const explicitColor = this.toString(filters.color);
     if (
       explicitColor &&
@@ -520,6 +536,17 @@ export class LocalProductSearchProviderService implements SearchProvider {
     ) {
       return false;
     }
+    if (
+      explicitColors.length > 0 &&
+      !explicitColors.some((value) =>
+        this.productMatchesColorScope(candidate.product, value, true),
+      )
+    ) return false;
+    if (
+      excludedColors.some((value) =>
+        this.productMatchesColorScope(candidate.product, value, false),
+      )
+    ) return false;
 
     return (
       candidate.annScore >= this.imageBackfillMinAnnScore() ||
@@ -827,26 +854,53 @@ export class LocalProductSearchProviderService implements SearchProvider {
     filters: Record<string, unknown>,
   ) {
     const constraints = this.asRecord(filters.profileSearchConstraints);
+    const explicitBrands = this.toStringArray(filters.brandsInclude);
     const brand =
       this.toString(filters.brand) ??
-      this.toString(constraints.brand) ??
-      this.toString(profile.brand);
+      (explicitBrands.length === 0
+        ? this.toString(constraints.brand) ?? this.toString(profile.brand)
+        : null);
     if (
       brand &&
       !this.productMatchesBrandScope(candidate.product, brand, true)
     ) {
       return false;
     }
+    if (
+      explicitBrands.length > 0 &&
+      !explicitBrands.some((value) =>
+        this.productMatchesBrandScope(candidate.product, value, true),
+      )
+    ) return false;
+    if (
+      this.toStringArray(filters.brandsExclude).some((value) =>
+        this.productMatchesBrandScope(candidate.product, value, false),
+      )
+    ) return false;
+    const explicitColors = this.toStringArray(filters.colorsInclude);
     const color =
       this.toString(filters.color) ??
-      this.toString(constraints.color) ??
-      this.toString(profile.colorFamily ?? profile.color ?? profile.colorway);
+      (explicitColors.length === 0
+        ? this.toString(constraints.color) ??
+          this.toString(profile.colorFamily ?? profile.color ?? profile.colorway)
+        : null);
     if (
       color &&
       !this.productMatchesColorScope(candidate.product, color, true)
     ) {
       return false;
     }
+    if (
+      explicitColors.length > 0 &&
+      !explicitColors.some((value) =>
+        this.productMatchesColorScope(candidate.product, value, true),
+      )
+    ) return false;
+    if (
+      this.toStringArray(filters.colorsExclude).some((value) =>
+        this.productMatchesColorScope(candidate.product, value, false),
+      )
+    ) return false;
 
     if (filters.requireProfileTagMatch !== true) return true;
     return candidate.recallSources.has("tag") && candidate.tagMatchScore > 0;
@@ -872,9 +926,14 @@ export class LocalProductSearchProviderService implements SearchProvider {
     const stockOnly = filters.stockOnly === true;
     const freeShippingOnly = filters.freeShippingOnly === true;
     const shopType = this.toString(filters.shopType);
+    const brandsInclude = this.toStringArray(filters.brandsInclude);
+    const brandsExclude = this.toStringArray(filters.brandsExclude);
     const brand = this.toString(filters.brand);
     const strictBrandScope = filters.strictBrandScope === true;
+    const colorsInclude = this.toStringArray(filters.colorsInclude);
+    const colorsExclude = this.toStringArray(filters.colorsExclude);
     const color = this.toString(filters.color);
+    const sizesInclude = this.toStringArray(filters.sizesInclude);
     const shoeType = this.toString(filters.shoeType);
     const excludedProductIds = this.toStringArray(filters.excludedProductIds);
 
@@ -909,6 +968,21 @@ export class LocalProductSearchProviderService implements SearchProvider {
         return false;
       }
       if (
+        brandsInclude.length > 0 &&
+        !brandsInclude.some((value) =>
+          this.productMatchesBrandScope(product, value, true),
+        )
+      ) {
+        return false;
+      }
+      if (
+        brandsExclude.some((value) =>
+          this.productMatchesBrandScope(product, value, false),
+        )
+      ) {
+        return false;
+      }
+      if (
         shoeType &&
         !this.matchShoeType(product.shoeType, shoeType) &&
         !this.match(product.title, shoeType)
@@ -916,6 +990,27 @@ export class LocalProductSearchProviderService implements SearchProvider {
         return false;
       }
       if (color && !this.productMatchesColorScope(product, color, true)) {
+        return false;
+      }
+      if (
+        colorsInclude.length > 0 &&
+        !colorsInclude.some((value) =>
+          this.productMatchesColorScope(product, value, true),
+        )
+      ) {
+        return false;
+      }
+      if (
+        colorsExclude.some((value) =>
+          this.productMatchesColorScope(product, value, false),
+        )
+      ) {
+        return false;
+      }
+      if (
+        sizesInclude.length > 0 &&
+        !sizesInclude.some((value) => this.productMatchesSize(product, value))
+      ) {
         return false;
       }
       return true;
@@ -976,6 +1071,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
   ) {
     const sortRule = this.toString(filters.sortRule) ?? "relevance_desc";
     if (sortRule === "relevance_desc") {
+      const preferenceDelta =
+        this.preferenceScore(b.product, filters) -
+        this.preferenceScore(a.product, filters);
+      if (preferenceDelta !== 0) return preferenceDelta;
       return this.compareByMatchScore(a, b);
     }
     if (sortRule === "rating_desc") {
@@ -1423,6 +1522,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
     filters: Record<string, unknown>,
     profile: ProductProfileResult,
   ) {
+    const explicitBrands = this.toStringArray(filters.brandsInclude);
+    const excludedBrands = this.toStringArray(filters.brandsExclude);
+    if (explicitBrands.length > 0 || excludedBrands.length > 0) return filters;
     const brand = this.toString(profile.brand);
     if (!brand) return filters;
     return {
@@ -1430,6 +1532,46 @@ export class LocalProductSearchProviderService implements SearchProvider {
       brand,
       strictBrandScope: true,
     };
+  }
+
+  private productMatchesSize(product: Product, size: string) {
+    const normalizedSize = size.trim().replace(/\.0$/u, '');
+    if (!normalizedSize) return false;
+    const corpus = [
+      product.title,
+      product.normalizedTagsJson,
+      product.rawPayloadJson,
+    ].join(' ');
+    return new RegExp(`(^|[^0-9])${normalizedSize.replace('.', '\\.')}(?:\\s*码|\\s*EU)?([^0-9]|$)`, 'iu').test(corpus);
+  }
+
+  private preferenceScore(product: Product, filters: Record<string, unknown>) {
+    const preferences = this.asRecord(filters.preferences);
+    let score = 0;
+    if (preferences.freeShipping === true && this.productHasFreeShipping(product)) score += 1;
+    if (this.toStringArray(preferences.shopTypes).includes(product.shopType ?? '')) score += 1;
+    if (
+      this.toStringArray(preferences.brands).some((brand) =>
+        this.productMatchesBrandScope(product, brand, false),
+      )
+    ) score += 1;
+    if (
+      this.toStringArray(preferences.colors).some((color) =>
+        this.productMatchesColorScope(product, color, false),
+      )
+    ) score += 1;
+    const platform = platformComparisonKey(product.platform);
+    if (platform && this.toStringArray(preferences.platforms).map((item) => platformComparisonKey(item)).includes(platform)) score += 1;
+    const direction = this.toString(preferences.priceDirection);
+    const amount = Number(product.priceAmount);
+    if (direction === 'lower' && Number.isFinite(amount)) score += 1 / (1 + amount / 1000);
+    if (direction === 'higher' && Number.isFinite(amount)) score += Math.min(amount / 10000, 1);
+    const target = this.toOptionalNumber(filters.priceTarget);
+    const tolerance = this.toOptionalNumber(filters.priceTolerance) ?? (target === null ? null : Math.max(20, target * 0.1));
+    if (target !== null && tolerance !== null && Number.isFinite(amount)) {
+      score += Math.max(0, 1 - Math.abs(amount - target) / Math.max(tolerance, 1));
+    }
+    return Math.min(score, 3);
   }
 
   private productMatchesBrandScope(

@@ -415,7 +415,7 @@ async function main() {
     makeInput('我想买一双nike鞋'),
   );
   assert.equal(directSearch.intent, 'refine_filter');
-  assert.equal(directSearch.filterPatch.brand, 'Nike');
+  assert.deepEqual(directSearch.filterPatch.brandsInclude, ['Nike']);
   const laptopDirectSearch = await fallbackAdapter.parseTurn(
     makeInput('我想买台笔记本电脑'),
   );
@@ -494,9 +494,9 @@ async function main() {
   const explainWithoutCandidates = await fallbackAdapter.parseTurn(
     makeInput('为什么推荐这个'),
   );
-  assert.equal(explainWithoutCandidates.intent, 'explain_result');
+  assert.equal(explainWithoutCandidates.intent, 'ask_clarification');
   assert.deepEqual(explainWithoutCandidates.filterPatch, {});
-  assert.match(explainWithoutCandidates.assistantMessage, /还没有可解释的候选商品结果/);
+  assert.match(explainWithoutCandidates.assistantMessage, /没有第 1 项/);
   assert.doesNotMatch(explainWithoutCandidates.assistantMessage, /我在|你可以问我|能力|功能/);
 
   const blankGeneralChatModel = {
@@ -537,8 +537,8 @@ async function main() {
   const guardedExplain = await guardedNonFilterAdapter.parseTurn(
     makeInput('为什么推荐这个'),
   );
-  assert.equal(guardedExplain.intent, 'explain_result');
-  assert.match(guardedExplain.assistantMessage, /还没有可解释的候选商品结果/);
+  assert.equal(guardedExplain.intent, 'ask_clarification');
+  assert.match(guardedExplain.assistantMessage, /没有第 1 项/);
   assert.doesNotMatch(guardedExplain.assistantMessage, /我在|你可以问我|能力|功能/);
 
   const turns = new (TurnsService as never as new (...args: unknown[]) => TurnsInternals)(
@@ -761,7 +761,7 @@ async function main() {
       filterRemove: [],
       shouldResetPreviousFilters: false,
     }),
-    true,
+    false,
   );
   assert.equal(
     turns.isSnapshotRefineTurn({

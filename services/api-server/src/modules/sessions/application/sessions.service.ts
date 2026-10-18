@@ -53,6 +53,8 @@ import {
 import { CreateSessionDto } from "../dto/create-session.dto";
 import { CreateTextSessionDto } from "../dto/create-text-session.dto";
 import { UpdateProductProfileDto } from "../dto/update-product-profile.dto";
+import { analyzeShoppingLanguage } from "../../../common/shopping/shopping-language-analyzer";
+import { validateShoppingMessage } from "../../../common/shopping/shopping-message-validation";
 import {
   NormalizedSubjectBoxDto,
   UpdateSubjectSelectionDto,
@@ -490,8 +492,14 @@ export class SessionsService {
     const sessionId = createId("sess");
     const assetId = createId("asset");
     const assetGroupId = createId("asset_group");
-    const message = dto.message.trim();
-    const category = normalizeProductCategory(dto.categoryHint ?? message);
+    const message = validateShoppingMessage(dto.message, {
+      requiredCode: "TEXT_SESSION_MESSAGE_REQUIRED",
+      tooLongCode: "TEXT_SESSION_MESSAGE_TOO_LONG",
+    });
+    const languageAnalysis = analyzeShoppingLanguage(message);
+    const category = normalizeProductCategory(
+      dto.categoryHint ?? languageAnalysis.categoryMentions.at(-1) ?? languageAnalysis.correctedText,
+    );
     const keywords = this.normalizeKeywords(dto.keywords, message);
     const userMemoryContext = options.userId
       ? await this.userMemoryContext.getContext(options.userId, category)
@@ -502,7 +510,7 @@ export class SessionsService {
       userMemoryContext?.derived ?? null,
       category,
     );
-    if (!this.shouldStartProductSearch(message)) {
+    if (languageAnalysis.route !== "search") {
       return this.createConversationOnlyTextSession({
         dto,
         options,
@@ -513,6 +521,11 @@ export class SessionsService {
         message,
         keywords,
         profile,
+        intent:
+          languageAnalysis.route === "clarification"
+            ? "ask_clarification"
+            : "general_chat",
+        assistantMessageOverride: languageAnalysis.clarificationMessage,
       });
     }
     const userMemoryFilter = userMemoryContext
@@ -1055,6 +1068,8 @@ export class SessionsService {
     message: string;
     keywords: string[];
     profile: ProductProfileResult;
+    intent?: "general_chat" | "ask_clarification";
+    assistantMessageOverride?: string | null;
   }) {
     const initialFilter = this.withResolvedSearchPipelineMode({
       sortRule: "relevance_desc",
@@ -1063,6 +1078,7 @@ export class SessionsService {
     });
     initialFilter.categoryScope ??= input.category;
     const assistantMessage =
+      input.assistantMessageOverride ??
       await this.buildInitialConversationAssistantMessage({
         message: input.message,
         profile: input.profile,
@@ -1139,7 +1155,7 @@ export class SessionsService {
               content: assistantMessage,
               metadataJson: toJsonString({
                 source: "text_session_api",
-                intent: "general_chat",
+                intent: input.intent ?? "general_chat",
                 stateChangingTurn: false,
               }),
             },
@@ -1148,17 +1164,20 @@ export class SessionsService {
       },
     });
 
-    const candidateSnapshotId = await this.writeCandidateSnapshot({
-      sessionId: input.sessionId,
-      turnIndex: 0,
-      candidates: [],
-      fallback: null,
-      appliedFilter: initialFilter,
-      extraAppliedFilter: {
-        conversationIntent: "general_chat",
-        stateChangingTurn: false,
-      },
-    });
+    const candidateSnapshotId =
+      input.intent === "ask_clarification"
+        ? null
+        : await this.writeCandidateSnapshot({
+            sessionId: input.sessionId,
+            turnIndex: 0,
+            candidates: [],
+            fallback: null,
+            appliedFilter: initialFilter,
+            extraAppliedFilter: {
+              conversationIntent: input.intent ?? "general_chat",
+              stateChangingTurn: false,
+            },
+          });
 
     const candidates = await this.candidatesService.getCurrentCandidates(
       input.sessionId,
@@ -1170,7 +1189,7 @@ export class SessionsService {
     return {
       ...(await this.getSession(input.sessionId)),
       assistantMessage,
-      intent: "general_chat",
+      intent: input.intent ?? "general_chat",
       effectiveFilter: initialFilter,
       conversationState: {
         stateChangingTurn: false,
@@ -1634,12 +1653,15 @@ export class SessionsService {
     filters: Record<string, unknown>,
     profile: ProductProfileResult,
   ): Record<string, unknown> {
-    const brand = this.toString(profile.brand);
+    const explicitBrands = this.toStringArray(filters.brandsInclude);
+    const excludedBrands = this.toStringArray(filters.brandsExclude);
+    const profileBrand = this.toString(profile.brand);
+    const brand =
+      explicitBrands.length === 0 && excludedBrands.length === 0
+        ? profileBrand
+        : null;
     const shoeType =
       profile.category === "shoe" ? this.toString(profile.shoeType) : null;
-    const color = this.toString(
-      profile.colorFamily ?? profile.color ?? profile.colorway,
-    );
     return {
       ...filters,
       ...(brand
@@ -1648,7 +1670,10 @@ export class SessionsService {
       profileSearchConstraints: {
         brand: brand ?? null,
         shoeType: shoeType ?? null,
-        color: color ?? null,
+        color: null,
+        recognizedColorSignal: this.toString(
+          profile.colorFamily ?? profile.color ?? profile.colorway,
+        ),
         source: "product_profile",
       },
     };
@@ -1749,13 +1774,10 @@ export class SessionsService {
     if (!dto || typeof dto !== "object") {
       throw new BadRequestException("TEXT_SESSION_BODY_REQUIRED");
     }
-    if (
-      !dto.message ||
-      typeof dto.message !== "string" ||
-      dto.message.trim().length === 0
-    ) {
-      throw new BadRequestException("TEXT_SESSION_MESSAGE_REQUIRED");
-    }
+    validateShoppingMessage(dto.message, {
+      requiredCode: "TEXT_SESSION_MESSAGE_REQUIRED",
+      tooLongCode: "TEXT_SESSION_MESSAGE_TOO_LONG",
+    });
     if (dto.categoryHint) normalizeProductCategory(dto.categoryHint);
   }
 
@@ -2086,7 +2108,7 @@ export class SessionsService {
       sortRule: "relevance_desc",
       stockOnly: false,
       ...userMemoryFilter,
-      ...this.filterFromText(message),
+      ...analyzeShoppingLanguage(message).filterPatch,
       ...(explicitFilter ?? {}),
     });
   }
