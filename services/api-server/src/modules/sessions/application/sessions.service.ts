@@ -1480,6 +1480,43 @@ export class SessionsService {
     profile: ProductProfileResult,
     rawPatch: Record<string, unknown>,
   ) {
+    const existing = await this.prisma.productProfileSnapshot.findUnique({
+      where: { sessionId },
+    });
+    const existingRaw = existing
+      ? fromJson<Record<string, unknown>>(existing.rawJson, {})
+      : {};
+    if (existingRaw.userEdited === true && rawPatch.userEdited !== true) {
+      await this.prisma.productProfileSnapshot.update({
+        where: { sessionId },
+        data: {
+          rawJson: toJsonString({
+            ...existingRaw,
+            detailedProfileStatus:
+              rawPatch.detailedProfileStatus ??
+              existingRaw.detailedProfileStatus ??
+              "ready",
+            latestRecognitionUpdate: rawPatch,
+            recognizedProfileOriginal: {
+              category: profile.category,
+              brand: profile.brand ?? null,
+              modelLine: profile.modelLine ?? null,
+              colorFamily: profile.colorFamily ?? null,
+              colorway: profile.colorway ?? null,
+              shoeType: profile.shoeType ?? null,
+              size: profile.size ?? null,
+              color: profile.color ?? null,
+              styleTags: profile.styleTags,
+              sceneTags: profile.sceneTags,
+              keywords: profile.keywords,
+              confidence: profile.confidence,
+            },
+            updatedAt: new Date().toISOString(),
+          }),
+        },
+      });
+      return;
+    }
     const data = {
       category: profile.category,
       brand: profile.brand,
@@ -1592,6 +1629,16 @@ export class SessionsService {
     base: ProductProfileResult,
     dto: UpdateProductProfileDto,
   ): ProductProfileResult {
+    const baseRaw =
+      typeof base.raw === "object" && base.raw !== null && !Array.isArray(base.raw)
+        ? base.raw
+        : {};
+    const existingUserPatch =
+      typeof baseRaw.userProfilePatch === "object" &&
+      baseRaw.userProfilePatch !== null &&
+      !Array.isArray(baseRaw.userProfilePatch)
+        ? (baseRaw.userProfilePatch as Record<string, unknown>)
+        : {};
     const category = dto.category
       ? normalizeProductCategory(dto.category, base.category)
       : base.category;
@@ -1628,8 +1675,44 @@ export class SessionsService {
       raw: {
         ...base.raw,
         userEdited: true,
+        recognizedProfileOriginal:
+          baseRaw.recognizedProfileOriginal ?? {
+            category: base.category,
+            brand: base.brand ?? null,
+            modelLine: base.modelLine ?? null,
+            colorFamily: base.colorFamily ?? null,
+            colorway: base.colorway ?? null,
+            shoeType: base.shoeType ?? null,
+            size: base.size ?? null,
+            color: base.color ?? null,
+          },
+        userProfilePatch: {
+          ...existingUserPatch,
+          ...this.definedProfilePatch(dto),
+        },
       },
     };
+  }
+
+  private definedProfilePatch(dto: UpdateProductProfileDto) {
+    const patch: Record<string, unknown> = {};
+    for (const field of [
+      "category",
+      "brand",
+      "modelLine",
+      "colorFamily",
+      "colorway",
+      "shoeType",
+      "size",
+      "color",
+      "styleTags",
+      "sceneTags",
+      "keywords",
+      "confidence",
+    ] as const) {
+      if (dto[field] !== undefined) patch[field] = dto[field];
+    }
+    return patch;
   }
 
   private optionalPatchString(

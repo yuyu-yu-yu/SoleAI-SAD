@@ -454,7 +454,10 @@ export class LocalProductSearchProviderService implements SearchProvider {
       queryImageUrl: input.queryImageUrl,
       filters: input.filters,
       resultLimit: input.resultLimit,
-      minScore: this.imageBackfillMinScore(),
+      minScore: Math.max(
+        this.imageBackfillMinScore(),
+        this.resultMinScore(),
+      ),
     });
 
     return this.mergeRankedResults(

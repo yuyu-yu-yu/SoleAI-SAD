@@ -1994,6 +1994,10 @@ export class TurnsService {
             : null),
         userProfilePatch: profilePatch,
         userProfileRemove: [...profileRemove],
+        userEdited:
+          Object.keys(profilePatch).length > 0 || profileRemove.size > 0
+            ? true
+            : this.asRecord(baseProfile?.raw).userEdited === true,
       },
     };
   }
