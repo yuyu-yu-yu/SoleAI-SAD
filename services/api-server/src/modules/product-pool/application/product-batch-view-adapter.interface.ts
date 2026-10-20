@@ -18,8 +18,19 @@ export interface ProductBatchAuditStatusRow {
   count: number;
 }
 
+export type ProductRecentBatchView = Pick<
+  ProductImportBatch,
+  | 'id'
+  | 'batchSource'
+  | 'status'
+  | 'totalCount'
+  | 'succeededCount'
+  | 'failedCount'
+  | 'createdAt'
+>;
+
 export interface ProductBatchViewAdapter {
-  toRecentBatch(batch: ProductImportBatch): Record<string, unknown>;
+  toRecentBatch(batch: ProductRecentBatchView): Record<string, unknown>;
   toBatchSummary(
     batch: Pick<
       ProductImportBatch,

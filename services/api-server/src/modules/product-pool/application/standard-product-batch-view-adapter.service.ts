@@ -4,6 +4,7 @@ import { fromJson } from '../../../common/utils/json';
 import {
   ProductBatchAuditStatusRow,
   ProductBatchCounts,
+  ProductRecentBatchView,
   ProductBatchViewAdapter,
 } from './product-batch-view-adapter.interface';
 
@@ -11,7 +12,7 @@ import {
 export class StandardProductBatchViewAdapterService
   implements ProductBatchViewAdapter
 {
-  toRecentBatch(batch: ProductImportBatch): Record<string, unknown> {
+  toRecentBatch(batch: ProductRecentBatchView): Record<string, unknown> {
     return {
       batchId: batch.id,
       batchSource: batch.batchSource,

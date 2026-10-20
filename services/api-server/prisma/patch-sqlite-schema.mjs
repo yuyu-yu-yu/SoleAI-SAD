@@ -11,6 +11,7 @@ try {
   await ensureCandidatePaginationCursor();
   await ensureSessionCartItem();
   await ensureProductImportChange();
+  await ensureProductPoolStatsSnapshot();
   await normalizeProductCategoryScope();
   await ensureIndexes();
 } finally {
@@ -47,6 +48,7 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "Product_tagStatus_category_idx" ON "Product"("tagStatus", "category")',
     'CREATE INDEX IF NOT EXISTS "Product_tagStatus_platform_idx" ON "Product"("tagStatus", "platform")',
     'CREATE INDEX IF NOT EXISTS "Product_tagStatus_updatedAt_idx" ON "Product"("tagStatus", "updatedAt")',
+    'CREATE INDEX IF NOT EXISTS "ProductImportBatch_createdAt_idx" ON "ProductImportBatch"("createdAt")',
     'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_styleId_idx" ON "ProductImageEmbedding"("productId", "styleId")',
     'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_productId_embeddingKind_idx" ON "ProductImageEmbedding"("productId", "embeddingKind")',
     'CREATE INDEX IF NOT EXISTS "ProductImageEmbedding_embeddingKind_idx" ON "ProductImageEmbedding"("embeddingKind")',
@@ -87,6 +89,18 @@ async function ensureProductImportChange() {
       CONSTRAINT "ProductImportChange_batchId_fkey"
         FOREIGN KEY ("batchId") REFERENCES "ProductImportBatch" ("id")
         ON DELETE RESTRICT ON UPDATE CASCADE
+    )
+  `);
+}
+
+async function ensureProductPoolStatsSnapshot() {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "ProductPoolStatsSnapshot" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "payloadJson" TEXT NOT NULL,
+      "generatedAt" DATETIME NOT NULL,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
   `);
 }
