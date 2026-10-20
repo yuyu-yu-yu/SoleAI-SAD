@@ -33,6 +33,15 @@ export default () => ({
     resumeImportBatchLimit: Number(
       process.env.PRODUCT_POOL_RESUME_IMPORT_BATCH_LIMIT ?? 1,
     ),
+    statsCacheTtlSeconds: Number(
+      process.env.PRODUCT_POOL_STATS_CACHE_TTL_SECONDS ?? 60,
+    ),
+    statsSnapshotFreshSeconds: Number(
+      process.env.PRODUCT_POOL_STATS_SNAPSHOT_FRESH_SECONDS ?? 60,
+    ),
+    statsSlowQueryMs: Number(
+      process.env.PRODUCT_POOL_STATS_SLOW_QUERY_MS ?? 500,
+    ),
   },
   marketplace: {
     searchMode: process.env.MARKETPLACE_SEARCH_MODE ?? "official",
@@ -64,6 +73,7 @@ export default () => ({
     topK: Number(process.env.ANN_TOP_K ?? 50),
     minScore: Number(process.env.ANN_MIN_SCORE ?? 0.68),
     scanBatchSize: Number(process.env.ANN_SCAN_BATCH_SIZE ?? 500),
+    slowQueryMs: Number(process.env.ANN_SLOW_QUERY_MS ?? 2000),
   },
   search: {
     pipelineMode: parseSearchPipelineMode(process.env.SEARCH_PIPELINE_MODE),

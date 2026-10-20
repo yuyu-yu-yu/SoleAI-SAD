@@ -3,14 +3,17 @@ import {
   Inject,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, Product } from '@prisma/client';
 import { createId } from '../../../common/utils/id';
-import { toJsonString } from '../../../common/utils/json';
+import { fromJson, toJsonString } from '../../../common/utils/json';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
+import { CACHE_STORE } from '../../../cache/cache.constants';
+import { CacheStore } from '../../../cache/interfaces/cache-store.interface';
 import { ProductTagResult } from '../../../adapters/model/model-adapter.interface';
 import { StorageAdapter } from '../../../adapters/storage/storage-adapter.interface';
 import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.constants';
@@ -81,11 +84,49 @@ import {
 } from './product-view-adapter.interface';
 import { normalizeProductCategory } from '../../../common/catalog/product-categories';
 
+const PRODUCT_POOL_STATS_CACHE_KEY = 'product-pool:stats:v3';
+const PRODUCT_POOL_STATS_SNAPSHOT_ID = 'default';
+
 interface ConsensusResult {
   accepted: boolean;
   status: string;
   tag: ProductTagResult;
   conflict: Record<string, unknown>;
+}
+
+export interface ProductPoolStatsCore {
+  totalProducts: number;
+  searchableProducts: number;
+  embeddingCount: number;
+  embeddingCoverage: {
+    visualProducts: number;
+    multimodalProducts: number;
+    visualRate: number;
+    multimodalRate: number;
+  };
+  embeddingGroups: Array<Record<string, unknown>>;
+  categoryGroups: Array<Record<string, unknown>>;
+  platformGroups: Array<Record<string, unknown>>;
+  tagStatusGroups: Array<Record<string, unknown>>;
+  recentBatches: Array<Record<string, unknown>>;
+}
+
+export interface ProductPoolStatsResponse extends ProductPoolStatsCore {
+  statsSnapshot: {
+    source: 'cache' | 'snapshot' | 'computed';
+    generatedAt: string;
+    stale: boolean;
+  };
+}
+
+interface ProductPoolStatsCacheEntry {
+  payload: ProductPoolStatsCore;
+  generatedAt: string;
+}
+
+interface ProductPoolStatsSnapshotRow {
+  payloadJson: string;
+  generatedAt: Date | string;
 }
 
 interface ListProductsInput {
@@ -116,11 +157,15 @@ interface MainEmbeddingCreateResult {
 
 @Injectable()
 export class ProductPoolService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(ProductPoolService.name);
   private readonly runningImportBatches = new Set<string>();
+  private statsRefreshPromise: Promise<ProductPoolStatsResponse> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    @Inject(CACHE_STORE)
+    private readonly cache: CacheStore,
     @Inject(ANN_SEARCH_PORT)
     private readonly annSearch: AnnSearchPort,
     @Inject(PRODUCT_BATCH_VIEW_ADAPTER)
@@ -156,6 +201,10 @@ export class ProductPoolService implements OnApplicationBootstrap {
   ) {}
 
   onApplicationBootstrap() {
+    setTimeout(() => {
+      void this.refreshStatsSnapshotInBackground('bootstrap');
+    }, 0);
+
     const resumeOnStart =
       this.config.get<boolean>('productPool.resumeImportOnStart') ?? false;
     if (!resumeOnStart) return;
@@ -186,6 +235,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     });
 
     this.scheduleImportBatch(batchId);
+    void this.invalidateStatsCache('product_import_queued');
 
     return {
       batchId,
@@ -200,7 +250,37 @@ export class ProductPoolService implements OnApplicationBootstrap {
     };
   }
 
-  async getStats() {
+  async getStats(): Promise<ProductPoolStatsResponse> {
+    const cached = await this.safeCacheGet<ProductPoolStatsCacheEntry>(
+      PRODUCT_POOL_STATS_CACHE_KEY,
+    );
+    if (cached) {
+      return this.withStatsSnapshotMetadata(cached.payload, {
+        source: 'cache',
+        generatedAt: cached.generatedAt,
+      });
+    }
+
+    const snapshot = await this.readStatsSnapshot();
+    if (snapshot) {
+      await this.safeCacheSet(
+        PRODUCT_POOL_STATS_CACHE_KEY,
+        snapshot,
+        this.statsCacheTtlSeconds(),
+      );
+      if (this.isStatsSnapshotStale(snapshot.generatedAt)) {
+        void this.refreshStatsSnapshotInBackground('stale_snapshot');
+      }
+      return this.withStatsSnapshotMetadata(snapshot.payload, {
+        source: 'snapshot',
+        generatedAt: snapshot.generatedAt,
+      });
+    }
+
+    return this.refreshStatsSnapshot('miss');
+  }
+
+  private async computeStatsCore(): Promise<ProductPoolStatsCore> {
     const [
       totalProducts,
       searchableProducts,
@@ -213,35 +293,64 @@ export class ProductPoolService implements OnApplicationBootstrap {
       tagStatusGroups,
       batches,
     ] = await Promise.all([
-      this.prisma.product.count(),
-      this.prisma.product.count({ where: { tagStatus: 'verified' } }),
-      this.prisma.productImageEmbedding.count(),
-      this.prisma.product.count({
-        where: { embeddings: { some: { embeddingKind: 'visual' } } },
-      }),
-      this.prisma.product.count({
-        where: { embeddings: { some: { embeddingKind: 'multimodal' } } },
-      }),
-      this.prisma.productImageEmbedding.groupBy({
-        by: ['embeddingKind', 'provider', 'dimension'],
-        _count: { _all: true },
-      }),
-      this.prisma.product.groupBy({
-        by: ['category'],
-        _count: { _all: true },
-      }),
-      this.prisma.product.groupBy({
-        by: ['platform'],
-        _count: { _all: true },
-      }),
-      this.prisma.product.groupBy({
-        by: ['tagStatus'],
-        _count: { _all: true },
-      }),
-      this.prisma.productImportBatch.findMany({
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-      }),
+      this.timedStatsQuery('product.count.total', () =>
+        this.prisma.product.count(),
+      ),
+      this.timedStatsQuery('product.count.verified', () =>
+        this.prisma.product.count({ where: { tagStatus: 'verified' } }),
+      ),
+      this.timedStatsQuery('embedding.count.total', () =>
+        this.prisma.productImageEmbedding.count(),
+      ),
+      this.timedStatsQuery('product.count.visual_embeddings', () =>
+        this.prisma.product.count({
+          where: { embeddings: { some: { embeddingKind: 'visual' } } },
+        }),
+      ),
+      this.timedStatsQuery('product.count.multimodal_embeddings', () =>
+        this.prisma.product.count({
+          where: { embeddings: { some: { embeddingKind: 'multimodal' } } },
+        }),
+      ),
+      this.timedStatsQuery('embedding.group.kind_provider_dimension', () =>
+        this.prisma.productImageEmbedding.groupBy({
+          by: ['embeddingKind', 'provider', 'dimension'],
+          _count: { _all: true },
+        }),
+      ),
+      this.timedStatsQuery('product.group.category', () =>
+        this.prisma.product.groupBy({
+          by: ['category'],
+          _count: { _all: true },
+        }),
+      ),
+      this.timedStatsQuery('product.group.platform', () =>
+        this.prisma.product.groupBy({
+          by: ['platform'],
+          _count: { _all: true },
+        }),
+      ),
+      this.timedStatsQuery('product.group.tag_status', () =>
+        this.prisma.product.groupBy({
+          by: ['tagStatus'],
+          _count: { _all: true },
+        }),
+      ),
+      this.timedStatsQuery('product_import_batch.recent', () =>
+        this.prisma.productImportBatch.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            batchSource: true,
+            status: true,
+            totalCount: true,
+            succeededCount: true,
+            failedCount: true,
+            createdAt: true,
+          },
+        }),
+      ),
     ]);
 
     return {
@@ -284,6 +393,207 @@ export class ProductPoolService implements OnApplicationBootstrap {
         this.productBatchViewAdapter.toRecentBatch(batch),
       ),
     };
+  }
+
+  private async refreshStatsSnapshot(
+    reason: string,
+  ): Promise<ProductPoolStatsResponse> {
+    if (this.statsRefreshPromise) return this.statsRefreshPromise;
+
+    this.statsRefreshPromise = (async () => {
+      const startedAt = Date.now();
+      const payload = await this.computeStatsCore();
+      const generatedAt = new Date().toISOString();
+      const cacheEntry: ProductPoolStatsCacheEntry = { payload, generatedAt };
+      await Promise.all([
+        this.safeCacheSet(
+          PRODUCT_POOL_STATS_CACHE_KEY,
+          cacheEntry,
+          this.statsCacheTtlSeconds(),
+        ),
+        this.writeStatsSnapshot(cacheEntry),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+      const slowMs = this.statsSlowQueryMs();
+      const message = `product-pool stats refresh reason=${reason} elapsedMs=${elapsedMs}`;
+      if (elapsedMs >= slowMs) this.logger.warn(message);
+      else this.logger.log(message);
+      return this.withStatsSnapshotMetadata(payload, {
+        source: 'computed',
+        generatedAt,
+      });
+    })().finally(() => {
+      this.statsRefreshPromise = null;
+    });
+
+    return this.statsRefreshPromise;
+  }
+
+  private async refreshStatsSnapshotInBackground(reason: string) {
+    try {
+      await this.refreshStatsSnapshot(reason);
+    } catch (error) {
+      this.logger.warn(
+        `product-pool stats refresh failed reason=${reason} message=${
+          error instanceof Error ? error.message : 'UNKNOWN_ERROR'
+        }`,
+      );
+    }
+  }
+
+  private async readStatsSnapshot(): Promise<ProductPoolStatsCacheEntry | null> {
+    try {
+      const rows = await this.prisma.$queryRaw<ProductPoolStatsSnapshotRow[]>`
+        SELECT "payloadJson", "generatedAt"
+        FROM "ProductPoolStatsSnapshot"
+        WHERE "id" = ${PRODUCT_POOL_STATS_SNAPSHOT_ID}
+        LIMIT 1
+      `;
+      const row = rows[0];
+      if (!row) return null;
+      const payload = fromJson<ProductPoolStatsCore | null>(
+        row.payloadJson,
+        null,
+      );
+      if (!payload) return null;
+      return {
+        payload,
+        generatedAt: this.toIsoDate(row.generatedAt),
+      };
+    } catch (error) {
+      if (this.isMissingStatsSnapshotTableError(error)) return null;
+      throw error;
+    }
+  }
+
+  private async writeStatsSnapshot(entry: ProductPoolStatsCacheEntry) {
+    try {
+      await this.prisma.$executeRaw`
+        INSERT INTO "ProductPoolStatsSnapshot"
+          ("id", "payloadJson", "generatedAt", "createdAt", "updatedAt")
+        VALUES
+          (
+            ${PRODUCT_POOL_STATS_SNAPSHOT_ID},
+            ${toJsonString(entry.payload)},
+            ${entry.generatedAt},
+            CURRENT_TIMESTAMP,
+            CURRENT_TIMESTAMP
+          )
+        ON CONFLICT("id") DO UPDATE SET
+          "payloadJson" = excluded."payloadJson",
+          "generatedAt" = excluded."generatedAt",
+          "updatedAt" = CURRENT_TIMESTAMP
+      `;
+    } catch (error) {
+      if (this.isMissingStatsSnapshotTableError(error)) {
+        this.logger.warn(
+          'ProductPoolStatsSnapshot table is missing; run db:init/patch-sqlite-schema before relying on persistent stats snapshots',
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private async timedStatsQuery<T>(
+    label: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const startedAt = Date.now();
+    try {
+      return await run();
+    } finally {
+      const elapsedMs = Date.now() - startedAt;
+      if (elapsedMs >= this.statsSlowQueryMs()) {
+        this.logger.warn(
+          `slow product-pool stats query label=${label} elapsedMs=${elapsedMs}`,
+        );
+      }
+    }
+  }
+
+  private withStatsSnapshotMetadata(
+    payload: ProductPoolStatsCore,
+    meta: {
+      source: ProductPoolStatsResponse['statsSnapshot']['source'];
+      generatedAt: string;
+    },
+  ): ProductPoolStatsResponse {
+    return {
+      ...payload,
+      statsSnapshot: {
+        source: meta.source,
+        generatedAt: meta.generatedAt,
+        stale: this.isStatsSnapshotStale(meta.generatedAt),
+      },
+    };
+  }
+
+  private async safeCacheGet<T>(key: string): Promise<T | null> {
+    try {
+      return await this.cache.get<T>(key);
+    } catch (error) {
+      this.logger.warn(
+        `cache get failed key=${key} message=${
+          error instanceof Error ? error.message : 'UNKNOWN_ERROR'
+        }`,
+      );
+      return null;
+    }
+  }
+
+  private async safeCacheSet<T>(key: string, value: T, ttlSeconds: number) {
+    try {
+      await this.cache.set(key, value, ttlSeconds);
+    } catch (error) {
+      this.logger.warn(
+        `cache set failed key=${key} message=${
+          error instanceof Error ? error.message : 'UNKNOWN_ERROR'
+        }`,
+      );
+    }
+  }
+
+  private async invalidateStatsCache(reason: string) {
+    try {
+      await this.cache.delete(PRODUCT_POOL_STATS_CACHE_KEY);
+    } catch (error) {
+      this.logger.warn(
+        `cache delete failed key=${PRODUCT_POOL_STATS_CACHE_KEY} reason=${reason} message=${
+          error instanceof Error ? error.message : 'UNKNOWN_ERROR'
+        }`,
+      );
+    }
+    void this.refreshStatsSnapshotInBackground(reason);
+  }
+
+  private statsCacheTtlSeconds() {
+    return this.config.get<number>('productPool.statsCacheTtlSeconds') ?? 60;
+  }
+
+  private statsSnapshotFreshSeconds() {
+    return (
+      this.config.get<number>('productPool.statsSnapshotFreshSeconds') ?? 60
+    );
+  }
+
+  private statsSlowQueryMs() {
+    return this.config.get<number>('productPool.statsSlowQueryMs') ?? 500;
+  }
+
+  private isStatsSnapshotStale(generatedAt: string) {
+    const generatedAtMs = Date.parse(generatedAt);
+    if (!Number.isFinite(generatedAtMs)) return true;
+    return Date.now() - generatedAtMs > this.statsSnapshotFreshSeconds() * 1000;
+  }
+
+  private isMissingStatsSnapshotTableError(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return message.includes('ProductPoolStatsSnapshot');
+  }
+
+  private toIsoDate(value: Date | string) {
+    return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
   }
 
   async diagnoseAnn(input: {
@@ -682,6 +992,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       return rollbackResult;
     });
 
+    void this.invalidateStatsCache('product_import_rolled_back');
+
     return {
       dryRun: false,
       ...preview,
@@ -709,6 +1021,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       },
     });
     this.scheduleImportBatch(batchId);
+    void this.invalidateStatsCache('product_import_retry_queued');
 
     return {
       batchId,
@@ -793,6 +1106,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       },
     });
 
+    void this.invalidateStatsCache('product_updated');
+
     return this.getProduct(productId);
   }
 
@@ -848,6 +1163,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
         where: { id: { in: ids } },
       });
     });
+
+    void this.invalidateStatsCache('products_deleted');
 
     return {
       dryRun: false,
@@ -935,6 +1252,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       }
     });
 
+    void this.invalidateStatsCache('product_import_batch_deleted');
+
     return {
       dryRun: false,
       deletedBatchCount: batchIds.length,
@@ -1021,6 +1340,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
       }
     }
 
+    void this.invalidateStatsCache('product_embeddings_rebuilt');
+
     return {
       totalProducts: products.length,
       embeddingKinds,
@@ -1079,6 +1400,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
           ),
         },
       });
+      void this.invalidateStatsCache('product_import_failed');
       return;
     }
 
@@ -1168,6 +1490,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
         }),
       },
     });
+    void this.invalidateStatsCache('product_import_completed');
   }
 
   private async buildBatchSummary(batch: {
