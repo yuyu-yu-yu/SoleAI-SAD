@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { fromJson } from '../../../common/utils/json';
@@ -14,21 +14,30 @@ type SearchEmbedding = {
   vectorJson: string;
 };
 
+type ScoreEmbeddingsResult = {
+  scored: Map<string, AnnSearchResult>;
+  scannedEmbeddingCount: number;
+  batchCount: number;
+};
+
 @Injectable()
 export class AnnSearchService implements AnnSearchPort {
+  private readonly logger = new Logger(AnnSearchService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
   ) {}
 
   async search(input: AnnSearchInput): Promise<AnnSearchResult[]> {
+    const startedAt = Date.now();
     const productIds = input.productIds ?? [];
     const embeddingKind =
       input.embeddingKind ??
       this.config.get<'visual' | 'multimodal'>('embedding.annEmbeddingKind') ??
       'visual';
     const compatibility = this.embeddingCompatibility(input.queryVector);
-    const scored = await this.scoreEmbeddingsForSearch({
+    const scoreResult = await this.scoreEmbeddingsForSearch({
       embeddingKind,
       provider: compatibility.provider,
       dimension: compatibility.dimension,
@@ -39,13 +48,25 @@ export class AnnSearchService implements AnnSearchPort {
     const minScore = input.minScore ?? this.config.get<number>('ann.minScore') ?? 0.72;
     const topK = input.topK ?? this.config.get<number>('ann.topK') ?? 50;
 
-    return [...scored.values()]
+    const results = [...scoreResult.scored.values()]
       .map((item) => ({
         ...item,
         passedMinScore: item.score >= minScore,
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, topK);
+    this.logAnnSearchTiming({
+      elapsedMs: Date.now() - startedAt,
+      embeddingKind,
+      provider: compatibility.provider,
+      dimension: compatibility.dimension,
+      scopedProductCount: productIds.length,
+      scannedEmbeddingCount: scoreResult.scannedEmbeddingCount,
+      scoredCandidateCount: scoreResult.scored.size,
+      returnedCount: results.length,
+      batchCount: scoreResult.batchCount,
+    });
+    return results;
   }
 
   private cosine(a: number[], b: number[]) {
@@ -91,12 +112,15 @@ export class AnnSearchService implements AnnSearchPort {
     dimension: number;
     productIds: string[];
     queryVector: number[];
-  }): Promise<Map<string, AnnSearchResult>> {
+  }): Promise<ScoreEmbeddingsResult> {
     const scored = new Map<string, AnnSearchResult>();
     const batchSize = Math.max(50, this.config.get<number>('ann.scanBatchSize') ?? 500);
     let cursorId: string | null = null;
+    let scannedEmbeddingCount = 0;
+    let batchCount = 0;
 
     for (;;) {
+      const batchStartedAt = Date.now();
       const embeddings: SearchEmbedding[] = await this.prisma.productImageEmbedding.findMany({
         where: {
           embeddingKind: input.embeddingKind,
@@ -118,6 +142,14 @@ export class AnnSearchService implements AnnSearchPort {
         take: batchSize,
       });
       if (embeddings.length === 0) break;
+      scannedEmbeddingCount += embeddings.length;
+      batchCount += 1;
+      this.logAnnBatchTiming({
+        elapsedMs: Date.now() - batchStartedAt,
+        embeddingKind: input.embeddingKind,
+        batchSize: embeddings.length,
+        cursorId,
+      });
 
       for (const embedding of embeddings) {
         const vector = fromJson<number[]>(embedding.vectorJson, []);
@@ -145,6 +177,62 @@ export class AnnSearchService implements AnnSearchPort {
       cursorId = embeddings[embeddings.length - 1].id;
     }
 
-    return scored;
+    return {
+      scored,
+      scannedEmbeddingCount,
+      batchCount,
+    };
+  }
+
+  private logAnnSearchTiming(input: {
+    elapsedMs: number;
+    embeddingKind: string;
+    provider?: string;
+    dimension: number;
+    scopedProductCount: number;
+    scannedEmbeddingCount: number;
+    scoredCandidateCount: number;
+    returnedCount: number;
+    batchCount: number;
+  }) {
+    if (input.elapsedMs < this.annSlowQueryMs()) return;
+    this.logger.warn(
+      [
+        'slow ann search',
+        `elapsedMs=${input.elapsedMs}`,
+        `embeddingKind=${input.embeddingKind}`,
+        `embeddingProvider=${input.provider ?? 'unknown'}`,
+        `dimension=${input.dimension}`,
+        `scopedProductCount=${input.scopedProductCount}`,
+        `scannedEmbeddingCount=${input.scannedEmbeddingCount}`,
+        `scoredCandidateCount=${input.scoredCandidateCount}`,
+        `returnedCount=${input.returnedCount}`,
+        `batchCount=${input.batchCount}`,
+        `annProvider=${this.config.get<string>('ann.provider') ?? 'js_scan'}`,
+      ].join(' '),
+    );
+  }
+
+  private logAnnBatchTiming(input: {
+    elapsedMs: number;
+    embeddingKind: string;
+    batchSize: number;
+    cursorId: string | null;
+  }) {
+    const batchSlowMs = Math.max(250, Math.floor(this.annSlowQueryMs() / 4));
+    if (input.elapsedMs < batchSlowMs) return;
+    this.logger.warn(
+      [
+        'slow ann embedding batch',
+        `elapsedMs=${input.elapsedMs}`,
+        `embeddingKind=${input.embeddingKind}`,
+        `batchSize=${input.batchSize}`,
+        `cursorId=${input.cursorId ?? 'first'}`,
+      ].join(' '),
+    );
+  }
+
+  private annSlowQueryMs() {
+    return this.config.get<number>('ann.slowQueryMs') ?? 2000;
   }
 }
