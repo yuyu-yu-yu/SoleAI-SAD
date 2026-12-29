@@ -1,0 +1,723 @@
+{
+  "datasetId": "soleai-c1-synthetic-v1",
+  "datasetKind": "synthetic_controlled_fixture",
+  "seed": "soleai-c1-seed-20261229",
+  "embedding": {
+    "provider": "synthetic_fixed_v1",
+    "model": "fixed-shoe-vec-v1",
+    "version": "1.0.0",
+    "dimension": 8,
+    "kind": "visual"
+  },
+  "thresholds": {
+    "k": 10,
+    "annMinScore": 0.68,
+    "resultMinScore": 0.55,
+    "scanBatchSize": 50
+  },
+  "notes": "Synthetic fixed-vector catalogue with pre-declared ground truth. Must NOT be reported as real-image recognition accuracy.",
+  "products": [
+    {
+      "id": "p_nike_af1_w1",
+      "externalId": "ext_af1_w1",
+      "platform": "tmall",
+      "title": "Nike Air Force 1 07 纯白低帮板鞋",
+      "priceAmount": "499.00",
+      "stockStatus": "in_stock",
+      "shopName": "Nike官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Air Force 1",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_af1_w1_main", "styleId": null, "imageRole": "main", "vector": [0.96, 0.22, 0.14, 0.08, 0.04, 0.02, 0.01, 0.01] },
+        { "id": "emb_af1_w1_side", "styleId": null, "imageRole": "side", "vector": [0.85, 0.35, 0.20, 0.10, 0.08, 0.05, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_nike_af1_w2",
+      "externalId": "ext_af1_w2",
+      "platform": "taobao",
+      "title": "耐克空军一号低帮小白鞋 白色休闲板鞋",
+      "priceAmount": "459.00",
+      "stockStatus": "in_stock",
+      "shopName": "潮鞋集合店",
+      "shopType": "normal",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Air Force 1",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": false,
+      "embeddings": [
+        { "id": "emb_af1_w2_s1", "styleId": "style_low", "imageRole": "main", "vector": [0.91, 0.32, 0.18, 0.12, 0.05, 0.03, 0.02, 0.01] },
+        { "id": "emb_af1_w2_s1_alt", "styleId": "style_low", "imageRole": "detail", "vector": [0.76, 0.45, 0.30, 0.15, 0.10, 0.05, 0.02, 0.01] },
+        { "id": "emb_af1_w2_s2", "styleId": "style_mid", "imageRole": "main", "vector": [0.80, 0.42, 0.28, 0.16, 0.10, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_nike_court_w3",
+      "externalId": "ext_court_w3",
+      "platform": "jd",
+      "title": "Nike Court Vision Low 白色低帮板鞋",
+      "priceAmount": "349.00",
+      "stockStatus": "in_stock",
+      "shopName": "京东自营运动",
+      "shopType": "flagship",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Court Vision",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_court_w3", "styleId": null, "imageRole": "main", "vector": [0.84, 0.40, 0.24, 0.14, 0.08, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_nike_pegasus_b1",
+      "externalId": "ext_peg_b1",
+      "platform": "tmall",
+      "title": "Nike Pegasus 41 黑色缓震跑步鞋",
+      "priceAmount": "699.00",
+      "stockStatus": "in_stock",
+      "shopName": "Nike官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Pegasus",
+      "colorFamily": "black",
+      "colorway": "black",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_peg_b1", "styleId": null, "imageRole": "main", "vector": [0.18, 0.92, 0.24, 0.10, 0.08, 0.05, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_nike_af1_xianyu",
+      "externalId": "ext_af1_xy",
+      "platform": "xianyu",
+      "title": "闲置95新 Nike Air Force 1 纯白低帮板鞋",
+      "priceAmount": "179.00",
+      "stockStatus": "in_stock",
+      "shopName": "个人闲置",
+      "shopType": "normal",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Air Force 1",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": false,
+      "embeddings": [
+        { "id": "emb_af1_xy", "styleId": null, "imageRole": "main", "vector": [0.95, 0.24, 0.14, 0.08, 0.04, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_nike_af1_cheap_tb",
+      "externalId": "ext_af1_tb_cheap",
+      "platform": "taobao",
+      "title": "耐克白色低帮板鞋 Air Force 1 简版",
+      "priceAmount": "259.00",
+      "stockStatus": "in_stock",
+      "shopName": "运动折扣仓",
+      "shopType": "normal",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Air Force 1",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_af1_tb_c", "styleId": null, "imageRole": "main", "vector": [0.92, 0.30, 0.16, 0.10, 0.05, 0.03, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_stan_w1",
+      "externalId": "ext_stan_w1",
+      "platform": "tmall",
+      "title": "Adidas Stan Smith 经典纯白低帮板鞋",
+      "priceAmount": "469.00",
+      "stockStatus": "in_stock",
+      "shopName": "Adidas官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Stan Smith",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_stan_w1", "styleId": null, "imageRole": "main", "vector": [0.95, 0.25, 0.15, 0.09, 0.04, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_superstar_w2",
+      "externalId": "ext_super_w2",
+      "platform": "jd",
+      "title": "阿迪达斯 Superstar 贝壳头白色休闲板鞋",
+      "priceAmount": "429.00",
+      "stockStatus": "in_stock",
+      "shopName": "京东自营运动",
+      "shopType": "flagship",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Superstar",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "lifestyle",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_super_w2", "styleId": null, "imageRole": "main", "vector": [0.93, 0.29, 0.17, 0.11, 0.05, 0.03, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_ub_b1",
+      "externalId": "ext_ub_b1",
+      "platform": "tmall",
+      "title": "Adidas Ultraboost Light 黑色缓震跑步鞋",
+      "priceAmount": "629.00",
+      "stockStatus": "in_stock",
+      "shopName": "Adidas官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Ultraboost",
+      "colorFamily": "black",
+      "colorway": "black",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_ub_b1", "styleId": null, "imageRole": "main", "vector": [0.14, 0.94, 0.22, 0.12, 0.06, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_ub_b2",
+      "externalId": "ext_ub_b2",
+      "platform": "taobao",
+      "title": "阿迪达斯 Ultraboost 23 黑武士透气跑鞋",
+      "priceAmount": "489.00",
+      "stockStatus": "in_stock",
+      "shopName": "专业跑步馆",
+      "shopType": "normal",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Ultraboost",
+      "colorFamily": "black",
+      "colorway": "black",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_ub_b2", "styleId": null, "imageRole": "main", "vector": [0.16, 0.90, 0.28, 0.14, 0.08, 0.05, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_samba_b3",
+      "externalId": "ext_samba_b3",
+      "platform": "dewu",
+      "title": "Adidas Samba OG 黑色复古德训休闲鞋",
+      "priceAmount": "599.00",
+      "stockStatus": "in_stock",
+      "shopName": "得物精选",
+      "shopType": "normal",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Samba",
+      "colorFamily": "black",
+      "colorway": "black",
+      "shoeType": "lifestyle",
+      "freeShipping": false,
+      "embeddings": [
+        { "id": "emb_samba_b3", "styleId": null, "imageRole": "main", "vector": [0.22, 0.87, 0.34, 0.16, 0.09, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_forum_b4",
+      "externalId": "ext_forum_b4",
+      "platform": "jd",
+      "title": "阿迪达斯 Forum Low 黑色板鞋",
+      "priceAmount": "399.00",
+      "stockStatus": "in_stock",
+      "shopName": "京东运动馆",
+      "shopType": "normal",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Forum",
+      "colorFamily": "black",
+      "colorway": "black",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_forum_b4", "styleId": null, "imageRole": "main", "vector": [0.24, 0.85, 0.36, 0.18, 0.10, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_adidas_gazelle_r1",
+      "externalId": "ext_gaz_r1",
+      "platform": "tmall",
+      "title": "Adidas Gazelle 红色麂皮休闲鞋",
+      "priceAmount": "459.00",
+      "stockStatus": "in_stock",
+      "shopName": "Adidas官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Adidas",
+      "category": "shoe",
+      "modelLine": "Gazelle",
+      "colorFamily": "red",
+      "colorway": "red",
+      "shoeType": "lifestyle",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_gaz_r1", "styleId": null, "imageRole": "main", "vector": [0.10, 0.14, 0.93, 0.25, 0.10, 0.06, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_puma_cali_w1",
+      "externalId": "ext_cali_w1",
+      "platform": "tmall",
+      "title": "Puma Cali Dream 白色厚底低帮板鞋",
+      "priceAmount": "379.00",
+      "stockStatus": "in_stock",
+      "shopName": "Puma官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Puma",
+      "category": "shoe",
+      "modelLine": "Cali",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_cali_w1", "styleId": null, "imageRole": "main", "vector": [0.94, 0.26, 0.16, 0.10, 0.04, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_puma_suede_b1",
+      "externalId": "ext_suede_b1",
+      "platform": "taobao",
+      "title": "彪马 Suede Classic 棕色复古休闲板鞋",
+      "priceAmount": "199.00",
+      "stockStatus": "in_stock",
+      "shopName": "彪马折扣店",
+      "shopType": "normal",
+      "brand": "Puma",
+      "category": "shoe",
+      "modelLine": "Suede",
+      "colorFamily": "brown",
+      "colorway": "brown",
+      "shoeType": "lifestyle",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_suede_b1", "styleId": null, "imageRole": "main", "vector": [0.08, 0.12, 0.16, 0.94, 0.22, 0.10, 0.04, 0.02] }
+      ]
+    },
+    {
+      "id": "p_vans_oldskool_w1",
+      "externalId": "ext_vans_w1",
+      "platform": "taobao",
+      "title": "Vans Old Skool 纯白低帮滑板鞋",
+      "priceAmount": "289.00",
+      "stockStatus": "in_stock",
+      "shopName": "滑板潮流店",
+      "shopType": "normal",
+      "brand": "Vans",
+      "category": "shoe",
+      "modelLine": "Old Skool",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": false,
+      "embeddings": [
+        { "id": "emb_vans_w1", "styleId": null, "imageRole": "main", "vector": [0.90, 0.34, 0.20, 0.10, 0.06, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_nb_574_g1",
+      "externalId": "ext_nb574_g1",
+      "platform": "jd",
+      "title": "New Balance 574 元祖灰复古休闲跑鞋",
+      "priceAmount": "449.00",
+      "stockStatus": "in_stock",
+      "shopName": "New Balance官方旗舰店",
+      "shopType": "flagship",
+      "brand": "New Balance",
+      "category": "shoe",
+      "modelLine": "574",
+      "colorFamily": "gray",
+      "colorway": "gray",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_nb574_g1", "styleId": null, "imageRole": "main", "vector": [0.10, 0.16, 0.12, 0.18, 0.92, 0.24, 0.08, 0.04] }
+      ]
+    },
+    {
+      "id": "p_anta_pg7_b1",
+      "externalId": "ext_anta_b1",
+      "platform": "tmall",
+      "title": "安踏 PG7 黑色减震跑步鞋",
+      "priceAmount": "279.00",
+      "stockStatus": "in_stock",
+      "shopName": "安踏官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Anta",
+      "category": "shoe",
+      "modelLine": "PG7",
+      "colorFamily": "black",
+      "colorway": "black",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_anta_b1", "styleId": null, "imageRole": "main", "vector": [0.16, 0.91, 0.26, 0.12, 0.08, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_lining_redhare_w1",
+      "externalId": "ext_ln_w1",
+      "platform": "jd",
+      "title": "李宁赤兔7 白色竞速训练跑鞋",
+      "priceAmount": "299.00",
+      "stockStatus": "out_of_stock",
+      "shopName": "李宁官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Li-Ning",
+      "category": "shoe",
+      "modelLine": "Chitu 7",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_ln_w1", "styleId": null, "imageRole": "main", "vector": [0.89, 0.36, 0.18, 0.10, 0.05, 0.03, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_converse_chuck_w1",
+      "externalId": "ext_conv_w1",
+      "platform": "vipshop",
+      "title": "Converse 1970s 白色低帮帆布休闲鞋",
+      "priceAmount": "319.00",
+      "stockStatus": "in_stock",
+      "shopName": "唯品会自营",
+      "shopType": "flagship",
+      "brand": "Converse",
+      "category": "shoe",
+      "modelLine": "Chuck 70",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "lifestyle",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_conv_w1", "styleId": null, "imageRole": "main", "vector": [0.88, 0.35, 0.22, 0.12, 0.06, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_asics_kayano_bl1",
+      "externalId": "ext_kay_bl1",
+      "platform": "tmall",
+      "title": "ASICS Gel-Kayano 31 蓝色稳定跑步鞋",
+      "priceAmount": "899.00",
+      "stockStatus": "in_stock",
+      "shopName": "ASICS官方旗舰店",
+      "shopType": "flagship",
+      "brand": "ASICS",
+      "category": "shoe",
+      "modelLine": "Gel-Kayano",
+      "colorFamily": "blue",
+      "colorway": "blue",
+      "shoeType": "running",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_kay_bl1", "styleId": null, "imageRole": "main", "vector": [0.06, 0.14, 0.10, 0.12, 0.16, 0.94, 0.20, 0.08] }
+      ]
+    },
+    {
+      "id": "p_nike_dunk_bw1",
+      "externalId": "ext_dunk_bw1",
+      "platform": "dewu",
+      "title": "Nike Dunk Low 熊猫黑白低帮板鞋",
+      "priceAmount": "549.00",
+      "stockStatus": "in_stock",
+      "shopName": "得物官方",
+      "shopType": "normal",
+      "brand": "Nike",
+      "category": "shoe",
+      "modelLine": "Dunk Low",
+      "colorFamily": "black_white",
+      "colorway": "panda",
+      "shoeType": "skate",
+      "freeShipping": false,
+      "embeddings": [
+        { "id": "emb_dunk_bw1", "styleId": null, "imageRole": "main", "vector": [0.70, 0.65, 0.20, 0.12, 0.06, 0.04, 0.02, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_01",
+      "externalId": "ext_rw_01",
+      "platform": "tmall",
+      "title": "Fila 斐乐纯白低帮复古板鞋",
+      "priceAmount": "369.00",
+      "stockStatus": "in_stock",
+      "shopName": "Fila官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Fila",
+      "category": "shoe",
+      "modelLine": "Disruptor Low",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_01", "styleId": null, "imageRole": "main", "vector": [0.968, 0.205, 0.122, 0.061, 0.031, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_02",
+      "externalId": "ext_rw_02",
+      "platform": "jd",
+      "title": "Reebok Club C 85 白色经典低帮板鞋",
+      "priceAmount": "389.00",
+      "stockStatus": "in_stock",
+      "shopName": "Reebok自营",
+      "shopType": "flagship",
+      "brand": "Reebok",
+      "category": "shoe",
+      "modelLine": "Club C",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_02", "styleId": null, "imageRole": "main", "vector": [0.967, 0.208, 0.124, 0.062, 0.032, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_03",
+      "externalId": "ext_rw_03",
+      "platform": "tmall",
+      "title": "Skechers D-Lites 白色低帮板鞋",
+      "priceAmount": "339.00",
+      "stockStatus": "in_stock",
+      "shopName": "Skechers官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Skechers",
+      "category": "shoe",
+      "modelLine": "D-Lites",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_03", "styleId": null, "imageRole": "main", "vector": [0.966, 0.210, 0.125, 0.063, 0.032, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_04",
+      "externalId": "ext_rw_04",
+      "platform": "taobao",
+      "title": "New Balance 550 纯白低帮复古板鞋",
+      "priceAmount": "519.00",
+      "stockStatus": "in_stock",
+      "shopName": "潮鞋直营",
+      "shopType": "flagship",
+      "brand": "New Balance",
+      "category": "shoe",
+      "modelLine": "550",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_04", "styleId": null, "imageRole": "main", "vector": [0.965, 0.212, 0.126, 0.064, 0.033, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_05",
+      "externalId": "ext_rw_05",
+      "platform": "tmall",
+      "title": "Anta 安踏白色低帮轻便板鞋",
+      "priceAmount": "249.00",
+      "stockStatus": "in_stock",
+      "shopName": "安踏官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Anta",
+      "category": "shoe",
+      "modelLine": "C37 White",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_05", "styleId": null, "imageRole": "main", "vector": [0.964, 0.214, 0.128, 0.065, 0.034, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_06",
+      "externalId": "ext_rw_06",
+      "platform": "jd",
+      "title": "Xtep 特步纯白低帮休闲板鞋",
+      "priceAmount": "219.00",
+      "stockStatus": "in_stock",
+      "shopName": "特步官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Xtep",
+      "category": "shoe",
+      "modelLine": "Cloud White",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_06", "styleId": null, "imageRole": "main", "vector": [0.963, 0.216, 0.130, 0.066, 0.035, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_07",
+      "externalId": "ext_rw_07",
+      "platform": "vipshop",
+      "title": "Lacoste 鳄鱼纯白低帮真皮板鞋",
+      "priceAmount": "529.00",
+      "stockStatus": "in_stock",
+      "shopName": "唯品会官方",
+      "shopType": "flagship",
+      "brand": "Lacoste",
+      "category": "shoe",
+      "modelLine": "Carnaby",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_07", "styleId": null, "imageRole": "main", "vector": [0.962, 0.218, 0.132, 0.068, 0.036, 0.02, 0.01, 0.01] }
+      ]
+    },
+    {
+      "id": "p_rival_white_08",
+      "externalId": "ext_rw_08",
+      "platform": "tmall",
+      "title": "Kappa 纯白低帮街头板鞋",
+      "priceAmount": "269.00",
+      "stockStatus": "in_stock",
+      "shopName": "Kappa官方旗舰店",
+      "shopType": "flagship",
+      "brand": "Kappa",
+      "category": "shoe",
+      "modelLine": "Banda Low",
+      "colorFamily": "white",
+      "colorway": "white",
+      "shoeType": "skate",
+      "freeShipping": true,
+      "embeddings": [
+        { "id": "emb_rw_08", "styleId": null, "imageRole": "main", "vector": [0.961, 0.219, 0.134, 0.069, 0.037, 0.02, 0.01, 0.01] }
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "queryId": "C1-Q1-same-color-rival",
+      "scenario": "same_color_rival_brand",
+      "description": "White Nike Air Force 1 low-top surrounded by visually similar white Adidas/Puma/Vans rivals.",
+      "queryVector": [0.97, 0.20, 0.12, 0.06, 0.03, 0.02, 0.01, 0.01],
+      "explicitFilters": {
+        "platformsExclude": ["xianyu"],
+        "stockOnly": true
+      },
+      "relevantProductIds": ["p_nike_af1_w1", "p_nike_af1_w2", "p_nike_af1_cheap_tb"],
+      "profiles": {
+        "correct": { "category": "shoe", "brand": "Nike", "modelLine": "Air Force 1", "colorFamily": "white", "shoeType": "skate", "keywords": ["Nike", "Air Force 1", "白色", "板鞋"] },
+        "missing": { "category": "shoe", "brand": null, "modelLine": null, "colorFamily": null, "shoeType": null, "keywords": ["鞋"] },
+        "wrong": { "category": "shoe", "brand": "Adidas", "modelLine": "Stan Smith", "colorFamily": "white", "shoeType": "skate", "keywords": ["Adidas", "Stan Smith", "白色", "板鞋"] }
+      }
+    },
+    {
+      "queryId": "C1-Q2-same-brand-multi-model",
+      "scenario": "same_brand_multi_model",
+      "description": "Black Adidas Ultraboost running shoe among multiple black Adidas silhouettes (Ultraboost, Samba, Forum) plus Nike/Anta black runners.",
+      "queryVector": [0.15, 0.95, 0.22, 0.10, 0.06, 0.04, 0.02, 0.01],
+      "explicitFilters": {
+        "stockOnly": true
+      },
+      "relevantProductIds": ["p_adidas_ub_b1", "p_adidas_ub_b2"],
+      "profiles": {
+        "correct": { "category": "shoe", "brand": "Adidas", "modelLine": "Ultraboost", "colorFamily": "black", "shoeType": "running", "keywords": ["Adidas", "Ultraboost", "黑色", "跑鞋"] },
+        "missing": { "category": "shoe", "brand": null, "modelLine": null, "colorFamily": null, "shoeType": null, "keywords": ["鞋"] },
+        "wrong": { "category": "shoe", "brand": "Nike", "modelLine": "Pegasus", "colorFamily": "black", "shoeType": "running", "keywords": ["Nike", "Pegasus", "黑色", "跑鞋"] }
+      }
+    },
+    {
+      "queryId": "C1-Q3-zero-positive",
+      "scenario": "zero_positive",
+      "description": "Purple Salomon XT-6 trail shoe with zero ground-truth matches in catalogue; must be excluded from macro Recall@10.",
+      "queryVector": [0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.96, 0.24],
+      "explicitFilters": {},
+      "relevantProductIds": [],
+      "profiles": {
+        "correct": { "category": "shoe", "brand": "Salomon", "modelLine": "XT-6", "colorFamily": "purple", "shoeType": "running", "keywords": ["Salomon", "XT-6", "紫色"] },
+        "missing": { "category": "shoe", "brand": null, "modelLine": null, "colorFamily": null, "shoeType": null, "keywords": ["鞋"] },
+        "wrong": { "category": "shoe", "brand": "Nike", "modelLine": "Air Force 1", "colorFamily": "white", "shoeType": "skate", "keywords": ["Nike", "白色"] }
+      }
+    },
+    {
+      "queryId": "C1-Q4-explicit-brand-vs-wrong-prediction",
+      "scenario": "explicit_brand_vs_wrong_prediction",
+      "description": "User explicitly constrains brandsInclude=[Nike] and priceMax=500 while model predicts Adidas. Explicit constraint must never be overridden.",
+      "queryVector": [0.95, 0.24, 0.14, 0.08, 0.04, 0.02, 0.01, 0.01],
+      "explicitFilters": {
+        "brandsInclude": ["Nike"],
+        "platformsExclude": ["xianyu"],
+        "priceMax": "500",
+        "stockOnly": true
+      },
+      "relevantProductIds": ["p_nike_af1_w1", "p_nike_af1_w2", "p_nike_court_w3", "p_nike_af1_cheap_tb"],
+      "profiles": {
+        "correct": { "category": "shoe", "brand": "Nike", "modelLine": "Air Force 1", "colorFamily": "white", "shoeType": "skate", "keywords": ["Nike", "白色", "板鞋"] },
+        "missing": { "category": "shoe", "brand": null, "modelLine": null, "colorFamily": null, "shoeType": null, "keywords": ["鞋"] },
+        "wrong": { "category": "shoe", "brand": "Adidas", "modelLine": "Stan Smith", "colorFamily": "white", "shoeType": "skate", "keywords": ["Adidas", "白色", "板鞋"] }
+      }
+    },
+    {
+      "queryId": "C1-Q5-requery-after-empty",
+      "scenario": "requery_after_empty",
+      "description": "Turn 1 has overly tight priceMax=50 returning empty list; Turn 2 relaxes to priceMax=500 + brandsInclude=[Adidas] and must recover relevant products from full pool.",
+      "queryVector": [0.94, 0.26, 0.16, 0.10, 0.05, 0.03, 0.01, 0.01],
+      "initialEmptyFilters": {
+        "priceMax": "50"
+      },
+      "explicitFilters": {
+        "brandsInclude": ["Adidas"],
+        "priceMax": "500",
+        "stockOnly": true
+      },
+      "relevantProductIds": ["p_adidas_stan_w1", "p_adidas_superstar_w2"],
+      "profiles": {
+        "correct": { "category": "shoe", "brand": "Adidas", "modelLine": "Stan Smith", "colorFamily": "white", "shoeType": "skate", "keywords": ["Adidas", "Stan Smith", "白色"] },
+        "missing": { "category": "shoe", "brand": null, "modelLine": null, "colorFamily": null, "shoeType": null, "keywords": ["鞋"] },
+        "wrong": { "category": "shoe", "brand": "Puma", "modelLine": "Cali", "colorFamily": "white", "shoeType": "skate", "keywords": ["Puma", "Cali", "白色"] }
+      }
+    },
+    {
+      "queryId": "C1-Q6-tag-zero-hit-fallback",
+      "scenario": "tag_zero_hit_visual_fallback",
+      "description": "Model emits tags for a brand/color absent in the pool (HOKA purple boot) while visually querying a brown Puma Suede; image path must fall back to full visual ANN scope.",
+      "queryVector": [0.08, 0.12, 0.16, 0.95, 0.20, 0.10, 0.04, 0.02],
+      "explicitFilters": {
+        "priceMax": "300"
+      },
+      "relevantProductIds": ["p_puma_suede_b1"],
+      "profiles": {
+        "correct": { "category": "shoe", "brand": "Puma", "modelLine": "Suede", "colorFamily": "brown", "shoeType": "lifestyle", "keywords": ["Puma", "Suede", "棕色"] },
+        "missing": { "category": "shoe", "brand": null, "modelLine": null, "colorFamily": null, "shoeType": null, "keywords": ["鞋"] },
+        "wrong": { "category": "shoe", "brand": "HOKA", "modelLine": "Kaha", "colorFamily": "purple", "shoeType": "boot", "keywords": ["HOKA", "紫色", "靴子"] }
+      }
+    }
+  ]
+}
