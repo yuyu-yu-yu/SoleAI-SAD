@@ -13,6 +13,8 @@
     "prisma:studio": "prisma studio",
     "test": "npm run test:unit",
     "test:unit": "jest --config test/jest-unit.json",
+    "test:a3-fang": "jest --config test/a3-fang/jest-a3-fang.json --runInBand",
+    "exp:a3-fang": "ts-node --project tsconfig.json scripts/a3-fang/run-all-fang-experiments.ts",
     "test:e2e": "jest --config test/jest-e2e.json --runInBand",
     "test:ci": "npm run test:unit -- --ci --runInBand && npm run test:e2e -- --ci && npm run smoke:cache && npm run smoke:conversation",
     "smoke:cache": "ts-node scripts/cache-smoke.ts",

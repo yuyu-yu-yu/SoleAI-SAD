@@ -1,0 +1,356 @@
+{
+  "version": "SID-A3-v1",
+  "scope": "Synthetic contract projections only. Order of eligible products in this fixture is fixed by ranking signals. Compare membership for B1.",
+  "turns": {
+    "path": "/api/v1/sessions/s-a3/turns",
+    "baseView": {
+      "sessionId": "s-a3",
+      "revision": 12,
+      "cropId": "crop-a",
+      "candidateSnapshotId": "snap-3"
+    },
+    "A": {
+      "request": {
+        "message": "不要二手",
+        "filters": {
+          "searchPipelineMode": "light_tag_ann_fusion"
+        },
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+        "expectedRevision": 12,
+        "cropId": "crop-a",
+        "sourceCandidateSnapshotId": "snap-3"
+      },
+      "response": {
+        "success": true,
+        "requestId": "dynamic",
+        "data": {
+          "view": {
+            "sessionId": "s-a3",
+            "revision": 13,
+            "cropId": "crop-a",
+            "candidateSnapshotId": "snap-4"
+          },
+          "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+          "replayed": false,
+          "turn": {
+            "turnIndex": 4,
+            "turnId": "turn-4"
+          },
+          "effectiveFilter": {
+            "platformsExclude": [
+              "xianyu"
+            ],
+            "priceMax": null
+          },
+          "candidates": {
+            "candidateSnapshotId": "snap-4",
+            "items": [
+              {
+                "candidateItemId": "Tao4"
+              },
+              {
+                "candidateItemId": "Mall4"
+              }
+            ]
+          }
+        },
+        "error": null
+      }
+    },
+    "B": {
+      "request": {
+        "message": "预算不超过200元",
+        "filters": {
+          "searchPipelineMode": "light_tag_ann_fusion"
+        },
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42102",
+        "expectedRevision": 12,
+        "cropId": "crop-a",
+        "sourceCandidateSnapshotId": "snap-3"
+      },
+      "http": 409,
+      "response": {
+        "success": false,
+        "requestId": "dynamic",
+        "data": null,
+        "error": {
+          "code": "STALE_VIEW",
+          "message": "STALE_VIEW",
+          "details": {
+            "currentView": {
+              "sessionId": "s-a3",
+              "revision": 13,
+              "cropId": "crop-a",
+              "candidateSnapshotId": "snap-4"
+            }
+          }
+        }
+      }
+    },
+    "B2": {
+      "request": {
+        "message": "预算不超过200元",
+        "filters": {
+          "searchPipelineMode": "light_tag_ann_fusion"
+        },
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42103",
+        "expectedRevision": 13,
+        "cropId": "crop-a",
+        "sourceCandidateSnapshotId": "snap-4"
+      },
+      "response": {
+        "success": true,
+        "requestId": "dynamic",
+        "data": {
+          "view": {
+            "sessionId": "s-a3",
+            "revision": 14,
+            "cropId": "crop-a",
+            "candidateSnapshotId": "snap-5"
+          },
+          "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42103",
+          "replayed": false,
+          "turn": {
+            "turnIndex": 5,
+            "turnId": "turn-5"
+          },
+          "effectiveFilter": {
+            "platformsExclude": [
+              "xianyu"
+            ],
+            "priceMax": "200"
+          },
+          "candidates": {
+            "candidateSnapshotId": "snap-5",
+            "items": [
+              {
+                "candidateItemId": "Tao5"
+              }
+            ]
+          }
+        },
+        "error": null
+      }
+    },
+    "retryAfterB2": {
+      "request": {
+        "message": "不要二手",
+        "filters": {
+          "searchPipelineMode": "light_tag_ann_fusion"
+        },
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+        "expectedRevision": 12,
+        "cropId": "crop-a",
+        "sourceCandidateSnapshotId": "snap-3"
+      },
+      "response": {
+        "success": true,
+        "requestId": "dynamic",
+        "data": {
+          "view": {
+            "sessionId": "s-a3",
+            "revision": 13,
+            "cropId": "crop-a",
+            "candidateSnapshotId": "snap-4"
+          },
+          "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+          "replayed": true,
+          "turn": {
+            "turnIndex": 4,
+            "turnId": "turn-4"
+          },
+          "effectiveFilter": {
+            "platformsExclude": [
+              "xianyu"
+            ],
+            "priceMax": null
+          },
+          "candidates": {
+            "candidateSnapshotId": "snap-4",
+            "items": [
+              {
+                "candidateItemId": "Tao4"
+              },
+              {
+                "candidateItemId": "Mall4"
+              }
+            ]
+          }
+        },
+        "error": null
+      },
+      "keepDisplayedView": {
+        "sessionId": "s-a3",
+        "revision": 14,
+        "cropId": "crop-a",
+        "candidateSnapshotId": "snap-5"
+      }
+    },
+    "changedPayload": {
+      "request": {
+        "message": "只看天猫",
+        "filters": {
+          "searchPipelineMode": "light_tag_ann_fusion"
+        },
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+        "expectedRevision": 12,
+        "cropId": "crop-a",
+        "sourceCandidateSnapshotId": "snap-3"
+      },
+      "http": 409,
+      "response": {
+        "success": false,
+        "requestId": "dynamic",
+        "data": null,
+        "error": {
+          "code": "OPERATION_ID_REUSED",
+          "message": "OPERATION_ID_REUSED",
+          "details": {}
+        }
+      }
+    },
+    "busyOnCleanBase": {
+      "request": {
+        "message": "不要二手",
+        "filters": {
+          "searchPipelineMode": "light_tag_ann_fusion"
+        },
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+        "expectedRevision": 12,
+        "cropId": "crop-a",
+        "sourceCandidateSnapshotId": "snap-3"
+      },
+      "http": 503,
+      "response": {
+        "success": false,
+        "requestId": "dynamic",
+        "data": null,
+        "error": {
+          "code": "WRITE_BUSY",
+          "message": "WRITE_BUSY",
+          "details": {}
+        }
+      }
+    },
+    "partial": {
+      "request": {
+        "operationId": "41010a10-502f-48a3-acd1-2f4ceaa42101",
+        "message": "不要二手"
+      },
+      "http": 400,
+      "response": {
+        "success": false,
+        "requestId": "dynamic",
+        "data": null,
+        "error": {
+          "code": "INVALID_OPERATION_CONTEXT",
+          "message": "INVALID_OPERATION_CONTEXT",
+          "details": {}
+        }
+      }
+    }
+  },
+  "refinement": {
+    "path": "/api/v1/sessions/s-a3/candidates/refine",
+    "baseView": {
+      "sessionId": "s-a3",
+      "revision": 12,
+      "cropId": "crop-a",
+      "candidateSnapshotId": "snap-3"
+    },
+    "request": {
+      "expectedRevision": 12,
+      "cropId": "crop-a",
+      "sourceCandidateSnapshotId": "snap-3"
+    },
+    "pending": {
+      "success": true,
+      "requestId": "dynamic",
+      "data": {
+        "view": {
+          "sessionId": "s-a3",
+          "revision": 12,
+          "cropId": "crop-a",
+          "candidateSnapshotId": "snap-3"
+        },
+        "refine": {
+          "status": "tag_pending",
+          "candidateSnapshotId": "snap-3"
+        }
+      },
+      "error": null
+    },
+    "failed": {
+      "success": true,
+      "requestId": "dynamic",
+      "data": {
+        "view": {
+          "sessionId": "s-a3",
+          "revision": 12,
+          "cropId": "crop-a",
+          "candidateSnapshotId": "snap-3"
+        },
+        "refine": {
+          "status": "tag_failed",
+          "candidateSnapshotId": "snap-3"
+        }
+      },
+      "error": null
+    },
+    "ready": {
+      "success": true,
+      "requestId": "dynamic",
+      "data": {
+        "view": {
+          "sessionId": "s-a3",
+          "revision": 12,
+          "cropId": "crop-a",
+          "candidateSnapshotId": "snap-3r"
+        },
+        "refine": {
+          "status": "ready",
+          "candidateSnapshotId": "snap-3r"
+        }
+      },
+      "error": null
+    },
+    "sameViewEmptyList": {
+      "success": true,
+      "requestId": "dynamic",
+      "data": {
+        "view": {
+          "sessionId": "s-a3",
+          "revision": 12,
+          "cropId": "crop-a",
+          "candidateSnapshotId": "snap-3r"
+        },
+        "candidateSnapshotId": "snap-3r",
+        "items": [],
+        "cursor": null
+      },
+      "error": null
+    },
+    "newerViewDiscard": {
+      "success": true,
+      "requestId": "dynamic",
+      "data": {
+        "view": {
+          "sessionId": "s-a3",
+          "revision": 13,
+          "cropId": "crop-a",
+          "candidateSnapshotId": "snap-4"
+        },
+        "candidateSnapshotId": "snap-4",
+        "items": [
+          {
+            "candidateItemId": "Tao4"
+          },
+          {
+            "candidateItemId": "Mall4"
+          }
+        ]
+      },
+      "error": null
+    }
+  }
+}
