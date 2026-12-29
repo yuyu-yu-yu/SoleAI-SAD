@@ -867,6 +867,21 @@ export class TurnsService {
               });
             }
 
+            if (preprocessSnapshotId) {
+              await this.candidatesService.createPaginationCursorForSnapshot({
+                sessionId,
+                candidateSnapshotId,
+                preprocessSnapshotId,
+                filter: filterMerge.rawJson,
+                offset: this.initialConsumedOffset(candidates.length),
+                limit: this.initialReturnLimit(),
+                totalCandidates: candidates.length,
+                fallbackSearchAllowed:
+                  this.searchMoreFallbackAllowed(queryEmbedding),
+                sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
+              }, tx);
+            }
+
             await tx.sessionOperationReceipt.create({
               data: {
                 id: createId("op_rcpt"),
@@ -886,21 +901,6 @@ export class TurnsService {
         });
 
         if (replayOrCommitted.replayed) return replayOrCommitted.response;
-
-        if (preprocessSnapshotId) {
-          await this.candidatesService.createPaginationCursorForSnapshot({
-            sessionId,
-            candidateSnapshotId,
-            preprocessSnapshotId,
-            filter: filterMerge.rawJson,
-            offset: this.initialConsumedOffset(candidates.length),
-            limit: this.initialReturnLimit(),
-            totalCandidates: candidates.length,
-            fallbackSearchAllowed:
-              this.searchMoreFallbackAllowed(queryEmbedding),
-            sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
-          });
-        }
 
         const summary = await this.conversationContext.maybeUpdateSummary({
           sessionId,

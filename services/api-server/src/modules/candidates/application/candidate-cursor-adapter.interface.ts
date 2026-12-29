@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { CandidatePaginationCursor } from '@prisma/client';
 
 export const CANDIDATE_CURSOR_ADAPTER = Symbol('CANDIDATE_CURSOR_ADAPTER');
@@ -28,7 +29,7 @@ export interface CandidateCursorAdapter {
     limit?: number;
     sortRule?: string | null;
     exhausted?: boolean;
-  }): Promise<CandidatePaginationCursor>;
+  }, tx?: Prisma.TransactionClient): Promise<CandidatePaginationCursor>;
   resolveForSnapshot(input: {
     cursorId?: string;
     sessionId: string;

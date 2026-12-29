@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { BadRequestException, GoneException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CandidatePaginationCursor } from '@prisma/client';
@@ -46,12 +47,13 @@ export class StandardCandidateCursorAdapterService implements CandidateCursorAda
     limit?: number;
     sortRule?: string | null;
     exhausted?: boolean;
-  }) {
+  }, tx?: Prisma.TransactionClient) {
+    const db = tx ?? this.prisma;
     const limit = this.normalizeLimit(input.limit);
-    await this.prisma.candidatePaginationCursor.deleteMany({
+    await db.candidatePaginationCursor.deleteMany({
       where: { candidateSnapshotId: input.candidateSnapshotId },
     });
-    return this.prisma.candidatePaginationCursor.create({
+    return db.candidatePaginationCursor.create({
       data: {
         id: createId('cand_cursor'),
         sessionId: input.sessionId,

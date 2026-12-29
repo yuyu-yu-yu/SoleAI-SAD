@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { CandidateItem } from "@prisma/client";
@@ -345,13 +346,13 @@ export class CandidatesService {
     sortRule?: string | null;
     totalCandidates?: number;
     fallbackSearchAllowed?: boolean;
-  }) {
+  }, tx?: Prisma.TransactionClient) {
     const totalCandidates = input.totalCandidates ?? input.offset;
     return this.candidateCursorAdapter.createForSnapshot({
       ...input,
       exhausted:
         input.offset >= totalCandidates && input.fallbackSearchAllowed !== true,
-    });
+    }, tx);
   }
 
   async getCandidateDetail(

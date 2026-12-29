@@ -311,12 +311,28 @@ describe('SID-A3 v1 HTTP Contract & Concurrency Verification', () => {
     expect(getSess.body.data.view).toEqual(examples.turns.baseView);
     expect(getCands.body.data.view).toEqual(examples.turns.baseView);
 
+    // Exercise an actual INSERT failure after writing the new turn, before its receipt.
+    // Remove the trigger, then retry the same operation through the normal HTTP route.
+    await prisma.$executeRawUnsafe("CREATE TRIGGER reject_cursor BEFORE INSERT ON CandidatePaginationCursor BEGIN SELECT RAISE(ABORT,'test cursor failure'); END");
+    try {
+      const failed = await request(app.getHttpServer())
+        .post('/api/v1/sessions/s-a3/turns').send(examples.turns.A.request);
+      expect(failed.status).toBeGreaterThanOrEqual(500);
+      const after = await prisma.querySession.findUniqueOrThrow({where:{id:'s-a3'}});
+      expect([after.revision, after.currentTurnIndex, after.activeCandidateSnapshotId]).toEqual([12, 3, 'snap-3']);
+      expect(await prisma.sessionOperationReceipt.count({where:{sessionId:'s-a3'}})).toBe(0);
+      expect(await prisma.candidateSnapshot.count({where:{sessionId:'s-a3'}})).toBe(1);
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER reject_cursor');
+    }
     // 1. Turn A commits rev 12 -> 13, turn 4, [Tao, Mall]
     const resA = await request(app.getHttpServer())
       .post('/api/v1/sessions/s-a3/turns')
       .send(examples.turns.A.request)
       .expect(201);
     expect(resA.body.success).toBe(true);
+    expect(await prisma.candidatePaginationCursor.count({where:{candidateSnapshotId:resA.body.data.view.candidateSnapshotId}})).toBe(1);
+    console.log('CURSOR_ROLLBACK old=12 retry=13 cursors=1');
     expect(resA.body.data.view.revision).toBe(13);
     expect(resA.body.data.view.cropId).toBe('crop-a');
     expect(resA.body.data.operationId).toBe(examples.turns.A.request.operationId);
