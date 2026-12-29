@@ -49,6 +49,9 @@ export interface FastAnnSearchInput {
   embeddingKind?: "visual" | "multimodal";
   excludeProductKeys?: string[];
   limit?: number;
+  scope?: string | null;
+  cropId?: string | null;
+  catalogRevision?: number;
 }
 
 export interface SearchProvider {
@@ -61,6 +64,9 @@ export interface SearchProvider {
     assetId?: string;
     embeddingKind?: "visual" | "multimodal";
     limit?: number;
+    scope?: string | null;
+    cropId?: string | null;
+    catalogRevision?: number;
   }): Promise<CandidateSeed[]>;
   searchFastAnnShoes?(input: FastAnnSearchInput): Promise<CandidateSeed[]>;
   searchMoreShoes?(input: SearchMoreInput): Promise<CandidateSeed[]>;

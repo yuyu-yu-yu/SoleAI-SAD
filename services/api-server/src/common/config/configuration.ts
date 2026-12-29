@@ -6,6 +6,17 @@ export default () => ({
     nodeEnv: process.env.NODE_ENV ?? "development",
     allowMockProviders: false,
   },
+  cache: {
+    mode: parseCacheMode(process.env.A3_CACHE_MODE),
+    redisUrl: optionalString(process.env.A3_REDIS_URL),
+    redisPrefix: optionalString(process.env.A3_REDIS_PREFIX) ?? "",
+    redisTimeoutMs: Number(process.env.A3_REDIS_TIMEOUT_MS ?? 50),
+    redisMaxRetries: Number(process.env.A3_REDIS_MAX_RETRIES ?? 0),
+    allowLegacyModes: parseBoolean(
+      process.env.A3_ALLOW_LEGACY_CACHE_MODES,
+      false,
+    ),
+  },
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? "dev-secret-change-before-deploy",
     jwtExpiresSeconds: Number(
@@ -297,4 +308,18 @@ function parseSearchPipelineMode(value: string | undefined) {
   return value === "light_tag_ann_fusion" || value === "current_ann_then_refine"
     ? value
     : "current_ann_then_refine";
+}
+
+function parseCacheMode(value: string | undefined) {
+  const normalized = value?.trim().toLowerCase();
+  if (
+    normalized === "off" ||
+    normalized === "m0" ||
+    normalized === "rows" ||
+    normalized === "m1" ||
+    normalized === "r1"
+  ) {
+    return normalized;
+  }
+  return "m1";
 }
