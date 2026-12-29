@@ -198,7 +198,7 @@ async function main() {
         redisAvailable: Boolean(dockerRedis),
         redisVersion: dockerRedis?.redisVersion ?? null,
         redisIsolation: dockerRedis
-          ? 'loopback-only Docker redis:7-alpine (128mb, allkeys-lru, save "", appendonly no, auto-removed)'
+          ? 'loopback-only Docker Redis 7 (128mb, allkeys-lru, save "", appendonly no, auto-removed)'
           : 'unavailable',
       },
       commands: [
@@ -236,8 +236,8 @@ async function main() {
       limitations: [
         'Synthetic product fixtures and deterministic model/seller test doubles are used; no real external marketplace APIs, live user photos, or real checkout transactions are invoked.',
         'Cross-worker sharing benchmarks use two local Node child processes over loopback TCP to a dedicated local Docker Redis 7 container; network RTT in multi-host production deployments will add LAN latency on top of loopback lookup times.',
-        'Global catalogue revision (g) provides strict linearizable consistency with simple key invalidation, but an unrelated product update invalidates all cached ranking keys under the previous revision; namespace/category-scoped revisions are left for future optimization.',
-        'SQLite single-writer lock limits concurrent write throughput compared to PostgreSQL; bounded busy retry + explicit 503 WRITE_BUSY preserves correctness under lock contention.',
+        'The catalogue revision separates ranking keys across the tested changes. One unrelated update also invalidates reusable lists. Test category-specific revisions before changing the scope.',
+        'SQLite has one writer. The 503 test injects SQLITE_BUSY. No multi-host throughput or database comparison was measured.',
       ],
     };
 

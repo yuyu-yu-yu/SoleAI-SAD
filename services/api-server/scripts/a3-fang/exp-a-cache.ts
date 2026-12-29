@@ -875,12 +875,16 @@ export async function runExperimentA(options: {
           readerEndToEndLatency: summarizeLatencies(w1Read.metrics.endToEndLatenciesMs),
         },
         inProcessControlWorker1: {
+          lookupSamplesMs: w1InProcess.metrics.cacheLookupLatenciesMs,
+          endToEndSamplesMs: w1InProcess.metrics.endToEndLatenciesMs,
           hits: w1InProcess.metrics.cacheHits,
           originBuilds: w1InProcess.metrics.originBuilds,
           lookupLatency: summarizeLatencies(w1InProcess.metrics.cacheLookupLatenciesMs),
           endToEndLatency: summarizeLatencies(w1InProcess.metrics.endToEndLatenciesMs),
         },
         combinedCrossWorker: {
+          lookupSamplesMs: crossWorkerLookupLatencies,
+          endToEndSamplesMs: crossWorkerE2eLatencies,
           totalReads: 200,
           hits: crossWorkerHits,
           originBuilds: crossWorkerOriginBuilds,
