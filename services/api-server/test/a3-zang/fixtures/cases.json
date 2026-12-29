@@ -1,0 +1,252 @@
+{
+  "note": "Synthetic fixtures and expected outcomes only. No measurements. Keep presentation labels separate from IDs.",
+  "A": {
+    "budgetCny": 200,
+    "limit": 10,
+    "allInStock": true,
+    "allOtherwiseEligible": true,
+    "policies": [
+      "Off",
+      "M0",
+      "Rows",
+      "M1",
+      "R1"
+    ],
+    "runsPerApplicableSchedule": 10,
+    "A1": {
+      "warm": {
+        "P": 199,
+        "Q": 189
+      },
+      "change": {
+        "P": 219
+      },
+      "oldMembers": [
+        "P",
+        "Q"
+      ],
+      "expectedMembers": [
+        "Q"
+      ]
+    },
+    "A2": {
+      "warm": {
+        "P": 219,
+        "Q": 229
+      },
+      "change": {
+        "P": 179
+      },
+      "oldMembers": [],
+      "expectedMembers": [
+        "P"
+      ],
+      "changeBeforeMs": 120000
+    },
+    "A3": {
+      "cold": {
+        "P": 199,
+        "Q": 189
+      },
+      "schedule": [
+        "hold old fill g41",
+        "commit P=219 and g42",
+        "search",
+        "release old g41 fill",
+        "search"
+      ],
+      "expectedMembers": [
+        "Q"
+      ]
+    },
+    "A4": {
+      "products": {
+        "P": 199,
+        "Q": 189
+      },
+      "separate": [
+        "warm read failure",
+        "cold write failure",
+        "restart one worker"
+      ],
+      "expectedMembers": [
+        "P",
+        "Q"
+      ],
+      "control": "Off"
+    },
+    "sharing": {
+      "warmKeys": 100,
+      "perKeyReadCount": 1,
+      "directions": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "reuseKeysBetweenDirections": false,
+      "policies": [
+        "M1",
+        "R1"
+      ],
+      "trialLookupP95Ms": 50
+    }
+  },
+  "B": {
+    "turnIndex": 3,
+    "revision": 12,
+    "filters": {},
+    "products": [
+      {
+        "id": "X",
+        "platform": "xianyu",
+        "priceCny": 179
+      },
+      {
+        "id": "Tao",
+        "platform": "taobao",
+        "priceCny": 189
+      },
+      {
+        "id": "Mall",
+        "platform": "tmall",
+        "priceCny": 219
+      }
+    ],
+    "runsPerSchedule": 10,
+    "A": {
+      "exclude": "xianyu",
+      "expectMembers": [
+        "Tao",
+        "Mall"
+      ]
+    },
+    "B": {
+      "priceMax": "200",
+      "expectMembers": [
+        "X",
+        "Tao"
+      ]
+    },
+    "B1": {
+      "barrier": [
+        "A first",
+        "B first",
+        "release both"
+      ],
+      "control": [
+        "serial A to B with fresh view",
+        "serial B to A with fresh view"
+      ],
+      "firstAcceptedCount": 1,
+      "firstConflicts": 1,
+      "afterReapply": {
+        "turnIndex": 5,
+        "revision": 14,
+        "expectMembers": [
+          "Tao"
+        ],
+        "addedMessagePairs": 2,
+        "addedReceipts": 2
+      }
+    },
+    "B2": {
+      "separate": [
+        "lost response",
+        "concurrent identical delivery",
+        "replay after newer turn"
+      ],
+      "expect": "one durable effect per operation, original references on replay"
+    },
+    "B3": {
+      "change": "same operationId different message",
+      "http": 409,
+      "addedRows": 0
+    },
+    "B4": {
+      "inject": "throw after turn write before candidate insert",
+      "rowsFromFailedAttempt": 0,
+      "turnsAfterRetry": 1
+    }
+  },
+  "C1": {
+    "modes": [
+      "current_ann_then_refine",
+      "light_tag_ann_fusion"
+    ],
+    "tagVariants": [
+      "correct",
+      "missing",
+      "wrong"
+    ],
+    "k": 10,
+    "formalLabelledPhotosNeeded": {
+      "visibleLogo": 10,
+      "occludedLogo": 10,
+      "similarRival": 10,
+      "reviewers": 2
+    },
+    "hasFormalDataset": false,
+    "expected": "no explicit user constraint violations, exclude zero-positive queries from macro recall, report count separately"
+  },
+  "C2": {
+    "allTimes": "ms",
+    "labelsReady": [
+      500,
+      8000,
+      40000
+    ],
+    "vectorReady": 2000,
+    "extraWaitAfterVector": 1000,
+    "search": 2000,
+    "pollEvery": 2000,
+    "maxAttempts": 20,
+    "deadlines": [
+      30000,
+      60000
+    ],
+    "referenceOnly": {
+      "labelsReady": 40000,
+      "deadline": 60000,
+      "serialFirst": 44000,
+      "parallelFirst": 5000,
+      "firstReadyPoll": 41000,
+      "refined": 43000
+    },
+    "deadlineControl": {
+      "labelsReady": 40000,
+      "deadline": 30000,
+      "expect": "no successful late label"
+    }
+  },
+  "C3": {
+    "events": [
+      "新品优先",
+      "不要二手",
+      "200 元以内",
+      "manual Nike",
+      "late Adidas",
+      "品牌不限",
+      "repeat late response",
+      "new crop, old response"
+    ],
+    "invariants": [
+      "No new exclusion on preference",
+      "xianyu excluded after explicit instruction",
+      "priceMax 200 retained",
+      "manual brand survives prediction",
+      "brand may be removed",
+      "stale view never applied"
+    ],
+    "negativeControls": [
+      "unsupported patch field",
+      "priceMin greater than priceMax",
+      "empty refinement",
+      "mismatched GET after refine"
+    ]
+  }
+}
