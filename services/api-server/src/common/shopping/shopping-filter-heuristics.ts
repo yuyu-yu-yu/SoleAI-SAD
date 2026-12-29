@@ -50,14 +50,20 @@ export function extractShoppingFilterPatch(message: string): Record<string, unkn
   return patch;
 }
 
+// Match a negative comparator as one token. Otherwise 超过 in 不超过
+// creates an unintended minimum and 低于 in 不低于 creates a maximum.
+export function normalizePriceComparators(text: string): string {
+  return text
+    .replace(/(?:不(?:要|能|可|得)?|别|请勿|勿)\s*(?:超过|高于|大于)/gu, "最多")
+    .replace(/(?:不(?:要|能|可|得)?|别|请勿|勿)\s*(?:低于|少于|小于)/gu, "至少")
+    .replace(/预算\s*(?=至少|最低|超过|高于|大于)/gu, "");
+}
+
 export function extractPriceMax(message: string) {
-  if (
-    /([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})\s*(?:元|块|rmb|RMB|¥)?\s*(?:以上|起|起步)/iu.test(
-      message,
-    )
-  ) {
-    return null;
-  }
+  // A currency symbol associated with a floor is not a second upper bound.
+  message = normalizePriceComparators(message)
+    .replace(/(?:至少|最低|高于|大于|超过)\s*(?:为|是)?\s*(?:[0-9]+(?:\.[0-9]+)?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块|rmb|¥)?/giu, " ");
+  message = message.replace(/(?:[0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})\s*(?:元|块|rmb|¥)?\s*(?:以上|起步?)/giu, " ");
 
   const explicitCurrency = matchPrice(
     message,
@@ -67,7 +73,7 @@ export function extractPriceMax(message: string) {
 
   const explicitBudget = matchPrice(
     message,
-    /(?:预算|价格|价位|不超过|别超过|不要超过|低于|小于|少于|控制在|最多|最高|封顶|under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,8}([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})/iu,
+    /(?:预算|价格|价位|不超过|别超过|不要超过|低于|小于|少于|控制在|最多|最高|封顶|under|below|less\s+than|up\s+to|max(?:imum)?|budget)\D{0,8}?([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})/iu,
   );
   if (explicitBudget) return explicitBudget;
 
@@ -81,15 +87,16 @@ export function extractPriceMax(message: string) {
 }
 
 export function extractPriceMin(message: string) {
+  message = normalizePriceComparators(message);
   const explicitFloor = matchPrice(
     message,
-    /(?:不低于|高于|大于|超过|至少|最低|以上|above|over|more\s+than|at\s+least)\D{0,8}([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})/iu,
+    /(?:不低于|高于|大于|超过|至少|最低|above|over|more\s+than|at\s+least)\D{0,8}?([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})/iu,
   );
   if (explicitFloor) return explicitFloor;
 
   const rangeFloor = matchPrice(
     message,
-    /([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})\s*(?:以上|起|起步)/u,
+    /([0-9]{2,5}|[零〇一二两三四五六七八九十百千万]{1,8})\s*(?:元|块|rmb|¥)?\s*(?:以上|起|起步)/iu,
   );
   if (rangeFloor) return rangeFloor;
 

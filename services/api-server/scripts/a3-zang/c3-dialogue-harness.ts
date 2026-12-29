@@ -817,7 +817,7 @@ export async function runC3Experiment(): Promise<C3ExperimentOutput> {
   return {
     sessionId,
     scopeNote:
-      'Service-level continuous session run driving real StandardConversationIntentAdapterService, shopping-filter-heuristics, FilterStateService.merge, and SessionsService.writeDetailedProfileSnapshot. Client widget/UI tests are authored separately under apps/mobile-flutter/test/ and not yet cross-end integrated with Fang backend until merge.',
+      'Service-level continuous session run driving real StandardConversationIntentAdapterService, shopping-filter-heuristics, FilterStateService.merge, and SessionsService.writeDetailedProfileSnapshot. Merged HTTP and Flutter checks run separately. See the client and server logs for those results.',
     schemaSyncCheck: {
       matchesRuntimeTypeScriptDefinition,
       schemaFileFields,

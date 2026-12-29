@@ -1,3 +1,4 @@
+import { normalizePriceComparators } from './shopping-filter-heuristics';
 import {
   ConversationCandidateReference,
   ConversationRejectedOperation,
@@ -622,8 +623,9 @@ function parsePrice(
     return;
   }
 
-  const floor = /(?:不低于|至少|最低|高于|大于|超过|above|over|at\s*least)\D{0,6}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(text) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以上|起)/iu.exec(text);
-  const ceiling = /(?:不超过|别超过|最高|最多|低于|小于|预算|under|below|up\s*to)\D{0,6}(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(text) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以内|以下|封顶)/iu.exec(text);
+  const bounds = normalizePriceComparators(text);
+  const floor = /(?:不低于|至少|最低|高于|大于|超过|above|over|at\s*least)\D{0,6}?(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(bounds) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以上|起)/iu.exec(bounds);
+  const ceiling = /(?:不超过|别超过|最高|最多|低于|小于|预算|under|below|up\s*to)\D{0,6}?(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)/iu.exec(bounds) ?? /(\d[\d,.]*\s*k?|[零〇一二两三四五六七八九十百千万]+)\s*(?:元|块钱?)?\s*(?:以内|以下|封顶)/iu.exec(bounds);
   if (floor) {
     const value = parseShoppingNumber(floor[1]);
     if (value !== null) {
