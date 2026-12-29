@@ -5,6 +5,9 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../services/device_identity_store.dart';
+import 'session_view_state.dart';
+
+export 'session_view_state.dart';
 
 enum ProductSearchPipelineMode {
   currentAnnThenRefine('current_ann_then_refine'),
@@ -105,6 +108,11 @@ class ShoppingApiClient {
     return CreateSessionResponse.fromJson(data);
   }
 
+  Future<SessionDetailResponse> getSession(String sessionId) async {
+    final data = await _getJson('/api/v1/sessions/$sessionId');
+    return SessionDetailResponse.fromJson(data);
+  }
+
   Future<CandidateListResponse> getCandidates(String sessionId) async {
     final response = await _httpClient
         .get(
@@ -115,13 +123,14 @@ class ShoppingApiClient {
     return CandidateListResponse.fromJson(_decodeData(response));
   }
 
-  Future<void> updateSubjectSelection({
+  Future<SubjectSelectionResponse> updateSubjectSelection({
     required String sessionId,
     required double left,
     required double top,
     required double width,
     required double height,
     String? assetId,
+    SessionViewSnapshot? expectedView,
   }) async {
     final body = <String, dynamic>{
       if (assetId != null && assetId.isNotEmpty) 'assetId': assetId,
@@ -134,14 +143,23 @@ class ShoppingApiClient {
         'confidence': 1,
         'label': 'user_selected_subject',
       },
+      if (expectedView != null) ...expectedView.toOperationContextJson(),
     };
-    await _postJson('/api/v1/sessions/$sessionId/subject-selection', body);
+    final data =
+        await _postJson('/api/v1/sessions/$sessionId/subject-selection', body);
+    return SubjectSelectionResponse.fromJson(data);
   }
 
-  Future<RefineCandidatesResponse> refineCandidates(String sessionId) async {
+  Future<RefineCandidatesResponse> refineCandidates(
+    String sessionId, {
+    SessionViewSnapshot? expectedView,
+  }) async {
+    final body = expectedView != null
+        ? expectedView.toOperationContextJson()
+        : <String, dynamic>{};
     final data = await _postJson(
       '/api/v1/sessions/$sessionId/candidates/refine',
-      <String, dynamic>{},
+      body,
     );
     return RefineCandidatesResponse.fromJson(data);
   }
@@ -150,10 +168,14 @@ class ShoppingApiClient {
     required String sessionId,
     required BackendProductProfile profile,
     Map<String, dynamic>? filters,
+    SessionViewSnapshot? expectedView,
   }) async {
     final body = profile.toPatchJson();
     if (filters != null && filters.isNotEmpty) {
       body['filters'] = filters;
+    }
+    if (expectedView != null) {
+      body.addAll(expectedView.toOperationContextJson());
     }
     final data = await _patchJson(
       '/api/v1/sessions/$sessionId/profile',
@@ -296,11 +318,27 @@ class ShoppingApiClient {
     required String sessionId,
     required String message,
     Map<String, dynamic>? filters,
+    String? operationId,
+    SessionViewSnapshot? expectedView,
+    FrozenTurnOperation? frozenOperation,
   }) async {
-    final body = <String, dynamic>{
-      'message': message,
-      if (filters != null && filters.isNotEmpty) 'filters': filters,
-    };
+    final Map<String, dynamic> body;
+    if (frozenOperation != null) {
+      body = frozenOperation.toRequestBody();
+    } else {
+      body = <String, dynamic>{
+        'message': message,
+        if (filters != null && filters.isNotEmpty) 'filters': filters,
+      };
+      if (expectedView != null) {
+        final resolvedOperationId =
+            (operationId != null && operationId.trim().isNotEmpty)
+                ? operationId.trim()
+                : generateOperationUuidV4();
+        body['operationId'] = resolvedOperationId;
+        body.addAll(expectedView.toOperationContextJson());
+      }
+    }
     final data = await _postJson('/api/v1/sessions/$sessionId/turns', body);
     return TurnSubmitResponse.fromJson(data);
   }
@@ -452,25 +490,44 @@ class ShoppingApiClient {
   }
 
   Map<String, dynamic> _decodeData(http.Response response) {
-    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      final error = decoded['error'];
-      final code = error is Map ? error['code'] : null;
+    Map<String, dynamic> decoded;
+    try {
+      final parsed = jsonDecode(response.body);
+      decoded = _asMap(parsed);
+    } on FormatException {
       throw ShoppingApiException(
-        code: code?.toString() ?? 'HTTP_${response.statusCode}',
+        code: 'HTTP_${response.statusCode}',
         message: response.body,
+        statusCode: response.statusCode,
+      );
+    }
+    final requestId = _nullableString(decoded['requestId']);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final error = _asMap(decoded['error']);
+      final details = _asMap(error['details']);
+      final code =
+          _nullableString(error['code']) ?? 'HTTP_${response.statusCode}';
+      final message = _nullableString(error['message']) ?? response.body;
+      throw ShoppingApiException(
+        code: code,
+        message: message,
+        statusCode: response.statusCode,
+        details: details,
+        currentView: SessionViewSnapshot.tryFromJson(details['currentView']),
+        requestId: requestId,
       );
     }
     final success = decoded['success'];
     if (success == false) {
-      final error = decoded['error'];
+      final error = _asMap(decoded['error']);
+      final details = _asMap(error['details']);
       throw ShoppingApiException(
-        code: error is Map
-            ? error['code']?.toString() ?? 'API_ERROR'
-            : 'API_ERROR',
-        message: error is Map
-            ? error['message']?.toString() ?? response.body
-            : response.body,
+        code: _nullableString(error['code']) ?? 'API_ERROR',
+        message: _nullableString(error['message']) ?? response.body,
+        statusCode: response.statusCode,
+        details: details,
+        currentView: SessionViewSnapshot.tryFromJson(details['currentView']),
+        requestId: requestId,
       );
     }
     return _asMap(decoded['data']);
@@ -545,13 +602,30 @@ class ShoppingApiClient {
 }
 
 class ShoppingApiException implements Exception {
-  ShoppingApiException({required this.code, required this.message});
+  ShoppingApiException({
+    required this.code,
+    required this.message,
+    this.statusCode,
+    this.details = const <String, dynamic>{},
+    this.currentView,
+    this.requestId,
+  });
 
   final String code;
   final String message;
+  final int? statusCode;
+  final Map<String, dynamic> details;
+  final SessionViewSnapshot? currentView;
+  final String? requestId;
+
+  bool get isStaleView => code == 'STALE_VIEW';
+  bool get isWriteBusy => code == 'WRITE_BUSY' || statusCode == 503;
+  bool get isOperationIdReused => code == 'OPERATION_ID_REUSED';
+  bool get isInvalidOperationContext => code == 'INVALID_OPERATION_CONTEXT';
 
   @override
-  String toString() => '$code: $message';
+  String toString() =>
+      '$code${statusCode != null ? ' ($statusCode)' : ''}: $message';
 }
 
 class ImageAssetResponse {
@@ -601,6 +675,9 @@ class CreateSessionResponse {
   const CreateSessionResponse({
     required this.sessionId,
     required this.searchPipelineMode,
+    this.view,
+    this.candidateSnapshotId,
+    this.activeFilter = const <String, dynamic>{},
     this.assistantMessage,
     this.intent,
     this.productProfile,
@@ -610,6 +687,9 @@ class CreateSessionResponse {
 
   final String sessionId;
   final ProductSearchPipelineMode searchPipelineMode;
+  final SessionViewSnapshot? view;
+  final String? candidateSnapshotId;
+  final Map<String, dynamic> activeFilter;
   final String? assistantMessage;
   final String? intent;
   final BackendProductProfile? productProfile;
@@ -623,6 +703,8 @@ class CreateSessionResponse {
     final activeFilter = _asMap(json['activeFilter']);
     final activeFilterRaw = _asMap(activeFilter['raw']);
     final imageSearch = _asMap(json['imageSearch']);
+    final candidateSummary = _asMap(json['candidateSummary']);
+    final view = SessionViewSnapshot.tryFromJson(json['view']);
     final modeValue = activeFilter['searchPipelineMode']?.toString() ??
         activeFilterRaw['searchPipelineMode']?.toString() ??
         imageSearch['searchPipelineMode']?.toString();
@@ -630,8 +712,17 @@ class CreateSessionResponse {
         textQuery['stateChangingTurn'];
     final profileJson = _asMap(json['productProfile']);
     return CreateSessionResponse(
-      sessionId: session['sessionId']?.toString() ?? '',
+      sessionId:
+          _nullableString(session['sessionId']) ?? view?.sessionId ?? '',
       searchPipelineMode: ProductSearchPipelineMode.fromApiValue(modeValue),
+      view: view,
+      candidateSnapshotId: _nullableString(
+            candidateSummary['candidateSnapshotId'] ??
+                imageSearch['candidateSnapshotId'] ??
+                textQuery['candidateSnapshotId'],
+          ) ??
+          view?.candidateSnapshotId,
+      activeFilter: activeFilter,
       assistantMessage: json['assistantMessage']?.toString(),
       intent: json['intent']?.toString() ?? textQuery['intent']?.toString(),
       productProfile: profileJson.isEmpty
@@ -640,6 +731,103 @@ class CreateSessionResponse {
       detailedProfileStatus:
           _nullableString(imageSearch['detailedProfileStatus']),
       stateChangingTurn: stateChangingTurn is bool ? stateChangingTurn : true,
+    );
+  }
+}
+
+class SessionDetailResponse {
+  const SessionDetailResponse({
+    required this.sessionId,
+    required this.searchPipelineMode,
+    this.view,
+    this.activeFilter = const <String, dynamic>{},
+    this.productProfile,
+    this.candidateSnapshotId,
+    this.candidateCount,
+  });
+
+  final String sessionId;
+  final ProductSearchPipelineMode searchPipelineMode;
+  final SessionViewSnapshot? view;
+  final Map<String, dynamic> activeFilter;
+  final BackendProductProfile? productProfile;
+  final String? candidateSnapshotId;
+  final int? candidateCount;
+
+  factory SessionDetailResponse.fromJson(Map<String, dynamic> json) {
+    final session = _asMap(json['session']);
+    final activeFilter = _asMap(json['activeFilter']);
+    final activeFilterRaw = _asMap(activeFilter['raw']);
+    final candidateSummary = _asMap(json['candidateSummary']);
+    final profileJson = _asMap(json['productProfile']);
+    final view = SessionViewSnapshot.tryFromJson(json['view']);
+    final modeValue = activeFilter['searchPipelineMode']?.toString() ??
+        activeFilterRaw['searchPipelineMode']?.toString();
+    return SessionDetailResponse(
+      sessionId:
+          _nullableString(session['sessionId']) ?? view?.sessionId ?? '',
+      searchPipelineMode: ProductSearchPipelineMode.fromApiValue(modeValue),
+      view: view,
+      activeFilter: activeFilter,
+      productProfile: profileJson.isEmpty
+          ? null
+          : BackendProductProfile.fromJson(profileJson),
+      candidateSnapshotId:
+          _nullableString(candidateSummary['candidateSnapshotId']) ??
+              view?.candidateSnapshotId,
+      candidateCount: candidateSummary.containsKey('candidateCount')
+          ? _toInt(candidateSummary['candidateCount'])
+          : null,
+    );
+  }
+}
+
+class SubjectSelectionResponse {
+  const SubjectSelectionResponse({
+    required this.sessionId,
+    required this.searchPipelineMode,
+    this.view,
+    this.preprocessSnapshotId,
+    this.candidateSnapshotId,
+    this.activeFilter = const <String, dynamic>{},
+    this.productProfile,
+  });
+
+  final String sessionId;
+  final ProductSearchPipelineMode searchPipelineMode;
+  final SessionViewSnapshot? view;
+  final String? preprocessSnapshotId;
+  final String? candidateSnapshotId;
+  final Map<String, dynamic> activeFilter;
+  final BackendProductProfile? productProfile;
+
+  factory SubjectSelectionResponse.fromJson(Map<String, dynamic> json) {
+    final session = _asMap(json['session']);
+    final activeFilter = _asMap(json['activeFilter']);
+    final activeFilterRaw = _asMap(activeFilter['raw']);
+    final subjectSelection = _asMap(json['subjectSelection']);
+    final candidateSummary = _asMap(json['candidateSummary']);
+    final profileJson = _asMap(json['productProfile']);
+    final view = SessionViewSnapshot.tryFromJson(json['view']);
+    final modeValue = activeFilter['searchPipelineMode']?.toString() ??
+        activeFilterRaw['searchPipelineMode']?.toString();
+    return SubjectSelectionResponse(
+      sessionId:
+          _nullableString(session['sessionId']) ?? view?.sessionId ?? '',
+      searchPipelineMode: ProductSearchPipelineMode.fromApiValue(modeValue),
+      view: view,
+      preprocessSnapshotId:
+          _nullableString(subjectSelection['preprocessSnapshotId']) ??
+              view?.cropId,
+      candidateSnapshotId: _nullableString(
+            subjectSelection['candidateSnapshotId'] ??
+                candidateSummary['candidateSnapshotId'],
+          ) ??
+          view?.candidateSnapshotId,
+      activeFilter: activeFilter,
+      productProfile: profileJson.isEmpty
+          ? null
+          : BackendProductProfile.fromJson(profileJson),
     );
   }
 }
@@ -868,11 +1056,13 @@ const Object _profileSentinel = Object();
 class RefineCandidatesResponse {
   const RefineCandidatesResponse({
     required this.status,
+    this.view,
     this.candidateSnapshotId,
     this.productProfile,
   });
 
   final String status;
+  final SessionViewSnapshot? view;
   final String? candidateSnapshotId;
   final BackendProductProfile? productProfile;
 
@@ -883,9 +1073,12 @@ class RefineCandidatesResponse {
   factory RefineCandidatesResponse.fromJson(Map<String, dynamic> json) {
     final refine = _asMap(json['refine']);
     final profileJson = _asMap(json['productProfile']);
+    final view = SessionViewSnapshot.tryFromJson(json['view']);
     return RefineCandidatesResponse(
       status: refine['status']?.toString() ?? '',
-      candidateSnapshotId: refine['candidateSnapshotId']?.toString(),
+      view: view,
+      candidateSnapshotId: _nullableString(refine['candidateSnapshotId']) ??
+          view?.candidateSnapshotId,
       productProfile: profileJson.isEmpty
           ? null
           : BackendProductProfile.fromJson(profileJson),
@@ -899,26 +1092,56 @@ class TurnSubmitResponse {
     required this.assistantMessage,
     required this.intent,
     required this.stateChangingTurn,
+    this.view,
+    this.operationId,
+    this.replayed = false,
+    this.turnId,
+    this.turnIndex,
+    this.effectiveFilter = const <String, dynamic>{},
   });
 
   final CandidateListResponse candidates;
   final String assistantMessage;
   final String intent;
   final bool stateChangingTurn;
+  final SessionViewSnapshot? view;
+  final String? operationId;
+  final bool replayed;
+  final String? turnId;
+  final int? turnIndex;
+  final Map<String, dynamic> effectiveFilter;
 
   factory TurnSubmitResponse.fromJson(Map<String, dynamic> json) {
     final turn = _asMap(json['turn']);
     final parsedFilter = _asMap(turn['parsedFilter']);
     final conversationState = _asMap(json['conversationState']);
+    final effectiveFilter = _asMap(json['effectiveFilter']);
+    final view = SessionViewSnapshot.tryFromJson(json['view']);
     final intent = parsedFilter['intent']?.toString() ?? '';
     final stateChangingTurn = conversationState['stateChangingTurn'];
+    final resolvedStateChanging = stateChangingTurn is bool
+        ? stateChangingTurn
+        : intent.isNotEmpty
+            ? intent == 'refine_filter' || intent == 'reset_filter'
+            : json.containsKey('candidates') ||
+                json.containsKey('effectiveFilter') ||
+                view != null;
+    final candidatesMap = _asMap(json['candidates']);
+    final candidates = CandidateListResponse.fromJson(
+      candidatesMap,
+      fallbackView: view,
+    );
     return TurnSubmitResponse(
-      candidates: CandidateListResponse.fromJson(_asMap(json['candidates'])),
+      candidates: candidates,
       assistantMessage: json['assistantMessage']?.toString() ?? '',
       intent: intent,
-      stateChangingTurn: stateChangingTurn is bool
-          ? stateChangingTurn
-          : intent == 'refine_filter' || intent == 'reset_filter',
+      stateChangingTurn: resolvedStateChanging,
+      view: view,
+      operationId: _nullableString(json['operationId']),
+      replayed: json['replayed'] == true,
+      turnId: _nullableString(turn['turnId']),
+      turnIndex: turn.containsKey('turnIndex') ? _toInt(turn['turnIndex']) : null,
+      effectiveFilter: effectiveFilter,
     );
   }
 }
@@ -1156,24 +1379,33 @@ class CandidateListResponse {
     required this.items,
     required this.nextCursor,
     required this.hasMore,
+    this.view,
   });
 
   final String candidateSnapshotId;
   final List<BackendCandidateItem> items;
   final String? nextCursor;
   final bool hasMore;
+  final SessionViewSnapshot? view;
 
-  factory CandidateListResponse.fromJson(Map<String, dynamic> json) {
+  factory CandidateListResponse.fromJson(
+    Map<String, dynamic> json, {
+    SessionViewSnapshot? fallbackView,
+  }) {
     final items = _asList(json['items']);
     final cursor = _asMap(json['cursor']);
+    final view = SessionViewSnapshot.tryFromJson(json['view']) ?? fallbackView;
     return CandidateListResponse(
-      candidateSnapshotId: json['candidateSnapshotId']?.toString() ?? '',
-      nextCursor: cursor['nextCursor']?.toString(),
+      candidateSnapshotId: _nullableString(json['candidateSnapshotId']) ??
+          view?.candidateSnapshotId ??
+          '',
+      nextCursor: _nullableString(cursor['nextCursor']),
       hasMore: cursor['hasMore'] is bool ? cursor['hasMore'] as bool : false,
       items: [
         for (var index = 0; index < items.length; index += 1)
           BackendCandidateItem.fromJson(_asMap(items[index]), index),
       ],
+      view: view,
     );
   }
 }

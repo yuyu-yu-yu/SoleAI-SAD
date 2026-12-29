@@ -1008,12 +1008,23 @@ class RequirementSubmitter {
   RequirementSubmitter({
     required this.apiBaseUrl,
     required this.backendEnabled,
-  }) : _api = ShoppingApiClient(baseUrl: apiBaseUrl);
+    ShoppingApiClient? apiClient,
+    Random? operationIdRandom,
+    this.timingTracker,
+  })  : _api = apiClient ?? ShoppingApiClient(baseUrl: apiBaseUrl),
+        _operationIdRandom = operationIdRandom;
 
   final String apiBaseUrl;
   final bool backendEnabled;
   final ShoppingApiClient _api;
+  final Random? _operationIdRandom;
+  final ClientTimingTracker? timingTracker;
   String? _lastFailureMessage;
+  ShoppingApiException? _lastApiException;
+  bool _lastFailureWasTimeout = false;
+  bool _lastFailureWasNetwork = false;
+  final Map<String, Future<RemoteCandidatePage?>> _inFlightTurnsByOperationId =
+      <String, Future<RemoteCandidatePage?>>{};
   ProductSearchPipelineMode searchPipelineMode =
       ProductSearchPipelineMode.lightTagAnnFusion;
 
@@ -1024,17 +1035,73 @@ class RequirementSubmitter {
       };
 
   String get lastFailureMessage => _lastFailureMessage ?? '暂时无法连接服务，请稍后重试。';
+  ShoppingApiException? get lastApiException => _lastApiException;
+  String? get lastErrorCode => _lastApiException?.code;
+  SessionViewSnapshot? get lastConflictCurrentView =>
+      _lastApiException?.currentView;
+  bool get lastFailureWasTimeout => _lastFailureWasTimeout;
+  bool get lastFailureWasNetwork => _lastFailureWasNetwork;
+  bool get lastFailureIsRetryable =>
+      _lastFailureWasTimeout ||
+      _lastFailureWasNetwork ||
+      (_lastApiException?.isWriteBusy ?? false);
+
+  FrozenTurnOperation freezeTurnOperation({
+    required String sessionId,
+    required String message,
+    SessionViewSnapshot? expectedView,
+    Map<String, dynamic>? extraFilters,
+    String? operationId,
+  }) {
+    final mergedFilters = <String, dynamic>{
+      ..._pipelineFilter,
+      if (extraFilters != null) ...extraFilters,
+    };
+    return FrozenTurnOperation(
+      operationId: (operationId != null && operationId.trim().isNotEmpty)
+          ? operationId.trim()
+          : generateOperationUuidV4(random: _operationIdRandom),
+      sessionId: sessionId,
+      message: message,
+      filters: mergedFilters,
+      expectedView: expectedView,
+    );
+  }
 
   void _clearFailure() {
     _lastFailureMessage = null;
+    _lastApiException = null;
+    _lastFailureWasTimeout = false;
+    _lastFailureWasNetwork = false;
   }
 
   void _recordBackendDisabled() {
+    _clearFailure();
     _lastFailureMessage = '当前是本地 UI 预览模式，重新使用云端参数启动后即可继续对话。';
   }
 
   void _recordFailure(Object error) {
+    _lastApiException = null;
+    _lastFailureWasTimeout = false;
+    _lastFailureWasNetwork = false;
     if (error is ShoppingApiException) {
+      _lastApiException = error;
+      if (error.isStaleView) {
+        _lastFailureMessage = '会话已更新，已为您同步最新结果，请确认后重新发送。';
+        return;
+      }
+      if (error.isWriteBusy) {
+        _lastFailureMessage = '服务正在处理写入，请点击重试，系统将沿用原操作。';
+        return;
+      }
+      if (error.isOperationIdReused) {
+        _lastFailureMessage = '请求编号冲突，已停止自动重试，请重新发送。';
+        return;
+      }
+      if (error.isInvalidOperationContext) {
+        _lastFailureMessage = '请求上下文不完整，已刷新状态，请重新发送。';
+        return;
+      }
       if (error.code == 'SESSION_NOT_FOUND') {
         _lastFailureMessage = '这条历史会话已失效，请新建对话后继续。';
         return;
@@ -1051,14 +1118,70 @@ class RequirementSubmitter {
       return;
     }
     if (error is TimeoutException) {
-      _lastFailureMessage = '服务响应超时，请稍后重试。';
+      _lastFailureWasTimeout = true;
+      _lastFailureMessage = '服务响应超时，可沿用原请求重试。';
       return;
     }
     if (error is SocketException) {
-      _lastFailureMessage = '当前网络不可用，请检查网络后重试。';
+      _lastFailureWasNetwork = true;
+      _lastFailureMessage = '当前网络不可用，恢复后可沿用原请求重试。';
       return;
     }
     _lastFailureMessage = '暂时无法连接服务，请稍后重试。';
+  }
+
+  /// Reads `GET /sessions/{id}` and `GET /sessions/{id}/candidates` and accepts
+  /// the pair only when their `data.view` snapshots match (or both omit `view`
+  /// on a legacy server). Never combines mismatched session and list views.
+  Future<RemoteSyncSnapshot?> syncConsistentSession(
+    String sessionId, {
+    int maxAttempts = 2,
+  }) async {
+    if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    _clearFailure();
+    try {
+      for (var attempt = 0; attempt < maxAttempts; attempt += 1) {
+        final session = await _api.getSession(sessionId);
+        final candidates = await _api.getCandidates(sessionId);
+        final sessionView = session.view;
+        final candidatesView = candidates.view;
+        final hasAnyView = sessionView != null || candidatesView != null;
+        if (hasAnyView) {
+          if (sessionView == null ||
+              candidatesView == null ||
+              sessionView != candidatesView) {
+            continue;
+          }
+          if (candidates.candidateSnapshotId.isNotEmpty &&
+              sessionView.candidateSnapshotId != null &&
+              candidates.candidateSnapshotId !=
+                  sessionView.candidateSnapshotId) {
+            continue;
+          }
+        }
+        searchPipelineMode = session.searchPipelineMode;
+        return RemoteSyncSnapshot(
+          sessionId: session.sessionId.isNotEmpty ? session.sessionId : sessionId,
+          view: sessionView,
+          candidates: _toDemoCandidates(candidates.items),
+          candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+              ? candidates.candidateSnapshotId
+              : session.candidateSnapshotId,
+          nextCursor: candidates.nextCursor,
+          hasMore: candidates.hasMore,
+          productProfile: session.productProfile,
+          effectiveFilter: session.activeFilter,
+          searchPipelineMode: session.searchPipelineMode,
+          legacyDegradedNoView: !hasAnyView,
+        );
+      }
+      _lastFailureMessage = '会话与候选列表版本暂未对齐，请稍后重试。';
+      return null;
+    } catch (error) {
+      debugPrint('consistent session sync failed: $error');
+      _recordFailure(error);
+      return null;
+    }
   }
 
   Future<List<DemoCandidate>?> submitInitialRequirement(String text) async {
@@ -1085,6 +1208,7 @@ class RequirementSubmitter {
       return null;
     }
     _clearFailure();
+    timingTracker?.mark('text_session_submit');
     try {
       final session = await _api.createTextSession(
         message: text,
@@ -1093,9 +1217,43 @@ class RequirementSubmitter {
       if (session.sessionId.isEmpty) return null;
       searchPipelineMode = session.searchPipelineMode;
       final candidates = await _api.getCandidates(session.sessionId);
+      if (session.view != null &&
+          candidates.view != null &&
+          session.view != candidates.view) {
+        final synced = await syncConsistentSession(session.sessionId);
+        if (synced == null) return null;
+        return RemoteSessionDraft(
+          sessionId: synced.sessionId,
+          candidates: synced.candidates,
+          view: synced.view,
+          candidateSnapshotId: synced.candidateSnapshotId,
+          effectiveFilter: synced.effectiveFilter,
+          nextCursor: synced.nextCursor,
+          hasMore: synced.hasMore,
+          assistantMessage: session.assistantMessage,
+          intent: session.intent,
+          stateChangingTurn: session.stateChangingTurn,
+          productProfile: synced.productProfile ?? session.productProfile,
+          searchPipelineMode: synced.searchPipelineMode,
+          legacyDegradedNoView: synced.legacyDegradedNoView,
+        );
+      }
+      final resolvedView = candidates.view ?? session.view;
+      timingTracker?.recordSince(
+        startKey: 'text_session_submit',
+        stage: 'submit_to_first_actionable',
+        sessionId: session.sessionId,
+        snapshotId: resolvedView?.candidateSnapshotId ??
+            candidates.candidateSnapshotId,
+      );
       return RemoteSessionDraft(
         sessionId: session.sessionId,
         candidates: _toDemoCandidates(candidates.items),
+        view: resolvedView,
+        candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+            ? candidates.candidateSnapshotId
+            : session.candidateSnapshotId,
+        effectiveFilter: session.activeFilter,
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
         assistantMessage: session.assistantMessage,
@@ -1103,6 +1261,7 @@ class RequirementSubmitter {
         stateChangingTurn: session.stateChangingTurn,
         productProfile: session.productProfile,
         searchPipelineMode: session.searchPipelineMode,
+        legacyDegradedNoView: resolvedView == null,
       );
     } catch (error) {
       debugPrint('text session request failed: $error');
@@ -1121,6 +1280,7 @@ class RequirementSubmitter {
       return null;
     }
     _clearFailure();
+    timingTracker?.mark('image_session_submit');
     try {
       final asset = await _api.uploadImage(
         imageFile: imageFile,
@@ -1141,14 +1301,47 @@ class RequirementSubmitter {
       if (session.sessionId.isEmpty) return null;
       searchPipelineMode = session.searchPipelineMode;
       final candidates = await _api.getCandidates(session.sessionId);
+      if (session.view != null &&
+          candidates.view != null &&
+          session.view != candidates.view) {
+        final synced = await syncConsistentSession(session.sessionId);
+        if (synced == null) return null;
+        return RemoteSessionDraft(
+          sessionId: synced.sessionId,
+          candidates: synced.candidates,
+          view: synced.view,
+          candidateSnapshotId: synced.candidateSnapshotId,
+          effectiveFilter: synced.effectiveFilter,
+          nextCursor: synced.nextCursor,
+          hasMore: synced.hasMore,
+          productProfile: synced.productProfile ?? session.productProfile,
+          detailedProfileStatus: session.detailedProfileStatus,
+          searchPipelineMode: synced.searchPipelineMode,
+          legacyDegradedNoView: synced.legacyDegradedNoView,
+        );
+      }
+      final resolvedView = candidates.view ?? session.view;
+      timingTracker?.recordSince(
+        startKey: 'image_session_submit',
+        stage: 'submit_to_first_actionable',
+        sessionId: session.sessionId,
+        snapshotId: resolvedView?.candidateSnapshotId ??
+            candidates.candidateSnapshotId,
+      );
       return RemoteSessionDraft(
         sessionId: session.sessionId,
         candidates: _toDemoCandidates(candidates.items),
+        view: resolvedView,
+        candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+            ? candidates.candidateSnapshotId
+            : session.candidateSnapshotId,
+        effectiveFilter: session.activeFilter,
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
         productProfile: session.productProfile,
         detailedProfileStatus: session.detailedProfileStatus,
         searchPipelineMode: session.searchPipelineMode,
+        legacyDegradedNoView: resolvedView == null,
       );
     } catch (error) {
       debugPrint('image session request failed: $error');
@@ -1159,11 +1352,32 @@ class RequirementSubmitter {
 
   Future<RemoteRefineResult?> refineCandidates({
     required String sessionId,
+    SessionViewSnapshot? expectedView,
+    ClientRequestGuard? guard,
+    ClientRequestToken? token,
+    bool Function()? isMounted,
   }) async {
     debugPrint('refine candidates $sessionId at $apiBaseUrl');
     if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    _clearFailure();
     try {
-      final refine = await _api.refineCandidates(sessionId);
+      final refine = await _api.refineCandidates(
+        sessionId,
+        expectedView: expectedView,
+      );
+      if (guard != null && token != null) {
+        final stillValid = guard.checkTokenStillValid(
+          token: token,
+          mounted: isMounted?.call() ?? true,
+        );
+        if (stillValid != RefineAcceptanceDecision.accept) {
+          return RemoteRefineResult.discarded(
+            status: refine.status,
+            decision: stillValid,
+            refineView: refine.view,
+          );
+        }
+      }
       if (!refine.isReady) {
         return RemoteRefineResult(
           status: refine.status,
@@ -1171,18 +1385,90 @@ class RequirementSubmitter {
           nextCursor: null,
           hasMore: false,
           productProfile: refine.productProfile,
+          view: refine.view,
+          candidateSnapshotId: refine.candidateSnapshotId,
+          acceptanceDecision: refine.isPending
+              ? RefineAcceptanceDecision.keepExistingPending
+              : RefineAcceptanceDecision.keepExistingFailed,
         );
       }
+
+      if (expectedView != null) {
+        final refineView = refine.view;
+        if (refineView == null ||
+            !refineView.matchesSessionRevisionCrop(expectedView)) {
+          return RemoteRefineResult.discarded(
+            status: refine.status,
+            decision: RefineAcceptanceDecision.discardRefineViewMismatch,
+            refineView: refineView,
+          );
+        }
+        if (refine.candidateSnapshotId != null &&
+            refine.candidateSnapshotId!.isNotEmpty &&
+            refineView.candidateSnapshotId != refine.candidateSnapshotId) {
+          return RemoteRefineResult.discarded(
+            status: refine.status,
+            decision: RefineAcceptanceDecision.discardSnapshotIdMismatch,
+            refineView: refineView,
+          );
+        }
+      }
+
       final candidates = await _api.getCandidates(sessionId);
+      if (guard != null && token != null) {
+        final decision = guard.validateRefinePair(
+          token: token,
+          mounted: isMounted?.call() ?? true,
+          refineStatus: refine.status,
+          refineView: refine.view,
+          refineSnapshotId: refine.candidateSnapshotId,
+          candidatesView: candidates.view,
+          candidatesSnapshotId: candidates.candidateSnapshotId,
+        );
+        if (decision != RefineAcceptanceDecision.accept) {
+          return RemoteRefineResult.discarded(
+            status: refine.status,
+            decision: decision,
+            refineView: refine.view,
+            candidatesView: candidates.view,
+          );
+        }
+      } else if (refine.view != null) {
+        if (candidates.view == null || candidates.view != refine.view) {
+          return RemoteRefineResult.discarded(
+            status: refine.status,
+            decision: RefineAcceptanceDecision.discardCandidatesViewMismatch,
+            refineView: refine.view,
+            candidatesView: candidates.view,
+          );
+        }
+        if (refine.candidateSnapshotId != null &&
+            refine.candidateSnapshotId!.isNotEmpty &&
+            candidates.candidateSnapshotId != refine.candidateSnapshotId) {
+          return RemoteRefineResult.discarded(
+            status: refine.status,
+            decision: RefineAcceptanceDecision.discardSnapshotIdMismatch,
+            refineView: refine.view,
+            candidatesView: candidates.view,
+          );
+        }
+      }
+
       return RemoteRefineResult(
         status: refine.status,
         candidates: _toDemoCandidates(candidates.items),
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
         productProfile: refine.productProfile,
+        view: candidates.view ?? refine.view,
+        candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+            ? candidates.candidateSnapshotId
+            : refine.candidateSnapshotId,
+        acceptanceDecision: RefineAcceptanceDecision.accept,
       );
     } catch (error) {
       debugPrint('refine candidates request failed: $error');
+      _recordFailure(error);
       return null;
     }
   }
@@ -1190,25 +1476,54 @@ class RequirementSubmitter {
   Future<RemoteCandidatePage?> updateSubjectSelection({
     required String sessionId,
     required RecognitionImageSelection selection,
+    SessionViewSnapshot? expectedView,
   }) async {
     debugPrint('update subject selection $sessionId at $apiBaseUrl');
     if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    _clearFailure();
     try {
-      await _api.updateSubjectSelection(
+      final updated = await _api.updateSubjectSelection(
         sessionId: sessionId,
         left: selection.left,
         top: selection.top,
         width: selection.width,
         height: selection.height,
+        expectedView: expectedView,
       );
+      searchPipelineMode = updated.searchPipelineMode;
       final candidates = await _api.getCandidates(sessionId);
+      if (updated.view != null &&
+          (candidates.view == null || candidates.view != updated.view)) {
+        final synced = await syncConsistentSession(sessionId);
+        if (synced == null) return null;
+        return RemoteCandidatePage(
+          candidates: synced.candidates,
+          nextCursor: synced.nextCursor,
+          hasMore: synced.hasMore,
+          view: synced.view,
+          candidateSnapshotId: synced.candidateSnapshotId,
+          effectiveFilter: synced.effectiveFilter,
+          productProfile: synced.productProfile ?? updated.productProfile,
+          searchPipelineMode: synced.searchPipelineMode,
+          stateChangingTurn: true,
+        );
+      }
       return RemoteCandidatePage(
         candidates: _toDemoCandidates(candidates.items),
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
+        view: candidates.view ?? updated.view,
+        candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+            ? candidates.candidateSnapshotId
+            : updated.candidateSnapshotId,
+        effectiveFilter: updated.activeFilter,
+        productProfile: updated.productProfile,
+        searchPipelineMode: updated.searchPipelineMode,
+        stateChangingTurn: true,
       );
     } catch (error) {
       debugPrint('subject selection request failed: $error');
+      _recordFailure(error);
       return null;
     }
   }
@@ -1216,8 +1531,13 @@ class RequirementSubmitter {
   Future<List<DemoCandidate>?> submitSessionTurn({
     required String sessionId,
     required String text,
+    SessionViewSnapshot? expectedView,
   }) async {
-    final page = await submitSessionTurnPage(sessionId: sessionId, text: text);
+    final page = await submitSessionTurnPage(
+      sessionId: sessionId,
+      text: text,
+      expectedView: expectedView,
+    );
     if (page == null || !page.stateChangingTurn) return null;
     return page.candidates;
   }
@@ -1225,24 +1545,74 @@ class RequirementSubmitter {
   Future<RemoteCandidatePage?> submitSessionTurnPage({
     required String sessionId,
     required String text,
-  }) async {
+    SessionViewSnapshot? expectedView,
+    FrozenTurnOperation? frozenOperation,
+  }) {
     debugPrint('submit session turn $sessionId to $apiBaseUrl: $text');
     if (!backendEnabled || sessionId.startsWith('LOCAL-')) {
       _recordBackendDisabled();
-      return null;
+      return Future<RemoteCandidatePage?>.value(null);
     }
+    final operation = frozenOperation ??
+        freezeTurnOperation(
+          sessionId: sessionId,
+          message: text,
+          expectedView: expectedView,
+        );
+    final inFlight = _inFlightTurnsByOperationId[operation.operationId];
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = _executeTurnOperation(operation);
+    _inFlightTurnsByOperationId[operation.operationId] = future;
+    future.whenComplete(() {
+      if (identical(_inFlightTurnsByOperationId[operation.operationId], future)) {
+        _inFlightTurnsByOperationId.remove(operation.operationId);
+      }
+    });
+    return future;
+  }
+
+  Future<RemoteCandidatePage?> _executeTurnOperation(
+    FrozenTurnOperation operation,
+  ) async {
     _clearFailure();
+    final timingKey = 'turn_${operation.operationId}';
+    timingTracker?.mark(timingKey);
     try {
       final turn = await _api.submitTurn(
-        sessionId: sessionId,
-        message: text,
-        filters: _pipelineFilter,
+        sessionId: operation.sessionId,
+        message: operation.message,
+        filters: operation.filters,
+        frozenOperation: operation,
       );
       final candidates = turn.candidates;
+      final resolvedView = turn.view ?? candidates.view;
+      timingTracker?.recordSince(
+        startKey: timingKey,
+        stage: 'followup_to_matching_list_and_chips',
+        sessionId: operation.sessionId,
+        snapshotId: resolvedView?.candidateSnapshotId ??
+            candidates.candidateSnapshotId,
+        extra: <String, Object?>{
+          'operationId': operation.operationId,
+          'replayed': turn.replayed,
+        },
+      );
       return RemoteCandidatePage(
         candidates: _toDemoCandidates(candidates.items),
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
+        view: resolvedView,
+        candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+            ? candidates.candidateSnapshotId
+            : resolvedView?.candidateSnapshotId,
+        operationId: turn.operationId ?? operation.operationId,
+        replayed: turn.replayed,
+        turnId: turn.turnId,
+        turnIndex: turn.turnIndex,
+        effectiveFilter: turn.effectiveFilter,
         assistantMessage: turn.assistantMessage,
         intent: turn.intent,
         stateChangingTurn: turn.stateChangingTurn,
@@ -1257,21 +1627,45 @@ class RequirementSubmitter {
   Future<RemoteCandidatePage?> updateProductProfile({
     required String sessionId,
     required BackendProductProfile profile,
+    SessionViewSnapshot? expectedView,
   }) async {
     debugPrint('update product profile $sessionId at $apiBaseUrl');
     if (!backendEnabled || sessionId.startsWith('LOCAL-')) return null;
+    _clearFailure();
     try {
       final session = await _api.updateProductProfile(
         sessionId: sessionId,
         profile: profile,
         filters: _pipelineFilter,
+        expectedView: expectedView,
       );
       searchPipelineMode = session.searchPipelineMode;
       final candidates = await _api.getCandidates(sessionId);
+      if (session.view != null &&
+          (candidates.view == null || candidates.view != session.view)) {
+        final synced = await syncConsistentSession(sessionId);
+        if (synced == null) return null;
+        return RemoteCandidatePage(
+          candidates: synced.candidates,
+          nextCursor: synced.nextCursor,
+          hasMore: synced.hasMore,
+          view: synced.view,
+          candidateSnapshotId: synced.candidateSnapshotId,
+          effectiveFilter: synced.effectiveFilter,
+          productProfile: synced.productProfile ?? session.productProfile,
+          searchPipelineMode: synced.searchPipelineMode,
+          stateChangingTurn: true,
+        );
+      }
       return RemoteCandidatePage(
         candidates: _toDemoCandidates(candidates.items),
         nextCursor: candidates.nextCursor,
         hasMore: candidates.hasMore,
+        view: candidates.view ?? session.view,
+        candidateSnapshotId: candidates.candidateSnapshotId.isNotEmpty
+            ? candidates.candidateSnapshotId
+            : session.candidateSnapshotId,
+        effectiveFilter: session.activeFilter,
         productProfile: session.productProfile,
         searchPipelineMode: session.searchPipelineMode,
         stateChangingTurn: true,
@@ -1655,6 +2049,9 @@ class RemoteSessionDraft {
   const RemoteSessionDraft({
     required this.sessionId,
     required this.candidates,
+    this.view,
+    this.candidateSnapshotId,
+    this.effectiveFilter = const <String, dynamic>{},
     this.nextCursor,
     this.hasMore = true,
     this.assistantMessage,
@@ -1663,10 +2060,14 @@ class RemoteSessionDraft {
     this.detailedProfileStatus,
     this.searchPipelineMode = ProductSearchPipelineMode.lightTagAnnFusion,
     this.stateChangingTurn = true,
+    this.legacyDegradedNoView = false,
   });
 
   final String sessionId;
   final List<DemoCandidate> candidates;
+  final SessionViewSnapshot? view;
+  final String? candidateSnapshotId;
+  final Map<String, dynamic> effectiveFilter;
   final String? nextCursor;
   final bool hasMore;
   final String? assistantMessage;
@@ -1675,6 +2076,33 @@ class RemoteSessionDraft {
   final String? detailedProfileStatus;
   final ProductSearchPipelineMode searchPipelineMode;
   final bool stateChangingTurn;
+  final bool legacyDegradedNoView;
+}
+
+class RemoteSyncSnapshot {
+  const RemoteSyncSnapshot({
+    required this.sessionId,
+    required this.candidates,
+    this.view,
+    this.candidateSnapshotId,
+    this.nextCursor,
+    this.hasMore = false,
+    this.productProfile,
+    this.effectiveFilter = const <String, dynamic>{},
+    this.searchPipelineMode = ProductSearchPipelineMode.lightTagAnnFusion,
+    this.legacyDegradedNoView = false,
+  });
+
+  final String sessionId;
+  final List<DemoCandidate> candidates;
+  final SessionViewSnapshot? view;
+  final String? candidateSnapshotId;
+  final String? nextCursor;
+  final bool hasMore;
+  final BackendProductProfile? productProfile;
+  final Map<String, dynamic> effectiveFilter;
+  final ProductSearchPipelineMode searchPipelineMode;
+  final bool legacyDegradedNoView;
 }
 
 class RemoteCandidatePage {
@@ -1682,6 +2110,13 @@ class RemoteCandidatePage {
     required this.candidates,
     required this.nextCursor,
     required this.hasMore,
+    this.view,
+    this.candidateSnapshotId,
+    this.operationId,
+    this.replayed = false,
+    this.turnId,
+    this.turnIndex,
+    this.effectiveFilter = const <String, dynamic>{},
     this.assistantMessage,
     this.intent,
     this.productProfile,
@@ -1692,6 +2127,13 @@ class RemoteCandidatePage {
   final List<DemoCandidate> candidates;
   final String? nextCursor;
   final bool hasMore;
+  final SessionViewSnapshot? view;
+  final String? candidateSnapshotId;
+  final String? operationId;
+  final bool replayed;
+  final String? turnId;
+  final int? turnIndex;
+  final Map<String, dynamic> effectiveFilter;
   final String? assistantMessage;
   final String? intent;
   final BackendProductProfile? productProfile;
@@ -1706,17 +2148,49 @@ class RemoteRefineResult {
     required this.nextCursor,
     required this.hasMore,
     this.productProfile,
+    this.view,
+    this.candidateSnapshotId,
+    this.candidatesView,
+    this.acceptanceDecision = RefineAcceptanceDecision.accept,
   });
+
+  factory RemoteRefineResult.discarded({
+    required String status,
+    required RefineAcceptanceDecision decision,
+    SessionViewSnapshot? refineView,
+    SessionViewSnapshot? candidatesView,
+  }) {
+    return RemoteRefineResult(
+      status: status,
+      candidates: const [],
+      nextCursor: null,
+      hasMore: false,
+      view: refineView,
+      candidatesView: candidatesView,
+      acceptanceDecision: decision,
+    );
+  }
 
   final String status;
   final List<DemoCandidate> candidates;
   final String? nextCursor;
   final bool hasMore;
   final BackendProductProfile? productProfile;
+  final SessionViewSnapshot? view;
+  final String? candidateSnapshotId;
+  final SessionViewSnapshot? candidatesView;
+  final RefineAcceptanceDecision acceptanceDecision;
 
   bool get isPending => status == 'tag_pending';
   bool get isReady => status == 'ready' || status == 'degraded_ready';
   bool get isFailed => status == 'tag_failed';
+  bool get isAccepted => acceptanceDecision == RefineAcceptanceDecision.accept;
+  bool get discardedDueToViewMismatch =>
+      acceptanceDecision ==
+          RefineAcceptanceDecision.discardCandidatesViewMismatch ||
+      acceptanceDecision ==
+          RefineAcceptanceDecision.discardRefineViewMismatch ||
+      acceptanceDecision == RefineAcceptanceDecision.discardSnapshotIdMismatch;
 }
 
 class TrendOutfitDraft {
@@ -6313,6 +6787,16 @@ class FigmaResultsPage extends StatefulWidget {
     this.pendingRemoteSession,
     this.playInitialRevealAnimation = true,
     this.onConversationUpdate,
+    this.submitter,
+    this.initialView,
+    this.initialEffectiveFilter,
+    this.initialProductProfile,
+    this.initialDetailedProfileStatus,
+    this.refinePollInterval = const Duration(seconds: 2),
+    this.maxRefinePollAttempts = 20,
+    this.timingTracker,
+    this.onViewChanged,
+    this.onRefineDecision,
     super.key,
   });
 
@@ -6324,9 +6808,39 @@ class FigmaResultsPage extends StatefulWidget {
   final Future<RemoteSessionDraft?>? pendingRemoteSession;
   final bool playInitialRevealAnimation;
   final ValueChanged<FigmaResultConversationUpdate>? onConversationUpdate;
+  final RequirementSubmitter? submitter;
+  final SessionViewSnapshot? initialView;
+  final Map<String, dynamic>? initialEffectiveFilter;
+  final BackendProductProfile? initialProductProfile;
+  final String? initialDetailedProfileStatus;
+  final Duration refinePollInterval;
+  final int maxRefinePollAttempts;
+  final ClientTimingTracker? timingTracker;
+  final ValueChanged<SessionViewSnapshot?>? onViewChanged;
+  final ValueChanged<RefineAcceptanceDecision>? onRefineDecision;
 
   @override
   State<FigmaResultsPage> createState() => _FigmaResultsPageState();
+}
+
+class _PendingCandidateRefresh {
+  const _PendingCandidateRefresh({
+    required this.candidates,
+    required this.nextCursor,
+    required this.hasMore,
+    this.productProfile,
+    this.effectiveFilter,
+    this.view,
+    this.emptyConfirmed = false,
+  });
+
+  final List<DemoCandidate> candidates;
+  final String? nextCursor;
+  final bool hasMore;
+  final BackendProductProfile? productProfile;
+  final Map<String, dynamic>? effectiveFilter;
+  final SessionViewSnapshot? view;
+  final bool emptyConfirmed;
 }
 
 class FigmaResultConversationUpdate {
@@ -6360,6 +6874,7 @@ const double _figmaResultBottomComposerContentGap = 72;
 class _FigmaResultsPageState extends State<FigmaResultsPage> {
   late final TextEditingController _promptController;
   late final ScrollController _scrollController;
+  late final ClientRequestGuard _requestGuard;
   late List<DemoCandidate> _candidates;
   List<DemoCandidate> _displayedCandidates = const [];
   final Set<String> _revealedCandidateIds = <String>{};
@@ -6383,17 +6898,42 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   bool _isListening = false;
   bool _isPicking = false;
   DemoCandidate? _activeDetailCandidate;
+  DetailSelectionAnchor? _activeDetailAnchor;
   Rect? _activeDetailOriginRect;
   ui.Image? _activeDetailFrontSnapshot;
   bool _activeDetailShowsTrendOutfit = false;
+  _PendingCandidateRefresh? _pendingUpdatedResults;
   late RecognitionImageSelection _subjectSelection;
   FigmaResultSearchStage _searchStage = FigmaResultSearchStage.searching;
   BackendProductProfile? _productProfile;
+  Map<String, dynamic> _effectiveFilter = const <String, dynamic>{};
+  FrozenTurnOperation? _pendingRetryOperation;
+  String? _staleConflictNotice;
+  String? _retryableErrorNotice;
+  bool _refineRetryAvailable = false;
+  bool _emptyRefineConfirmed = false;
+  int? _activeRefineGeneration;
+  int? _activeRemoteSubmitGeneration;
   ProductSearchPipelineMode _searchPipelineMode =
       ProductSearchPipelineMode.lightTagAnnFusion;
   String? _remoteFailureMessage;
   int _searchRunId = 0;
   int _gridVersion = 0;
+
+  RequirementSubmitter get _submitter =>
+      widget.submitter ?? requirementSubmitter;
+  SessionViewSnapshot? get _sessionView => _requestGuard.currentView;
+
+  String _cropSignature(RecognitionImageSelection selection) {
+    return '${selection.left.toStringAsFixed(4)},'
+        '${selection.top.toStringAsFixed(4)},'
+        '${selection.width.toStringAsFixed(4)},'
+        '${selection.height.toStringAsFixed(4)}';
+  }
+
+  void _notifyViewChanged() {
+    widget.onViewChanged?.call(_sessionView);
+  }
 
   @override
   void initState() {
@@ -6403,9 +6943,20 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     _sessionId = widget.remoteSessionId ?? _sessionId;
     _subjectSelection =
         widget.initialSubjectSelection ?? _defaultFigmaSubjectSelection;
-    _searchPipelineMode = requirementSubmitter.searchPipelineMode;
+    _requestGuard = ClientRequestGuard(
+      sessionId: _sessionId,
+      initialView: widget.initialView,
+      cropSignature: _cropSignature(_subjectSelection),
+    );
+    _effectiveFilter = widget.initialEffectiveFilter != null
+        ? Map<String, dynamic>.from(widget.initialEffectiveFilter!)
+        : const <String, dynamic>{};
+    _productProfile = widget.initialProductProfile;
+    _searchPipelineMode = _submitter.searchPipelineMode;
     sessionShoppingCartStore.addListener(_handleCartStoreChanged);
-    unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
+    if (widget.submitter == null) {
+      unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _syncShortlistFromCart();
@@ -6421,11 +6972,21 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         !_waitingForRemote &&
         !widget.playInitialRevealAnimation) {
       _showCandidatesImmediately(_candidates, resetKeys: true);
+      widget.timingTracker?.mark('first_display');
     }
     if (!_sessionId.startsWith('LOCAL-') && _candidates.isNotEmpty) {
       unawaited(_loadBackendSuggestions());
     }
     _loadPendingRemoteSession();
+    if (widget.pendingRemoteSession == null &&
+        !_sessionId.startsWith('LOCAL-') &&
+        (widget.initialDetailedProfileStatus == 'pending' ||
+            widget.initialDetailedProfileStatus == 'running')) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_pollForDetailedProfileAndRefresh());
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_candidates.isNotEmpty && !widget.playInitialRevealAnimation) {
@@ -6439,6 +7000,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
 
   @override
   void dispose() {
+    _requestGuard.beginAction();
     sessionShoppingCartStore.removeListener(_handleCartStoreChanged);
     _activeDetailFrontSnapshot?.dispose();
     _clearCandidateDetailCaches();
@@ -6451,13 +7013,15 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   Future<void> _loadPendingRemoteSession() async {
     final pending = widget.pendingRemoteSession;
     if (pending == null) return;
+    final originGeneration = _requestGuard.generation;
     final remote = await pending;
+    if (!mounted || originGeneration != _requestGuard.generation) return;
     final remoteCandidates = remote?.candidates ?? const <DemoCandidate>[];
     final shouldAutoRefine = remote != null &&
         (remote.detailedProfileStatus == 'pending' ||
             remote.detailedProfileStatus == 'running');
     if (remote == null) {
-      final failureMessage = requirementSubmitter.lastFailureMessage;
+      final failureMessage = _submitter.lastFailureMessage;
       widget.onConversationUpdate?.call(
         FigmaResultConversationUpdate(
           assistantMessage: failureMessage,
@@ -6479,12 +7043,21 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         ),
       );
     }
-    if (!mounted) return;
+    if (!mounted || originGeneration != _requestGuard.generation) return;
     setState(() {
       _waitingForRemote = false;
       if (remote != null) {
         _remoteFailureMessage = null;
         _sessionId = remote.sessionId;
+        _requestGuard.acceptView(
+          remote.view,
+          sessionId: remote.sessionId,
+          cropSignature: _cropSignature(_subjectSelection),
+          allowSameSessionReset: true,
+        );
+        if (remote.effectiveFilter.isNotEmpty) {
+          _effectiveFilter = Map<String, dynamic>.from(remote.effectiveFilter);
+        }
         _nextCursor = remote.nextCursor;
         _hasMoreCandidates = remote.hasMore;
         _productProfile = remote.productProfile ?? _productProfile;
@@ -6498,13 +7071,17 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           _hasMoreCandidates = false;
         }
       } else {
-        _remoteFailureMessage = requirementSubmitter.lastFailureMessage;
+        _remoteFailureMessage = _submitter.lastFailureMessage;
         _hasMoreCandidates = false;
         _searchStage = FigmaResultSearchStage.complete;
       }
     });
+    _notifyViewChanged();
     if (remote != null) {
-      unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
+      widget.timingTracker?.mark('first_display');
+      if (widget.submitter == null) {
+        unawaited(sessionShoppingCartStore.refreshSession(_sessionId));
+      }
       unawaited(_loadBackendSuggestions());
     }
     if (remoteCandidates.isNotEmpty) {
@@ -6520,7 +7097,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     if (remote == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(requirementSubmitter.lastFailureMessage),
+          content: Text(_submitter.lastFailureMessage),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 3),
         ),
@@ -6538,9 +7115,12 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _sessionId.startsWith('LOCAL-')) {
       return;
     }
+    final token = _requestGuard.snapshotToken();
     final hasVisibleCandidates = _displayedCandidates.isNotEmpty;
     setState(() {
       _refiningCandidates = true;
+      _activeRefineGeneration = token.generation;
+      _refineRetryAvailable = false;
       if (!hasVisibleCandidates) {
         _waitingForRemote = true;
         _searchStage = FigmaResultSearchStage.searching;
@@ -6552,40 +7132,248 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     });
 
     RemoteRefineResult? readyResult;
-    for (var attempt = 0; attempt < 20 && mounted; attempt += 1) {
-      final result = await requirementSubmitter.refineCandidates(
-        sessionId: _sessionId,
-      );
-      if (result?.isReady == true) {
-        readyResult = result;
-        break;
+    var sawFailureOrTimeout = false;
+    var needsResync = false;
+    try {
+      final maxAttempts = max(1, widget.maxRefinePollAttempts);
+      for (var attempt = 0; attempt < maxAttempts; attempt += 1) {
+        final preDecision = _requestGuard.checkTokenStillValid(
+          token: token,
+          mounted: mounted,
+        );
+        if (preDecision != RefineAcceptanceDecision.accept) {
+          widget.onRefineDecision?.call(preDecision);
+          return;
+        }
+        final result = await _submitter.refineCandidates(
+          sessionId: token.sessionId,
+          expectedView: token.originView,
+          guard: _requestGuard,
+          token: token,
+          isMounted: () => mounted,
+        );
+        final postDecision = _requestGuard.checkTokenStillValid(
+          token: token,
+          mounted: mounted,
+        );
+        if (postDecision != RefineAcceptanceDecision.accept) {
+          widget.onRefineDecision?.call(postDecision);
+          return;
+        }
+        if (result == null) {
+          sawFailureOrTimeout = true;
+          break;
+        }
+        widget.onRefineDecision?.call(result.acceptanceDecision);
+        if (result.discardedDueToViewMismatch) {
+          needsResync = true;
+          break;
+        }
+        if (result.isReady && result.isAccepted) {
+          readyResult = result;
+          break;
+        }
+        if (result.isFailed) {
+          sawFailureOrTimeout = true;
+          break;
+        }
+        if (attempt + 1 >= maxAttempts) {
+          sawFailureOrTimeout = true;
+          break;
+        }
+        await Future<void>.delayed(widget.refinePollInterval);
       }
-      if (result?.isFailed == true) break;
-      await Future<void>.delayed(const Duration(seconds: 2));
+    } finally {
+      if (mounted && _activeRefineGeneration == token.generation) {
+        setState(() {
+          _refiningCandidates = false;
+          _activeRefineGeneration = null;
+          if (!hasVisibleCandidates && _activeRemoteSubmitGeneration == null) {
+            _waitingForRemote = false;
+            _searchStage = FigmaResultSearchStage.complete;
+          }
+          if (sawFailureOrTimeout) {
+            _refineRetryAvailable = true;
+          }
+        });
+      }
     }
-    if (!mounted) return;
+
+    if (needsResync) {
+      await _resyncConsistentSession(triggerReason: 'refine_view_mismatch');
+      return;
+    }
+    if (readyResult == null) return;
+    _applyAcceptedRefineResult(
+      token: token,
+      result: readyResult,
+      hasVisibleCandidates: hasVisibleCandidates,
+    );
+  }
+
+  void _applyAcceptedRefineResult({
+    required ClientRequestToken token,
+    required RemoteRefineResult result,
+    required bool hasVisibleCandidates,
+  }) {
+    final decision = _requestGuard.checkTokenStillValid(
+      token: token,
+      mounted: mounted,
+    );
+    if (decision != RefineAcceptanceDecision.accept) {
+      widget.onRefineDecision?.call(decision);
+      return;
+    }
+
+    widget.timingTracker?.recordSince(
+      startKey: 'first_display',
+      stage: 'first_display_to_refined',
+      sessionId: token.sessionId,
+      snapshotId: result.view?.candidateSnapshotId ?? result.candidateSnapshotId,
+    );
+
+    if (_activeDetailCandidate != null) {
+      setState(() {
+        _requestGuard.acceptView(result.view);
+        _pendingUpdatedResults = _PendingCandidateRefresh(
+          candidates: result.candidates,
+          nextCursor: result.nextCursor,
+          hasMore: result.hasMore,
+          productProfile: result.productProfile,
+          view: result.view,
+          emptyConfirmed: result.candidates.isEmpty,
+        );
+        _refineRetryAvailable = false;
+      });
+      _notifyViewChanged();
+      return;
+    }
 
     setState(() {
-      _refiningCandidates = false;
-      if (!hasVisibleCandidates) {
-        _waitingForRemote = false;
-      }
+      _requestGuard.acceptView(result.view);
+      _refineRetryAvailable = false;
       _searchStage = FigmaResultSearchStage.complete;
-      if (readyResult != null) {
-        _productProfile = readyResult.productProfile ?? _productProfile;
-        _nextCursor = readyResult.nextCursor;
-        _hasMoreCandidates = readyResult.hasMore;
-        if (readyResult.candidates.isNotEmpty) {
-          _candidates = readyResult.candidates;
-          _showCandidatesImmediately(readyResult.candidates, resetKeys: true);
-        } else if (!hasVisibleCandidates) {
-          _displayedCandidates = const [];
-          _revealedCandidateIds.clear();
-        }
+      _productProfile = result.productProfile ?? _productProfile;
+      if (result.candidates.isEmpty) {
+        _candidates = const [];
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+        _nextCursor = null;
+        _hasMoreCandidates = false;
+        _emptyRefineConfirmed = true;
+        _gridVersion += 1;
+      } else {
+        _emptyRefineConfirmed = false;
+        _nextCursor = result.nextCursor;
+        _hasMoreCandidates = result.hasMore;
+        _candidates = result.candidates;
+        _showCandidatesImmediately(result.candidates, resetKeys: true);
       }
     });
-    if (readyResult == null) return;
-    if (readyResult.candidates.isNotEmpty) {
+    _notifyViewChanged();
+    if (result.candidates.isNotEmpty) {
+      _retainShortlistForCandidates();
+    }
+    unawaited(_loadBackendSuggestions());
+  }
+
+  void _applyPendingUpdatedResults() {
+    final pending = _pendingUpdatedResults;
+    if (pending == null || !mounted) return;
+    _clearActiveDetail();
+    setState(() {
+      _pendingUpdatedResults = null;
+      if (pending.view != null) {
+        _requestGuard.acceptView(pending.view);
+      }
+      if (pending.productProfile != null) {
+        _productProfile = pending.productProfile;
+      }
+      if (pending.effectiveFilter != null &&
+          pending.effectiveFilter!.isNotEmpty) {
+        _effectiveFilter = Map<String, dynamic>.from(pending.effectiveFilter!);
+      }
+      if (pending.candidates.isEmpty) {
+        _candidates = const [];
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+        _nextCursor = null;
+        _hasMoreCandidates = false;
+        _emptyRefineConfirmed = pending.emptyConfirmed;
+        _gridVersion += 1;
+      } else {
+        _emptyRefineConfirmed = false;
+        _nextCursor = pending.nextCursor;
+        _hasMoreCandidates = pending.hasMore;
+        _candidates = pending.candidates;
+        _showCandidatesImmediately(pending.candidates, resetKeys: true);
+      }
+    });
+    _notifyViewChanged();
+    if (pending.candidates.isNotEmpty) {
+      _retainShortlistForCandidates();
+    }
+    unawaited(_loadBackendSuggestions());
+  }
+
+  Future<void> _resyncConsistentSession({required String triggerReason}) async {
+    if (_sessionId.startsWith('LOCAL-')) return;
+    final token = _requestGuard.beginAction();
+    final synced = await _submitter.syncConsistentSession(token.sessionId);
+    if (!mounted ||
+        token.generation != _requestGuard.generation ||
+        synced == null) {
+      return;
+    }
+    if (_activeDetailCandidate != null) {
+      setState(() {
+        _requestGuard.acceptView(
+          synced.view,
+          sessionId: synced.sessionId,
+          allowSameSessionReset: true,
+        );
+        _pendingUpdatedResults = _PendingCandidateRefresh(
+          candidates: synced.candidates,
+          nextCursor: synced.nextCursor,
+          hasMore: synced.hasMore,
+          productProfile: synced.productProfile,
+          effectiveFilter: synced.effectiveFilter,
+          view: synced.view,
+          emptyConfirmed: synced.candidates.isEmpty,
+        );
+      });
+      _notifyViewChanged();
+      return;
+    }
+    setState(() {
+      _requestGuard.acceptView(
+        synced.view,
+        sessionId: synced.sessionId,
+        allowSameSessionReset: true,
+      );
+      _searchPipelineMode = synced.searchPipelineMode;
+      _productProfile = synced.productProfile ?? _productProfile;
+      if (synced.effectiveFilter.isNotEmpty) {
+        _effectiveFilter = Map<String, dynamic>.from(synced.effectiveFilter);
+      }
+      _nextCursor = synced.nextCursor;
+      _hasMoreCandidates = synced.hasMore;
+      _emptyRefineConfirmed =
+          synced.candidates.isEmpty && triggerReason == 'refine_view_mismatch';
+      _candidates = synced.candidates;
+      if (synced.candidates.isEmpty) {
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+        _nextCursor = null;
+        _hasMoreCandidates = false;
+        _searchStage = FigmaResultSearchStage.complete;
+        _gridVersion += 1;
+      } else {
+        _showCandidatesImmediately(synced.candidates, resetKeys: true);
+      }
+    });
+    _notifyViewChanged();
+    if (synced.candidates.isNotEmpty) {
       _retainShortlistForCandidates();
     }
     unawaited(_loadBackendSuggestions());
@@ -6610,16 +7398,27 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _sessionId.startsWith('LOCAL-')) {
       return;
     }
+    final token = _requestGuard.snapshotToken();
     setState(() {
       _loadingMoreCandidates = true;
       _searchStage = FigmaResultSearchStage.loadingMore;
     });
-    final page = await requirementSubmitter.fetchMoreCandidates(
-      sessionId: _sessionId,
+    final page = await _submitter.fetchMoreCandidates(
+      sessionId: token.sessionId,
       cursor: _nextCursor,
       limit: 30,
     );
-    if (!mounted) return;
+    if (!mounted ||
+        _requestGuard.checkTokenStillValid(token: token, mounted: mounted) !=
+            RefineAcceptanceDecision.accept) {
+      if (mounted && _requestGuard.generation == token.generation) {
+        setState(() {
+          _loadingMoreCandidates = false;
+          _searchStage = FigmaResultSearchStage.complete;
+        });
+      }
+      return;
+    }
     if (page == null) {
       setState(() {
         _loadingMoreCandidates = false;
@@ -6651,29 +7450,61 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _sessionId.startsWith('LOCAL-')) {
       return;
     }
+    final originView = _sessionView;
+    final nextCropSig = _cropSignature(selection);
+    final token = _requestGuard.beginAction(nextCropSignature: nextCropSig);
 
     setState(() {
       _subjectSelection = selection;
       _adjustingSubject = true;
       _waitingForRemote = true;
+      _activeRemoteSubmitGeneration = token.generation;
+      _pendingRetryOperation = null;
+      _staleConflictNotice = null;
+      _retryableErrorNotice = null;
+      _emptyRefineConfirmed = false;
       _searchStage = FigmaResultSearchStage.searching;
     });
-    final page = await requirementSubmitter.updateSubjectSelection(
-      sessionId: _sessionId,
+    final page = await _submitter.updateSubjectSelection(
+      sessionId: token.sessionId,
       selection: selection,
+      expectedView: originView,
     );
-    if (!mounted) return;
+    if (!mounted || token.generation != _requestGuard.generation) return;
+    final apiError = _submitter.lastApiException;
+    if (page == null && apiError?.isStaleView == true) {
+      setState(() {
+        _adjustingSubject = false;
+        _waitingForRemote = false;
+        _activeRemoteSubmitGeneration = null;
+        _staleConflictNotice = _submitter.lastFailureMessage;
+        _searchStage = FigmaResultSearchStage.complete;
+      });
+      await _resyncConsistentSession(triggerReason: 'stale_view_crop');
+      return;
+    }
     setState(() {
       _adjustingSubject = false;
       _waitingForRemote = false;
+      _activeRemoteSubmitGeneration = null;
       if (page != null) {
+        _requestGuard.acceptView(page.view, cropSignature: nextCropSig);
+        _productProfile = page.productProfile ?? _productProfile;
+        if (page.effectiveFilter.isNotEmpty) {
+          _effectiveFilter = Map<String, dynamic>.from(page.effectiveFilter);
+        }
         _nextCursor = page.nextCursor;
         _hasMoreCandidates = page.hasMore;
-        if (page.candidates.isNotEmpty) {
-          _candidates = page.candidates;
+        _candidates = page.candidates;
+        if (page.candidates.isEmpty) {
+          _displayedCandidates = const [];
+          _revealedCandidateIds.clear();
+          _nextCursor = null;
+          _hasMoreCandidates = false;
         }
       }
     });
+    _notifyViewChanged();
     if (page != null && page.candidates.isNotEmpty) {
       _retainShortlistForCandidates();
     }
@@ -6685,30 +7516,52 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     unawaited(_loadBackendSuggestions());
   }
 
-  // ignore: unused_element
   Future<void> _refineCandidates() async {
     if (_refiningCandidates ||
         _waitingForRemote ||
         _sessionId.startsWith('LOCAL-')) {
       return;
     }
+    final token = _requestGuard.snapshotToken();
+    final hasVisibleCandidates = _displayedCandidates.isNotEmpty;
     setState(() {
       _refiningCandidates = true;
-      _waitingForRemote = true;
-      _searchStage = FigmaResultSearchStage.searching;
+      _activeRefineGeneration = token.generation;
+      _refineRetryAvailable = false;
+      if (!hasVisibleCandidates) {
+        _waitingForRemote = true;
+        _searchStage = FigmaResultSearchStage.searching;
+      }
     });
 
-    final result = await requirementSubmitter.refineCandidates(
-      sessionId: _sessionId,
+    final result = await _submitter.refineCandidates(
+      sessionId: token.sessionId,
+      expectedView: token.originView,
+      guard: _requestGuard,
+      token: token,
+      isMounted: () => mounted,
     );
-    if (!mounted) return;
-
-    if (result == null) {
+    final postDecision = _requestGuard.checkTokenStillValid(
+      token: token,
+      mounted: mounted,
+    );
+    if (mounted && _activeRefineGeneration == token.generation) {
       setState(() {
         _refiningCandidates = false;
-        _waitingForRemote = false;
-        _searchStage = FigmaResultSearchStage.complete;
+        _activeRefineGeneration = null;
+        if (!hasVisibleCandidates && _activeRemoteSubmitGeneration == null) {
+          _waitingForRemote = false;
+          _searchStage = FigmaResultSearchStage.complete;
+        }
       });
+    }
+    if (postDecision != RefineAcceptanceDecision.accept) {
+      widget.onRefineDecision?.call(postDecision);
+      return;
+    }
+
+    if (result == null) {
+      setState(() => _refineRetryAvailable = true);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('暂时无法进行更精准匹配，请稍后再试。'),
@@ -6718,13 +7571,14 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       );
       return;
     }
+    widget.onRefineDecision?.call(result.acceptanceDecision);
+
+    if (result.discardedDueToViewMismatch) {
+      await _resyncConsistentSession(triggerReason: 'refine_view_mismatch');
+      return;
+    }
 
     if (result.isPending) {
-      setState(() {
-        _refiningCandidates = false;
-        _waitingForRemote = false;
-        _searchStage = FigmaResultSearchStage.complete;
-      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('详细识别还在进行中，稍后再点更精准匹配。'),
@@ -6736,11 +7590,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
 
     if (result.isFailed) {
-      setState(() {
-        _refiningCandidates = false;
-        _waitingForRemote = false;
-        _searchStage = FigmaResultSearchStage.complete;
-      });
+      setState(() => _refineRetryAvailable = true);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('详细识别失败，当前先保留快速匹配结果。'),
@@ -6751,35 +7601,26 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       return;
     }
 
-    setState(() {
-      _refiningCandidates = false;
-      _waitingForRemote = false;
-      _productProfile = result.productProfile ?? _productProfile;
-      _nextCursor = result.nextCursor;
-      _hasMoreCandidates = result.hasMore;
-      _candidates = result.candidates;
-      if (result.candidates.isEmpty) {
-        _displayedCandidates = const [];
-        _revealedCandidateIds.clear();
-      }
-    });
-    if (result.candidates.isNotEmpty) {
-      _retainShortlistForCandidates();
-    }
-    if (result.candidates.isNotEmpty) {
-      await _runCandidateReveal(result.candidates, isMore: false);
-    } else {
-      setState(() => _searchStage = FigmaResultSearchStage.complete);
-    }
-    unawaited(_loadBackendSuggestions());
+    _applyAcceptedRefineResult(
+      token: token,
+      result: result,
+      hasVisibleCandidates: hasVisibleCandidates,
+    );
   }
 
   Future<void> _loadBackendSuggestions() async {
     if (_sessionId.startsWith('LOCAL-')) return;
-    final suggestions = await requirementSubmitter.fetchSessionSuggestions(
-      _sessionId,
+    final originGeneration = _requestGuard.generation;
+    final originSessionId = _sessionId;
+    final suggestions = await _submitter.fetchSessionSuggestions(
+      originSessionId,
     );
-    if (!mounted || suggestions == null) return;
+    if (!mounted ||
+        suggestions == null ||
+        originGeneration != _requestGuard.generation ||
+        originSessionId != _sessionId) {
+      return;
+    }
     setState(() => _backendSuggestion = suggestions);
   }
 
@@ -6807,7 +7648,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
 
   Future<void> _setPipelineMode(ProductSearchPipelineMode mode) async {
     if (_searchPipelineMode == mode || _savingProductProfile) return;
-    requirementSubmitter.searchPipelineMode = mode;
+    _submitter.searchPipelineMode = mode;
     setState(() => _searchPipelineMode = mode);
     final profile = _productProfile;
     if (profile != null && !_sessionId.startsWith('LOCAL-')) {
@@ -6817,25 +7658,42 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
 
   Future<void> _saveProductProfile(BackendProductProfile profile) async {
     if (_savingProductProfile || _sessionId.startsWith('LOCAL-')) return;
+    final originView = _sessionView;
+    final token = _requestGuard.beginAction();
     setState(() {
       _savingProductProfile = true;
       _waitingForRemote = true;
+      _activeRemoteSubmitGeneration = token.generation;
+      _pendingRetryOperation = null;
+      _staleConflictNotice = null;
+      _retryableErrorNotice = null;
+      _emptyRefineConfirmed = false;
       _searchStage = FigmaResultSearchStage.searching;
     });
-    final page = await requirementSubmitter.updateProductProfile(
-      sessionId: _sessionId,
+    final page = await _submitter.updateProductProfile(
+      sessionId: token.sessionId,
       profile: profile,
+      expectedView: originView,
     );
-    if (!mounted) return;
+    if (!mounted || token.generation != _requestGuard.generation) return;
     if (page == null) {
+      final apiError = _submitter.lastApiException;
       setState(() {
         _savingProductProfile = false;
         _waitingForRemote = false;
+        _activeRemoteSubmitGeneration = null;
         _searchStage = FigmaResultSearchStage.complete;
+        if (apiError?.isStaleView == true) {
+          _staleConflictNotice = _submitter.lastFailureMessage;
+        }
       });
+      if (apiError?.isStaleView == true) {
+        await _resyncConsistentSession(triggerReason: 'stale_view_profile');
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(requirementSubmitter.lastFailureMessage),
+          content: Text(_submitter.lastFailureMessage),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 3),
         ),
@@ -6845,14 +7703,24 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _savingProductProfile = false;
       _waitingForRemote = false;
+      _activeRemoteSubmitGeneration = null;
+      _requestGuard.acceptView(page.view);
       _searchPipelineMode = page.searchPipelineMode;
       _productProfile = page.productProfile ?? profile;
+      if (page.effectiveFilter.isNotEmpty) {
+        _effectiveFilter = Map<String, dynamic>.from(page.effectiveFilter);
+      }
       _nextCursor = page.nextCursor;
       _hasMoreCandidates = page.hasMore;
-      if (page.candidates.isNotEmpty) {
-        _candidates = page.candidates;
+      _candidates = page.candidates;
+      if (page.candidates.isEmpty) {
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+        _nextCursor = null;
+        _hasMoreCandidates = false;
       }
     });
+    _notifyViewChanged();
     if (page.candidates.isNotEmpty) {
       _retainShortlistForCandidates();
       await _runCandidateReveal(page.candidates, isMore: false);
@@ -7028,7 +7896,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     }
     if (_searchStage == FigmaResultSearchStage.complete &&
         _displayedCandidates.isEmpty) {
-      return '暂未找到匹配商品';
+      return _emptyRefineConfirmed ? '精排后暂无匹配商品' : '暂未找到匹配商品';
     }
     return switch (_searchStage) {
       FigmaResultSearchStage.searching => '正在按匹配度搜索商品',
@@ -7040,15 +7908,82 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     };
   }
 
+  List<String> get _activeFilterChipLabels {
+    final labels = <String>[];
+    final exclude = _effectiveFilter['platformsExclude'];
+    if (exclude is List) {
+      for (final item in exclude) {
+        final raw = item?.toString().trim() ?? '';
+        if (raw == 'xianyu') {
+          labels.add('排除闲鱼');
+        } else if (raw.isNotEmpty) {
+          labels.add('排除 $raw');
+        }
+      }
+    }
+    final include = _effectiveFilter['platformsInclude'];
+    if (include is List) {
+      for (final item in include) {
+        final raw = item?.toString().trim() ?? '';
+        if (raw.isNotEmpty) labels.add('仅看 $raw');
+      }
+    }
+    final priceMax = _effectiveFilter['priceMax']?.toString().trim() ?? '';
+    if (priceMax.isNotEmpty) labels.add('≤ ¥$priceMax');
+    final priceMin = _effectiveFilter['priceMin']?.toString().trim() ?? '';
+    if (priceMin.isNotEmpty) labels.add('≥ ¥$priceMin');
+    final brand = _effectiveFilter['brand']?.toString().trim() ?? '';
+    final brandsInclude = _effectiveFilter['brandsInclude'];
+    if (brandsInclude is List && brandsInclude.isNotEmpty) {
+      for (final item in brandsInclude) {
+        final b = item?.toString().trim() ?? '';
+        if (b.isNotEmpty) labels.add('品牌: $b');
+      }
+    } else if (brand.isNotEmpty) {
+      labels.add('品牌: $brand');
+    }
+    if (_effectiveFilter['stockOnly'] == true) labels.add('仅看有货');
+    return labels;
+  }
+
   bool get _resultStatusBusy => _searchStage != FigmaResultSearchStage.complete;
 
-  Future<void> _submitPrompt([String? quickPrompt]) async {
-    if (_waitingForRemote || _refiningCandidates || _loadingMoreCandidates) {
+  Future<void> _retryPendingTurn() async {
+    final pending = _pendingRetryOperation;
+    if (pending == null || _waitingForRemote) return;
+    await _submitPrompt(pending.message, pending);
+  }
+
+  Future<void> _submitPrompt([
+    String? quickPrompt,
+    FrozenTurnOperation? retryOperation,
+  ]) async {
+    if (_waitingForRemote || _loadingMoreCandidates) {
       return;
     }
     final prompt = (quickPrompt ?? _promptController.text).trim();
     if (prompt.isEmpty) return;
     FocusScope.of(context).unfocus();
+
+    final FrozenTurnOperation operation;
+    if (retryOperation != null) {
+      operation = retryOperation;
+    } else if (_pendingRetryOperation != null &&
+        _pendingRetryOperation!.matchesDraft(
+          sessionId: _sessionId,
+          message: prompt,
+          currentView: _sessionView,
+        )) {
+      operation = _pendingRetryOperation!;
+    } else {
+      operation = _submitter.freezeTurnOperation(
+        sessionId: _sessionId,
+        message: prompt,
+        expectedView: _sessionView,
+      );
+    }
+
+    final token = _requestGuard.beginAction();
     _collectCardsForShuffle();
     widget.onConversationUpdate?.call(
       FigmaResultConversationUpdate(
@@ -7057,13 +7992,25 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         candidates: _candidates,
       ),
     );
-    setState(() => _waitingForRemote = true);
-    final remote = await requirementSubmitter.submitSessionTurnPage(
-      sessionId: _sessionId,
+    setState(() {
+      _waitingForRemote = true;
+      _activeRemoteSubmitGeneration = token.generation;
+      _staleConflictNotice = null;
+      _retryableErrorNotice = null;
+    });
+    final remote = await _submitter.submitSessionTurnPage(
+      sessionId: token.sessionId,
       text: prompt,
+      frozenOperation: operation,
     );
+    if (!mounted || token.generation != _requestGuard.generation) return;
+
     if (remote == null) {
-      final failureMessage = requirementSubmitter.lastFailureMessage;
+      final failureMessage = _submitter.lastFailureMessage;
+      final apiError = _submitter.lastApiException;
+      final isStaleView = apiError?.isStaleView == true;
+      final isOperationReused = apiError?.isOperationIdReused == true;
+      final isRetryable = _submitter.lastFailureIsRetryable;
       widget.onConversationUpdate?.call(
         FigmaResultConversationUpdate(
           assistantMessage: failureMessage,
@@ -7071,12 +8018,35 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           candidates: _candidates,
         ),
       );
-      if (!mounted) return;
       setState(() {
         _waitingForRemote = false;
-        _promptController.clear();
+        _activeRemoteSubmitGeneration = null;
+        if (isStaleView) {
+          _pendingRetryOperation = null;
+          _staleConflictNotice = failureMessage;
+          if (_promptController.text.trim().isEmpty) {
+            _promptController.text = prompt;
+          }
+        } else if (isOperationReused) {
+          _pendingRetryOperation = null;
+          _retryableErrorNotice = null;
+          _staleConflictNotice = failureMessage;
+        } else if (isRetryable) {
+          _pendingRetryOperation = operation;
+          _retryableErrorNotice = failureMessage;
+          if (_promptController.text.trim().isEmpty) {
+            _promptController.text = prompt;
+          }
+        } else {
+          _pendingRetryOperation = null;
+          _promptController.clear();
+        }
       });
       _restoreDisplayedCardsAfterNoChange();
+      if (isStaleView) {
+        await _resyncConsistentSession(triggerReason: 'stale_view_turn');
+      }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(failureMessage),
@@ -7086,12 +8056,27 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       );
       return;
     }
+
+    if (!_requestGuard.canAcceptTurnResponse(
+      token: token,
+      mounted: mounted,
+      responseView: remote.view,
+      replayed: remote.replayed,
+    )) {
+      setState(() {
+        _waitingForRemote = false;
+        _activeRemoteSubmitGeneration = null;
+      });
+      _restoreDisplayedCardsAfterNoChange();
+      return;
+    }
+
     final assistantMessage = remote.assistantMessage?.trim();
     final resolvedAssistantMessage =
         assistantMessage != null && assistantMessage.isNotEmpty
             ? assistantMessage
             : remote.stateChangingTurn && remote.candidates.isEmpty
-                ? '没有找到符合这次条件的商品，我先保留当前候选结果。'
+                ? '当前筛选条件下没有找到匹配商品。'
                 : remote.stateChangingTurn && remote.candidates.isNotEmpty
                     ? '已按您的新要求更新为 ${remote.candidates.length} 个候选商品。'
                     : null;
@@ -7104,11 +8089,20 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         stateChangingTurn: remote.stateChangingTurn,
       ),
     );
-    if (!mounted) return;
+    if (!mounted || token.generation != _requestGuard.generation) return;
     setState(() {
       _waitingForRemote = false;
+      _activeRemoteSubmitGeneration = null;
+      _pendingRetryOperation = null;
+      _staleConflictNotice = null;
+      _retryableErrorNotice = null;
       _promptController.clear();
+      _requestGuard.acceptView(remote.view);
+      if (remote.effectiveFilter.isNotEmpty) {
+        _effectiveFilter = Map<String, dynamic>.from(remote.effectiveFilter);
+      }
     });
+    _notifyViewChanged();
     if (resolvedAssistantMessage != null &&
         resolvedAssistantMessage.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -7124,20 +8118,41 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       unawaited(_loadBackendSuggestions());
       return;
     }
+    if (_activeDetailCandidate != null) {
+      setState(() {
+        _pendingUpdatedResults = _PendingCandidateRefresh(
+          candidates: remote.candidates,
+          nextCursor: remote.nextCursor,
+          hasMore: remote.hasMore,
+          effectiveFilter: remote.effectiveFilter,
+          view: remote.view,
+          emptyConfirmed: remote.candidates.isEmpty,
+        );
+      });
+      _restoreDisplayedCardsAfterNoChange();
+      return;
+    }
     setState(() {
-      _nextCursor = remote.nextCursor;
-      _hasMoreCandidates = remote.hasMore;
-      if (remote.candidates.isNotEmpty) {
-        _candidates = remote.candidates;
+      _nextCursor = remote.candidates.isEmpty ? null : remote.nextCursor;
+      _hasMoreCandidates = remote.candidates.isEmpty ? false : remote.hasMore;
+      _emptyRefineConfirmed = false;
+      _candidates = remote.candidates;
+      if (remote.candidates.isEmpty) {
+        _displayedCandidates = const [];
+        _revealedCandidateIds.clear();
+        _searchStage = FigmaResultSearchStage.complete;
+        _gridVersion += 1;
       }
     });
     if (remote.candidates.isNotEmpty) {
       _retainShortlistForCandidates();
-    }
-    if (remote.candidates.isNotEmpty) {
-      unawaited(_runCandidateReveal(remote.candidates, isMore: false));
-    } else {
-      _restoreDisplayedCardsAfterNoChange();
+      if (widget.playInitialRevealAnimation) {
+        unawaited(_runCandidateReveal(remote.candidates, isMore: false));
+      } else {
+        setState(() {
+          _showCandidatesImmediately(remote.candidates, resetKeys: true);
+        });
+      }
     }
     unawaited(_loadBackendSuggestions());
   }
@@ -7277,7 +8292,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       sourceFile,
     );
     final imageFile = compressedImage.file;
-    final pendingRemoteSession = requirementSubmitter.createSessionFromImage(
+    final pendingRemoteSession = _submitter.createSessionFromImage(
       imageFile: imageFile,
       source: source,
       selection: selection,
@@ -7301,6 +8316,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
             initialSubjectSelection: selection,
             pendingRemoteSession: pendingRemoteSession,
             onConversationUpdate: widget.onConversationUpdate,
+            submitter: widget.submitter,
           ),
         ),
       ),
@@ -7315,6 +8331,11 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   }) async {
     setState(() {
       _activeDetailCandidate = candidate;
+      _activeDetailAnchor = DetailSelectionAnchor(
+        sessionId: _sessionId,
+        candidateItemId: candidate.candidateItemId,
+        sourceSnapshotId: _sessionView?.candidateSnapshotId,
+      );
       _activeDetailOriginRect = originRect;
       _activeDetailFrontSnapshot = frontSnapshot;
       _activeDetailShowsTrendOutfit = showTrendOutfit;
@@ -7326,6 +8347,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     final frontSnapshot = _activeDetailFrontSnapshot;
     setState(() {
       _activeDetailCandidate = null;
+      _activeDetailAnchor = null;
       _activeDetailOriginRect = null;
       _activeDetailFrontSnapshot = null;
       _activeDetailShowsTrendOutfit = false;
@@ -7396,7 +8418,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     unawaited(() async {
       try {
         final payload =
-            await requirementSubmitter.fetchCandidateDetail(candidateId);
+            await _submitter.fetchCandidateDetail(candidateId);
         if (!mounted || payload == null || sessionId != _sessionId) return;
         final detailData = FigmaProductDetailData.from(
           candidate: candidate,
@@ -7588,6 +8610,175 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                           isBusy: _resultStatusBusy,
                         ),
                       ),
+                      if (_activeFilterChipLabels.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Wrap(
+                            key: const ValueKey('effective-filter-chips'),
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final label in _activeFilterChipLabels)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _SoftCommerceTheme.surface,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: const Color(0xFFE0E0E0),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    style: const TextStyle(
+                                      color: _SoftCommerceTheme.ink,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (_staleConflictNotice != null) ...[
+                        const SizedBox(height: 10),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Container(
+                            key: const ValueKey('stale-view-banner'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFF6E5),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: const Color(0xFFF2C97D),
+                              ),
+                            ),
+                            child: Text(
+                              _staleConflictNotice!,
+                              style: const TextStyle(
+                                color: Color(0xFF7A4E00),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_retryableErrorNotice != null &&
+                          _pendingRetryOperation != null) ...[
+                        const SizedBox(height: 10),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Container(
+                            key: const ValueKey('retry-turn-banner'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFF1F0),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: const Color(0xFFFFCCC7),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _retryableErrorNotice!,
+                                    style: const TextStyle(
+                                      color: Color(0xFF8C1D18),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  key: const ValueKey('retry-turn-button'),
+                                  onPressed: _waitingForRemote
+                                      ? null
+                                      : () => unawaited(_retryPendingTurn()),
+                                  child: const Text('重试'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_refineRetryAvailable &&
+                          !_refiningCandidates &&
+                          !_sessionId.startsWith('LOCAL-')) ...[
+                        const SizedBox(height: 10),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton(
+                              key: const ValueKey('retry-refine-button'),
+                              onPressed: () => unawaited(_refineCandidates()),
+                              child: const Text('重新精排'),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_pendingUpdatedResults != null &&
+                          _activeDetailCandidate == null) ...[
+                        const SizedBox(height: 10),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Container(
+                            key: const ValueKey(
+                              'pending-updated-results-banner',
+                            ),
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEEF6FF),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: const Color(0xFF91C2FF),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    '有新的精排结果已就绪',
+                                    style: TextStyle(
+                                      color: Color(0xFF174EA6),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  key: const ValueKey(
+                                    'pending-updated-results-button',
+                                  ),
+                                  onPressed: _applyPendingUpdatedResults,
+                                  child: const Text('查看更新结果'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       if (_backendSuggestion?.actions.isNotEmpty == true) ...[
                         const SizedBox(height: 14),
                         Padding(
@@ -7801,6 +8992,52 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
               frontSnapshot: _activeDetailFrontSnapshot,
               showTrendOutfit: _activeDetailShowsTrendOutfit,
               onClose: _clearActiveDetail,
+            ),
+          if (_activeDetailCandidate != null && _pendingUpdatedResults != null)
+            Positioned(
+              left: 20,
+              right: 20,
+              top: MediaQuery.of(context).padding.top + 12,
+              child: Material(
+                color: const Color(0xFF111827),
+                borderRadius: BorderRadius.circular(999),
+                elevation: 6,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    key: const ValueKey('detail-pending-update-banner'),
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '结果已更新（当前保留所选商品 ${_activeDetailAnchor?.candidateItemId ?? _activeDetailCandidate!.candidateItemId}）',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        key: const ValueKey('pending-updated-results-button'),
+                        onPressed: _applyPendingUpdatedResults,
+                        child: const Text(
+                          '查看更新结果',
+                          style: TextStyle(
+                            color: Color(0xFF8BFFD9),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
         ],
       ),
