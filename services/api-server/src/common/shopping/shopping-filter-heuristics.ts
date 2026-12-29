@@ -1,4 +1,16 @@
-import { extractPlatformFilterPatch } from "../platforms/platform-normalization";
+import {
+  extractMentionedPlatforms,
+  extractPlatformFilterPatch,
+} from "../platforms/platform-normalization";
+
+export function isExplicitSecondHandExclusion(message: string): boolean {
+  const hasExplicitSecondHandOrBrandNew =
+    /二手|旧货|闲置|转卖|全新|一手|只要.{0,3}新品|仅看.{0,3}新品|used|pre[-\s]?owned|second[-\s]?hand/iu.test(
+      message,
+    );
+  const mentionsXianyu = extractMentionedPlatforms(message).includes("xianyu");
+  return hasExplicitSecondHandOrBrandNew || mentionsXianyu;
+}
 
 export function extractShoppingFilterPatch(message: string): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
@@ -11,7 +23,22 @@ export function extractShoppingFilterPatch(message: string): Record<string, unkn
   const sortRule = extractSortRule(message);
   if (sortRule) patch.sortRule = sortRule;
   if (extractFlagshipShop(message)) patch.shopType = "flagship";
-  Object.assign(patch, extractPlatformFilterPatch(message));
+  const platformPatch = extractPlatformFilterPatch(message);
+  if (
+    Array.isArray(platformPatch.platformsExclude) &&
+    platformPatch.platformsExclude.includes("xianyu") &&
+    !isExplicitSecondHandExclusion(message)
+  ) {
+    const filteredExclude = platformPatch.platformsExclude.filter(
+      (platform) => platform !== "xianyu",
+    );
+    if (filteredExclude.length > 0) {
+      platformPatch.platformsExclude = filteredExclude;
+    } else {
+      delete platformPatch.platformsExclude;
+    }
+  }
+  Object.assign(patch, platformPatch);
 
   const brand = extractBrand(message);
   if (brand) patch.brand = brand;

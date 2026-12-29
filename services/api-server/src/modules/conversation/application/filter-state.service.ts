@@ -299,6 +299,7 @@ export class FilterStateService {
       state.brand = null;
       state.brandsInclude = [];
       state.brandsExclude = [];
+      state.preferences = { ...state.preferences, brands: [] };
       return;
     }
     if (field === 'color') {

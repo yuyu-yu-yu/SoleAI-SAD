@@ -8,13 +8,18 @@ import {
 } from "../../../adapters/model/model-adapter.interface";
 import {
   displayPlatformLabel,
+  extractMentionedPlatforms,
+  normalizePlatformKey,
 } from "../../../common/platforms/platform-normalization";
 import {
   getProductCategoryDefinition,
   normalizeProductCategory,
   normalizeProductCategoryOrNull,
 } from "../../../common/catalog/product-categories";
-import { extractShoppingFilterPatch } from "../../../common/shopping/shopping-filter-heuristics";
+import {
+  extractShoppingFilterPatch,
+  isExplicitSecondHandExclusion,
+} from "../../../common/shopping/shopping-filter-heuristics";
 import { analyzeShoppingLanguage } from "../../../common/shopping/shopping-language-analyzer";
 import { ConversationIntentAdapter } from "./conversation-intent-adapter.interface";
 
@@ -105,7 +110,10 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       };
     }
 
-    if (/销量|新品|最新/iu.test(analysis.correctedText) && /排序|优先|先看|按/iu.test(analysis.correctedText)) {
+    if (
+      /销量|新品|新款|上新|最新/iu.test(analysis.correctedText) &&
+      /排序|优先|先看|按/iu.test(analysis.correctedText)
+    ) {
       return {
         intent: "ask_clarification",
         filterPatch: {},
@@ -293,7 +301,18 @@ export class StandardConversationIntentAdapterService implements ConversationInt
   ): ConversationTurnParseResult {
     const message = input.latestUserMessage;
     const intent = this.toIntent(parsed.intent);
-    const filterPatch = this.toRecord(parsed.filterPatch);
+    const rawFilterPatch = this.toRecord(parsed.filterPatch);
+    const guarded = this.sanitizeModelFilterPatch(message, rawFilterPatch);
+    const filterPatch = guarded.filterPatch;
+    const mergedRejected = [
+      ...(parsed.rejectedOperations ?? []),
+      ...guarded.rejectedOperations,
+    ];
+    const parsedGuarded: ConversationTurnParseResult = {
+      ...parsed,
+      filterPatch,
+      rejectedOperations: mergedRejected,
+    };
     const localPatch = this.extractFilterPatch(message);
     const hasPatch = Object.keys(filterPatch).length > 0;
     const hasLocalPatch = Object.keys(localPatch).length > 0;
@@ -305,14 +324,32 @@ export class StandardConversationIntentAdapterService implements ConversationInt
       productSearchRequest ||
       (!this.isQuestionLike(message) && hasLocalPatch);
 
+    if (
+      guarded.rejectedOperations.length > 0 &&
+      !hasPatch &&
+      !hasLocalPatch &&
+      (parsedGuarded.filterRemove ?? []).length === 0
+    ) {
+      return {
+        ...parsedGuarded,
+        intent: "ask_clarification",
+        filterPatch: {},
+        filterRemove: [],
+        shouldResetPreviousFilters: false,
+        assistantMessage:
+          guarded.rejectedOperations[0].message ||
+          "当前请求缺少明确的筛选依据，请确认是否要排除平台或调整筛选条件。",
+      };
+    }
+
     if (this.isResetRequest(message)) {
       return {
-        ...parsed,
+        ...parsedGuarded,
         intent: "reset_filter",
         shouldResetPreviousFilters: true,
         filterPatch: hasPatch ? filterPatch : localPatch,
         assistantMessage:
-          this.toOptionalAssistantMessage(parsed.assistantMessage) ??
+          this.toOptionalAssistantMessage(parsedGuarded.assistantMessage) ??
           this.buildFallbackAssistantMessage(
             hasPatch ? filterPatch : localPatch,
           ),
@@ -327,11 +364,11 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     ) {
       const patch = hasPatch ? filterPatch : localPatch;
       return {
-        ...parsed,
+        ...parsedGuarded,
         intent: "refine_filter",
         filterPatch: patch,
         assistantMessage:
-          this.toOptionalAssistantMessage(parsed.assistantMessage) ??
+          this.toOptionalAssistantMessage(parsedGuarded.assistantMessage) ??
           this.buildFallbackAssistantMessage(patch),
       };
     }
@@ -339,41 +376,117 @@ export class StandardConversationIntentAdapterService implements ConversationInt
     if (FILTER_INTENTS.has(intent)) {
       if (explicitFilterRequest) {
         return {
-          ...parsed,
+          ...parsedGuarded,
           intent,
           filterPatch: hasPatch ? filterPatch : localPatch,
         };
       }
 
       const nonFilterIntent = localIntent ?? "shopping_advice";
-      return this.toNonFilterTurn(parsed, nonFilterIntent, input);
+      return this.toNonFilterTurn(parsedGuarded, nonFilterIntent, input);
     }
 
     if (!FILTER_INTENTS.has(intent) && explicitFilterRequest) {
       const patch = hasPatch ? filterPatch : localPatch;
       return {
-        ...parsed,
+        ...parsedGuarded,
         intent: "refine_filter",
         filterPatch: patch,
         assistantMessage:
-          this.toOptionalAssistantMessage(parsed.assistantMessage) ??
+          this.toOptionalAssistantMessage(parsedGuarded.assistantMessage) ??
           this.buildFallbackAssistantMessage(patch),
       };
     }
 
     if (!FILTER_INTENTS.has(intent)) {
-      return this.toNonFilterTurn(parsed, intent, input);
+      return this.toNonFilterTurn(parsedGuarded, intent, input);
     }
 
     if (!hasPatch && hasLocalPatch) {
       return {
-        ...parsed,
+        ...parsedGuarded,
         intent: "refine_filter",
         filterPatch: localPatch,
       };
     }
 
-    return parsed;
+    return parsedGuarded;
+  }
+
+  /**
+   * Prevents a hallucinated model proposal from silently adding platform
+   * exclusions (e.g., excluding xianyu on "新品优先"/"新款" preferences) when the
+   * user's words never requested excluding that platform or second-hand goods.
+   */
+  private sanitizeModelFilterPatch(
+    message: string,
+    rawPatch: Record<string, unknown>,
+  ): {
+    filterPatch: Record<string, unknown>;
+    rejectedOperations: Array<{
+      field: string;
+      code: string;
+      message: string;
+      value?: unknown;
+    }>;
+  } {
+    const filterPatch: Record<string, unknown> = { ...rawPatch };
+    const rejectedOperations: Array<{
+      field: string;
+      code: string;
+      message: string;
+      value?: unknown;
+    }> = [];
+
+    if (Array.isArray(filterPatch.platformsExclude)) {
+      const mentioned = new Set<string>(extractMentionedPlatforms(message));
+      const explicitSecondHand = isExplicitSecondHandExclusion(message);
+      const allowed: string[] = [];
+      const blocked: string[] = [];
+      for (const item of filterPatch.platformsExclude) {
+        const normalized = normalizePlatformKey(item);
+        if (!normalized) continue;
+        const grounded =
+          mentioned.has(normalized) ||
+          (normalized === "xianyu" && explicitSecondHand);
+        if (grounded) {
+          allowed.push(normalized);
+        } else {
+          blocked.push(normalized);
+        }
+      }
+      if (blocked.length > 0) {
+        rejectedOperations.push({
+          field: "platformsExclude",
+          code: "UNGROUNDED_PLATFORM_EXCLUSION",
+          message:
+            "当前表述未明确要求排除该平台，已保持原有平台范围；如需排除二手平台，请明确说明。",
+          value: blocked,
+        });
+      }
+      if (allowed.length > 0) {
+        filterPatch.platformsExclude = [...new Set(allowed)];
+      } else {
+        delete filterPatch.platformsExclude;
+      }
+    }
+
+    if (
+      typeof filterPatch.sortRule === "string" &&
+      !/^(price_asc|price_desc|relevance_desc|rating_desc|delivery_asc)$/.test(
+        filterPatch.sortRule,
+      )
+    ) {
+      rejectedOperations.push({
+        field: "sortRule",
+        code: "SORT_SIGNAL_UNAVAILABLE",
+        message: "当前商品数据不支持该排序字段，请改用价格、评分、送达速度或匹配度排序。",
+        value: filterPatch.sortRule,
+      });
+      delete filterPatch.sortRule;
+    }
+
+    return { filterPatch, rejectedOperations };
   }
 
   private toNonFilterTurn(
