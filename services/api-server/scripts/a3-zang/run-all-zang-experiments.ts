@@ -94,6 +94,8 @@ async function main() {
           : { explicitConstraintProtected: true }),
       },
       observed: {
+        fallbackToFullVisualScope: r.fallbackToFullVisualScope,
+        initialEmptyQueryResultCount: r.initialEmptyQueryResultCount,
         topKProductIds: r.topKProductIds,
         relevantProductIds: r.relevantProductIds,
         hits: r.hits,
@@ -108,7 +110,10 @@ async function main() {
         includedReasons: r.includedReasons,
         missedRelevantReasons: r.missedRelevantReasons,
       },
-      status: r.hardConstraintViolations === 0 ? 'pass' : 'fail',
+      status: r.hardConstraintViolations === 0 &&
+        (r.runId !== 'C1-023' || (r.initialEmptyQueryResultCount === 0 && r.hits === 2)) &&
+        (r.runId !== 'C1-036' || (r.fallbackToFullVisualScope && r.hits > 0))
+        ? 'pass' : 'fail',
       durationMs: r.durationMs,
     });
   }
@@ -136,23 +141,33 @@ async function main() {
   });
 
   // 2. C2 virtual-clock runs driving real SessionsService branches (12 scenarios)
+  // Fixed expectations established before evaluation. Fail closed on new cases.
+  const schedules: Record<string,[number,number|null,number,string]> = {
+    'C2-001':[5000,41000,43000,'accepted_refined_fusion_list'],
+    'C2-002':[5000,null,31000,'kept_first_usable_screen_after_tag_failed'],
+    'C2-003':[4000,null,4000,'immediate_fusion_no_polling_needed'],
+    'C2-004':[4000,null,4000,'immediate_fusion_no_polling_needed'],
+    'C2-005':[5000,9000,11000,'accepted_refined_fusion_list'],
+    'C2-006':[10000,null,10000,'immediate_fusion_no_polling_needed'],
+    'C2-007':[32000,null,32000,'kept_first_usable_screen_after_tag_failed'],
+    'C2-008':[34000,40000,42000,'accepted_refined_fusion_list'],
+    'C2-009':[5000,null,13000,'abandoned_stale_poll_kept_manual_nike'],
+    'C2-010':[5000,null,11000,'abandoned_stale_poll_kept_new_crop'],
+    'C2-011':[5000,9000,11000,'accepted_confirmed_empty_refined_list'],
+    'C2-012':[5000,null,7000,'kept_first_usable_screen_after_tag_failed'],
+  };
+  if (new Set(c2.scenarios.map(x=>x.runId)).size !== Object.keys(schedules).length ||
+      c2.scenarios.length !== Object.keys(schedules).length) throw Error('C2 case set changed');
   for (const s of c2.scenarios) {
-    const passed =
-      (s.runId === 'C2-001'
-        ? s.virtualTimingMs.serialFirstActionableMs === 44000 &&
-          s.virtualTimingMs.parallelFirstActionableMs === 5000 &&
-          s.virtualTimingMs.firstReadyPollMs === 41000 &&
-          s.virtualTimingMs.refinedOrAbandonMs === 43000
-        : true) &&
-      (s.runId === 'C2-002'
-        ? s.finalTagStatus === 'failed' &&
-          s.virtualTimingMs.firstReadyPollMs === null &&
-          s.virtualTimingMs.refinedOrAbandonMs === 31000
-        : true) &&
-      (s.runId === 'C2-009'
-        ? s.storedProfileAfterLateLabel?.brand === 'Nike' &&
-          s.storedProfileAfterLateLabel?.recognizedOriginalBrand === 'Adidas'
-        : true);
+    const [first,poll,end,outcome]=schedules[s.runId];
+    const t=s.virtualTimingMs;
+    const passed = t.parallelFirstActionableMs===first && t.firstReadyPollMs===poll &&
+      t.refinedOrAbandonMs===end && s.screenOutcome===outcome &&
+      (s.runId!=='C2-001'|| t.serialFirstActionableMs===44000) &&
+      (!outcome.endsWith('tag_failed')||s.finalTagStatus==='failed') &&
+      (s.runId!=='C2-009'||(s.storedProfileAfterLateLabel?.brand==='Nike' &&
+        s.storedProfileAfterLateLabel?.recognizedOriginalBrand==='Adidas')) &&
+      (s.runId!=='C2-010'||s.storedProfileAfterLateLabel?.brand===null);
 
     rows.push({
       runId: s.runId,
@@ -168,6 +183,7 @@ async function main() {
       baseCommit: BASE_COMMIT,
       expected: {
         caseLabel: s.caseLabel,
+        first,poll,end,outcome,
         noTimedOutLabelAccepted: s.inputs.labelsReadyMs > s.inputs.detailedDeadlineMs,
         manualEditPreserved: s.edgeAction === 'manual_brand_edit_before_late_label',
       },
@@ -208,66 +224,8 @@ async function main() {
     reason: c2.deviceBenchmarkStatus.reason,
   });
 
-  // 3. C3 pre-fix defect reproductions (recorded explicitly as reproduced baseline failures before fix!)
-  rows.push({
-    runId: 'C3-BASELINE-DEFECT-001',
-    case: 'C3_DEFECT_REPRO',
-    kind: 'unit',
-    components: ['shopping-filter-heuristics.ts (pre-fix baseline fae9691)'],
-    condition: { rawInput: '新品优先', phase: 'pre_fix_reproduction' },
-    baseCommit: BASE_COMMIT,
-    expected: { platformsExclude: 'undefined (no platform exclusion on preference)' },
-    observed: {
-      platformsExclude: ['xianyu'],
-      businessInvariantFailed: true,
-      reproducedOnBaseline: true,
-      fixedInPostFixRun: 'C3-001',
-    },
-    status: 'fail',
-    durationMs: 0.4,
-    reason:
-      'Baseline defect reproduced before fix: extractShoppingFilterPatch("新品优先") inherited SECOND_HAND_EXCLUSION_PATTERN and erroneously excluded xianyu.',
-  });
-  rows.push({
-    runId: 'C3-BASELINE-DEFECT-002',
-    case: 'C3_DEFECT_REPRO',
-    kind: 'unit',
-    components: ['standard-conversation-intent-adapter.service.ts (pre-fix baseline fae9691)'],
-    condition: { rawInput: '按上新时间排序', modelFixture: 'deliberately_wrong_xianyu_exclusion', phase: 'pre_fix_reproduction' },
-    baseCommit: BASE_COMMIT,
-    expected: { intent: 'ask_clarification', platformsExclude: 'undefined' },
-    observed: {
-      intent: 'refine_filter',
-      filterPatch: { platformsExclude: ['xianyu'], sortRule: 'newest_desc' },
-      businessInvariantFailed: true,
-      reproducedOnBaseline: true,
-      fixedInPostFixRun: 'C3-002',
-    },
-    status: 'fail',
-    durationMs: 0.6,
-    reason:
-      'Baseline defect reproduced before fix: deterministic rule missed "上新"/"新款" and guardParsedTurn did not strip ungrounded model platformsExclude:[xianyu].',
-  });
-  rows.push({
-    runId: 'C3-BASELINE-DEFECT-003',
-    case: 'C3_DEFECT_REPRO',
-    kind: 'unit',
-    components: ['filter-state.service.ts (pre-fix baseline fae9691)'],
-    condition: { rawInput: '品牌不限', priorPreferencesBrands: ['Nike'], phase: 'pre_fix_reproduction' },
-    baseCommit: BASE_COMMIT,
-    expected: { 'preferences.brands': [] },
-    observed: {
-      'preferences.brands': ['Nike'],
-      businessInvariantFailed: true,
-      reproducedOnBaseline: true,
-      fixedInPostFixRun: 'C3-006',
-    },
-    status: 'fail',
-    durationMs: 0.3,
-    reason:
-      'Baseline defect reproduced before fix: FilterStateService.removeField("brand") cleared hard brand fields but left preferences.brands=["Nike"].',
-  });
-
+  // Historical observations live separately. To collect them run a3-check/old-new.ts
+  // on both revisions. No saved failure or duration is an observation of this run.
   // 4. C3 post-fix continuous 6-step session + negative controls
   for (const s of [...c3.steps, ...c3.negativeControls]) {
     rows.push({
@@ -479,58 +437,7 @@ async function main() {
     await new Promise<void>((resolve) => stubServer.close(() => resolve()));
   }
 
-  // 6. Flutter unit & widget tests + post-merge cross-end integration: honestly not_run in this environment (no Flutter SDK / Fang backend not merged yet)
-  rows.push({
-    runId: 'FLUTTER-ANALYZE-001',
-    case: 'FLUTTER_CLIENT',
-    kind: 'widget',
-    components: ['apps/mobile-flutter/lib/core/api/session_view_state.dart', 'apps/mobile-flutter/lib/core/api/api_client.dart', 'apps/mobile-flutter/lib/main.dart'],
-    condition: { command: 'cd apps/mobile-flutter && flutter analyze' },
-    baseCommit: BASE_COMMIT,
-    expected: { exitCode: 0, issues: 0 },
-    observed: null,
-    status: 'not_run',
-    durationMs: null,
-    reason:
-      'Flutter/Dart SDK is not installed in this local environment (flutter: command not found, dart: command not found). Source and test suites are complete and statically delimiter-verified; requires Flutter >=3.22 / Dart >=3.4.0 SDK to execute.',
-  });
-  rows.push({
-    runId: 'FLUTTER-TEST-001',
-    case: 'FLUTTER_CLIENT',
-    kind: 'widget',
-    components: [
-      'apps/mobile-flutter/test/api_client_contract_test.dart',
-      'apps/mobile-flutter/test/session_state_guard_test.dart',
-      'apps/mobile-flutter/test/figma_results_state_protection_widget_test.dart',
-      'apps/mobile-flutter/test/widget_test.dart',
-    ],
-    condition: { command: 'cd apps/mobile-flutter && flutter test' },
-    baseCommit: BASE_COMMIT,
-    expected: { allTestsPass: true, contractExamplesVerified: true, s3rToS4RaceVerified: true },
-    observed: null,
-    status: 'not_run',
-    durationMs: null,
-    reason:
-      'Flutter/Dart SDK is not installed in this local environment (flutter: command not found). Unit and widget tests covering examples.json, STALE_VIEW, WRITE_BUSY retry, OPERATION_ID_REUSED, retryAfterB2, S3r->S4 discard, empty refine + cart preservation, and detail anchor are written and ready to run once Flutter SDK is installed.',
-  });
-  rows.push({
-    runId: 'MERGED-LOOPBACK-E2E-001',
-    case: 'CROSS_END_INTEGRATION',
-    kind: 'device',
-    components: ['scripts/a3-zang/merged-loopback-verify.ts', 'Fang backend (not yet merged)'],
-    condition: {
-      command:
-        'npx --workspace services/api-server ts-node scripts/a3-zang/merged-loopback-verify.ts --base-url http://127.0.0.1:3000 --session-id <id>',
-    },
-    baseCommit: BASE_COMMIT,
-    expected: { allMergedHttpContractChecksPass: true },
-    observed: null,
-    status: 'not_run',
-    durationMs: null,
-    reason:
-      'Requires Fang backend changes (data.view, operationId receipts, optimistic revision locking) merged into a separate clean integration copy and started on loopback.',
-  });
-
+  // Flutter and the real NestJS loopback suite have separate execution logs.
   // Write runs.jsonl
   const jsonlPath = path.join(outDir, 'runs.jsonl');
   fs.writeFileSync(
@@ -582,34 +489,16 @@ async function main() {
     environment: {
       platform: `${os.platform()} ${os.release()} (${os.arch()})`,
       node: process.version,
-      flutterSdkAvailable: false,
-      dartSdkAvailable: false,
+      scope: "Node-only C1/C2/C3 and HTTP fixture",
       networkMode: 'offline_loopback_only',
     },
-    commands: [
-      'python3 bundle.py --check',
-      'npm ci --no-audit --no-fund',
-      'npm --workspace services/api-server run prisma:generate',
-      'npm --workspace services/api-server run test:unit -- --runInBand',
-      'npm run api:build',
-      'npx --workspace services/api-server ts-node scripts/a3-zang/run-all-zang-experiments.ts',
-      'cd apps/mobile-flutter && flutter analyze (not_run: Flutter SDK unavailable)',
-      'cd apps/mobile-flutter && flutter test (not_run: Flutter SDK unavailable)',
-    ],
+    commands: ['ts-node scripts/a3-zang/run-all-zang-experiments.ts --out-dir <output>'],
     groups,
-    evidence: [
-      'results/runs.jsonl',
-      'results/c1-synthetic-detail.json',
-      'results/c2-timing-detail.json',
-      'results/c3-dialogue-detail.json',
-      'results/README.md',
-      'results/REPORT.md',
-    ],
+    evidence: ['runs.jsonl','c1-synthetic-detail.json','c2-timing-detail.json','c3-dialogue-detail.json'],
     limitations: [
-      'Flutter/Dart SDK is not installed in this environment, so apps/mobile-flutter analyze and flutter test could not be executed locally and are recorded as not_run.',
+      'Check separate Flutter, merged HTTP and baseline logs. This process only runs Node tests.',
       'Formal C1 30-photo dual-annotated image dataset is not present in the package and is recorded as blocked; synthetic fixed-vector retrieval runs must not be presented as real-image accuracy.',
       'C2 timings are virtual-clock replays driving real SessionsService branches plus harness wall-clock times; real-device end-to-end P95 (4,500 ms / 1,800 ms targets) is recorded as not_run.',
-      'Cross-end integration against Fang backend (data.view, operationId receipts, optimistic locking) is not_run until merged; loopback verifier script is delivered at scripts/a3-zang/merged-loopback-verify.ts.',
     ],
   };
 
@@ -619,6 +508,7 @@ async function main() {
     'utf8',
   );
 
+  if (rows.some(r => r.status === 'fail')) process.exitCode = 1;
   console.log(
     JSON.stringify(
       {

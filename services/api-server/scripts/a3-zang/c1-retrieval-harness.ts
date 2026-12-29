@@ -1,3 +1,4 @@
+import { retryVisualForInferredBrand } from '../../src/modules/sessions/application/visual-retry';
 import * as fs from 'fs';
 import * as path from 'path';
 import { performance } from 'perf_hooks';
@@ -99,6 +100,7 @@ function toPrismaProduct(fixture: C1ProductFixture): Product {
   return {
     id: fixture.id,
     importBatchId: null,
+    rowVersion: 1,
     externalId: fixture.externalId,
     platform: fixture.platform,
     title: fixture.title,
@@ -269,7 +271,7 @@ function applySessionProfileSearchConstraints(
     ? profile.brand.trim()
     : null;
   const brand =
-    explicitBrands.length === 0 && excludedBrands.length === 0
+    !filters.brand && explicitBrands.length === 0 && excludedBrands.length === 0
       ? profileBrand
       : null;
   return {
@@ -494,52 +496,41 @@ export async function runC1Experiment(options?: {
         let results: CandidateSeed[];
         let stage: C1QueryRunRecord['stage'];
 
+        let fallbackToFullVisualScope = false;
+        const pendingProfile: ProductProfileResult = {
+          category: 'shoe',
+          brand: null,
+          modelLine: null,
+          colorFamily: null,
+          colorway: null,
+          shoeType: null,
+          size: null,
+          color: null,
+          styleTags: [],
+          sceneTags: [],
+          keywords: ['鞋'],
+          confidence: 0,
+          raw: { source: 'fast_image_session_placeholder' },
+        };
+        const visual = () => searchProvider.searchFastAnnShoes({
+          keywords: pendingProfile.keywords,
+          profile: pendingProfile,
+          queryEmbedding: query.queryVector,
+          embeddingKind: dataset.embedding.kind,
+          category: 'shoe',
+          filters: {
+            ...query.explicitFilters,
+            searchPipelineMode: mode,
+          },
+          limit: k,
+        });
         if (mode === 'current_ann_then_refine') {
-          // Image-first fast ANN screen (before profile tags arrive; explicit user filters still apply)
           stage = 'initial_first_screen';
-          const pendingProfile: ProductProfileResult = {
-            category: 'shoe',
-            brand: null,
-            modelLine: null,
-            colorFamily: null,
-            colorway: null,
-            shoeType: null,
-            size: null,
-            color: null,
-            styleTags: [],
-            sceneTags: [],
-            keywords: ['鞋'],
-            confidence: 0,
-            raw: { source: 'fast_image_session_placeholder' },
-          };
-          results = await searchProvider.searchFastAnnShoes({
-            keywords: pendingProfile.keywords,
-            profile: pendingProfile,
-            queryEmbedding: query.queryVector,
-            embeddingKind: dataset.embedding.kind,
-            category: 'shoe',
-            filters: {
-              ...query.explicitFilters,
-              searchPipelineMode: mode,
-            },
-            limit: k,
-          });
+          results = await visual();
         } else {
-          // Light tag + ANN fusion: mirrors SessionsService.searchLightTagAnnFusionWithFallback
           stage = 'refined_or_fusion';
           if (!hasSignal) {
-            results = await searchProvider.searchFastAnnShoes({
-              keywords: profile.keywords,
-              profile,
-              queryEmbedding: query.queryVector,
-              embeddingKind: dataset.embedding.kind,
-              category: 'shoe',
-              filters: {
-                ...query.explicitFilters,
-                searchPipelineMode: mode,
-              },
-              limit: k,
-            });
+            results = await visual();
           } else {
             const fusionFilters = applySessionProfileSearchConstraints(
               {
@@ -556,6 +547,10 @@ export async function runC1Experiment(options?: {
               filters: fusionFilters,
               limit: k,
             });
+            fallbackToFullVisualScope = retryVisualForInferredBrand(
+              query.explicitFilters, fusionFilters, results.length,
+            );
+            if (fallbackToFullVisualScope) results = await visual();
           }
         }
 
@@ -589,16 +584,6 @@ export async function runC1Experiment(options?: {
           productsById,
           query.explicitFilters,
         );
-
-        // Compute tag-recall candidate count using the provider's own filtered scope for explanation
-        const fullEligiblePoolCount = dataset.products.filter(
-          (prod) => checkProductConstraintViolations(prod, query.explicitFilters).length === 0,
-        ).length;
-        const fallbackToFullVisualScope =
-          mode === 'light_tag_ann_fusion' &&
-          hasSignal &&
-          lastAnnScopedIds.length === fullEligiblePoolCount &&
-          tagVariant === 'wrong';
 
         const includedReasons = topK.map((item, idx) => ({
           productId: extractProductId(item) ?? 'unknown',

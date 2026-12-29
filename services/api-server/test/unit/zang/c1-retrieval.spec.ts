@@ -12,6 +12,7 @@ import { runC1Experiment } from '../../../scripts/a3-zang/c1-retrieval-harness';
 function makeProduct(overrides: Partial<Product> & { id: string }): Product {
   return {
     importBatchId: null,
+    rowVersion: 1,
     externalId: overrides.id,
     platform: 'tmall',
     title: overrides.title ?? `Test Shoe ${overrides.id}`,

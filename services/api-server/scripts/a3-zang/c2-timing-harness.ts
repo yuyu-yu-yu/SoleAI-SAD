@@ -274,6 +274,15 @@ export async function runC2Scenario(
     const prismaMock = {
       productProfileSnapshot: {
         findUnique: async () => storedProfile,
+        updateMany: async ({ where, data }: {
+          where: { sessionId: string; rawJson: string; session: { is: { OR: [{ activeCropId: string }, unknown] } } };
+          data: Partial<typeof storedProfile>;
+        }) => {
+          if (where.sessionId !== sessionId || where.rawJson !== storedProfile.rawJson ||
+              where.session.is.OR[0].activeCropId !== activeCropId) return { count: 0 };
+          storedProfile = { ...storedProfile, ...data };
+          return { count: 1 };
+        },
         upsert: async (args: { create: typeof storedProfile; update: Partial<typeof storedProfile> }) => {
           storedProfile = { ...storedProfile, ...args.update };
           return storedProfile;
@@ -283,11 +292,20 @@ export async function runC2Scenario(
           return storedProfile;
         },
       },
+      queryImagePreprocessSnapshot: {
+        findFirst: async ({ where }: { where: { id: string; sessionId: string } }) =>
+          where.id === activeCropId && where.sessionId === sessionId
+            ? { id: activeCropId, status: 'ready', embeddingVectorJson: '[0.9,0.2,0.1]' }
+            : null,
+      },
       querySession: {
         findUnique: async () => ({
           id: sessionId,
           assetId: 'asset_1',
           currentTurnIndex: 0,
+          revision: serverRevision,
+          activeCropId,
+          activeCandidateSnapshotId: currentSnapshotId,
           status: 'ready',
           stage: 'candidate_ready',
           degraded: false,
@@ -306,6 +324,18 @@ export async function runC2Scenario(
       },
       $transaction: async <T>(fn: (tx: unknown) => Promise<T>) =>
         fn({
+          querySession: {
+            updateMany: async ({ where, data }: {
+              where: { id: string; revision: number; activeCropId: string | null; activeCandidateSnapshotId: string | null };
+              data: { activeCandidateSnapshotId: string };
+            }) => {
+              if (where.id !== sessionId || where.revision !== serverRevision ||
+                  where.activeCropId !== activeCropId ||
+                  where.activeCandidateSnapshotId !== currentSnapshotId) return { count: 0 };
+              currentSnapshotId = data.activeCandidateSnapshotId;
+              return { count: 1 };
+            },
+          },
           candidateSnapshot: { create: async () => ({}) },
           candidateItem: { createMany: async () => ({}) },
           fallbackSnapshot: { create: async () => ({}) },
@@ -471,6 +501,7 @@ export async function runC2Scenario(
       const detailedProfilePromise: Promise<ProductProfileResult | null> =
         service.runDetailedProfileJob({
           sessionId,
+          expectedCropId: activeCropId,
           asset,
           categoryHint: 'shoe',
           queryImageUrl: 'https://example.invalid/crop.jpg',
@@ -496,6 +527,7 @@ export async function runC2Scenario(
       };
       const initialSearch = await service.searchLightTagAnnFusionWithFallback({
         sessionId,
+        expectedCropId: activeCropId,
         asset,
         categoryHint: 'shoe',
         box: { x: 0.2, y: 0.2, width: 0.6, height: 0.6 },
@@ -949,7 +981,7 @@ export async function runC2Suite(): Promise<{
     deviceBenchmarkStatus: {
       status: 'not_run',
       reason:
-        'No authorised local mobile device/emulator with Flutter SDK and full merged backend available in this environment; virtual-clock and harness wall-clock timings are reported separately and never used as real-device P95.',
+        'No physical-device series in this controlled clock experiment; virtual-clock and harness wall-clock timings are reported separately and never used as real-device P95.',
       targetPhotoFirstScreenP95Ms: 4500,
       targetFollowUpP95Ms: 1800,
     },

@@ -74,7 +74,14 @@ describe('C2 parallel timing & polling schedule (real SessionsService branches u
       recognizedOriginalBrand: 'Adidas',
     });
 
-    // Re-crop abandons old poll
+    // The 40 s case also depends on the actual wait configuration.
+    expect(byId.get('C2-007')?.virtualTimingMs.parallelFirstActionableMs).toBe(32000);
+    expect(byId.get('C2-007')?.finalTagStatus).toBe('failed');
+    expect(byId.get('C2-008')?.virtualTimingMs.parallelFirstActionableMs).toBe(34000);
+    expect(byId.get('C2-008')?.virtualTimingMs.refinedOrAbandonMs).toBe(42000);
+
+    // Re-crop abandons old poll. Also assert the stored profile has no stale brand.
+    expect(byId.get('C2-010')?.storedProfileAfterLateLabel?.brand).toBeNull();
     expect(byId.get('C2-010')?.screenOutcome).toBe('abandoned_stale_poll_kept_new_crop');
 
     // Empty refine accepted cleanly (distinct from tag_failed)
