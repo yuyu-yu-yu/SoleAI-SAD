@@ -1365,22 +1365,17 @@ export class ProductPoolService implements OnApplicationBootstrap {
       take: options?.limit,
     });
 
-    if (options?.limit) {
-      await this.prisma.productImageEmbedding.deleteMany({
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.productImageEmbedding.deleteMany({
         where: {
-          productId: { in: products.map((product) => product.id) },
-          ...(options.embeddingKind
+          ...(options?.limit ? { productId: { in: products.map(p => p.id) } } : {}),
+          ...(options?.embeddingKind
             ? { embeddingKind: this.normalizeEmbeddingKind(options.embeddingKind) }
             : {}),
         },
       });
-    } else {
-      await this.prisma.productImageEmbedding.deleteMany({
-        where: options?.embeddingKind
-          ? { embeddingKind: this.normalizeEmbeddingKind(options.embeddingKind) }
-          : undefined,
-      });
-    }
+      if (deleted.count) await this.catalogRevision?.bumpRevision(tx, 'embeddings_removed');
+    });
 
     let succeededCount = 0;
     let failedCount = 0;
@@ -1821,9 +1816,6 @@ export class ProductPoolService implements OnApplicationBootstrap {
             afterRowVersion: importedProduct.rowVersion,
           },
         });
-        if (consensus.accepted && importedEmbeddings.length > 0 && this.catalogRevision) {
-          await this.catalogRevision.bumpRevision(tx, 'product_embeddings_committed');
-        }
       });
     }
 
@@ -1831,6 +1823,16 @@ export class ProductPoolService implements OnApplicationBootstrap {
       productId: product.id,
       action: existingProduct ? ('updated' as const) : ('created' as const),
     };
+  }
+
+  // Model work precedes publication. An interrupted import cannot expose an
+  // embedding under the previous catalogue generation.
+  private async publishEmbedding(args: Prisma.ProductImageEmbeddingCreateArgs) {
+    return this.prisma.$transaction(async (tx) => {
+      const result = await tx.productImageEmbedding.create(args);
+      await this.catalogRevision?.bumpRevision(tx, 'embedding_published');
+      return result;
+    });
   }
 
   private async createPrimaryImageEmbedding(input: {
@@ -1870,7 +1872,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
 
     for (const item of embeddings) {
       try {
-        await this.prisma.productImageEmbedding.create({
+        await this.publishEmbedding({
           data: this.productImageEmbeddingAdapter.buildCreateData({
             productId: input.productId,
             imageRole: item.imageRole,
@@ -1956,7 +1958,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
               styleId: styleImage.styleId,
             });
 
-            await this.prisma.productImageEmbedding.create({
+            await this.publishEmbedding({
               data: this.productImageEmbeddingAdapter.buildCreateData({
                 productId: input.productId,
                 styleId: styleImage.styleId,
@@ -2029,7 +2031,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
       embeddingKinds,
     });
     for (const mainEmbedding of mainEmbeddings) {
-      await this.prisma.productImageEmbedding.create({
+      await this.publishEmbedding({
         data: this.productImageEmbeddingAdapter.buildCreateData({
           productId: product.id,
           imageRole: mainEmbedding.imageRole,
@@ -2080,7 +2082,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
               productId: product.id,
               styleId: styleImage.styleId,
             });
-            await this.prisma.productImageEmbedding.create({
+            await this.publishEmbedding({
               data: this.productImageEmbeddingAdapter.buildCreateData({
                 productId: product.id,
                 styleId: styleImage.styleId,

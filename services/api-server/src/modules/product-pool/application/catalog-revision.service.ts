@@ -10,34 +10,24 @@ export class CatalogRevisionService {
 
   async getRevision(tx?: Prisma.TransactionClient): Promise<number> {
     const client = tx ?? this.prisma;
-    if (!client || !(client as { catalogState?: unknown }).catalogState) {
-      return 1;
-    }
-    try {
-      const row = await client.catalogState.findUnique({
-        where: { id: CATALOG_STATE_ID },
-        select: { revision: true },
-      });
-      if (row) return row.revision;
-      const created = await client.catalogState.upsert({
-        where: { id: CATALOG_STATE_ID },
-        update: {},
-        create: { id: CATALOG_STATE_ID, revision: 1 },
-        select: { revision: true },
-      });
-      return created.revision;
-    } catch {
-      return 1;
-    }
+    const row = await client.catalogState.findUnique({
+      where: { id: CATALOG_STATE_ID },
+      select: { revision: true },
+    });
+    if (row) return row.revision;
+    const created = await client.catalogState.upsert({
+      where: { id: CATALOG_STATE_ID },
+      update: {},
+      create: { id: CATALOG_STATE_ID, revision: 1 },
+      select: { revision: true },
+    });
+    return created.revision;
   }
 
   async bumpRevision(
     tx: Prisma.TransactionClient,
     _reason?: string,
   ): Promise<number> {
-    if (!tx || !(tx as { catalogState?: unknown }).catalogState) {
-      return 1;
-    }
     const updated = await tx.catalogState.upsert({
       where: { id: CATALOG_STATE_ID },
       update: { revision: { increment: 1 } },
