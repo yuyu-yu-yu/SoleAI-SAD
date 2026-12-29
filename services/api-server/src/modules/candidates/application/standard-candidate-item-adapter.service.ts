@@ -82,6 +82,15 @@ export class StandardCandidateItemAdapterService implements CandidateItemAdapter
   private compactRawPayload(rawPayload: JsonRecord) {
     const productRawPayload = this.asRecord(rawPayload.productRawPayload);
     const compactProductRawPayload: JsonRecord = {};
+    const scope = this.asRecord(productRawPayload.offerScope);
+    if (Object.keys(scope).length) {
+      // Pin the variant and destination at display time, without copying raw seller data.
+      compactProductRawPayload.offerScope = {
+        sellerId: this.toString(scope.sellerId),
+        skuId: this.toString(scope.skuId),
+        deliveryContext: this.toString(scope.deliveryContext),
+      };
+    }
     for (const key of [
       'shop',
       'fulfillment',

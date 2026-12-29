@@ -100,9 +100,13 @@ export class OfferQuoteService {
       return { deduplicated: true, observation: existing };
     }
 
-    const observation = await this.prisma.offerObservation.create({
-      data: {
-        id: createId('offer_obs'),
+    // One immutable result per provider event, including simultaneous retries.
+    const id = createId('offer_obs');
+    const observation = await this.prisma.offerObservation.upsert({
+      where: {source_eventId: {source:input.source,eventId:input.eventId}},
+      update: {eventId:input.eventId},
+      create: {
+        id,
         productId: input.productId,
         sellerId: input.sellerId,
         skuId: input.skuId,
@@ -130,7 +134,7 @@ export class OfferQuoteService {
       },
     });
 
-    return { deduplicated: false, observation };
+    return { deduplicated: observation.id !== id, observation };
   }
 
   async evaluateOffer(
@@ -243,7 +247,7 @@ export class OfferQuoteService {
     }
 
     const deliveredTotalFen =
-      latestPriceRow.shippingFen !== null
+      !recheckRequired && latestPriceRow.shippingFen !== null
         ? latestPriceRow.productPriceFen +
           latestPriceRow.shippingFen +
           latestPriceRow.mandatoryFeesFen -
@@ -350,10 +354,13 @@ export class OfferQuoteService {
       };
     }
 
+    if ((Object.keys(key) as (keyof OfferScopeKey)[]).some(k => key[k] !== freshObservation![k])) {
+      return { ...initial, eligibleForComparison:false, ineligibleReasons:['QUOTE_SCOPE_MISMATCH'] };
+    }
     await this.ingestObservation(freshObservation);
     return this.evaluateOffer(key, {
       context: 'handoff',
-      nowMs,
+      nowMs: options.nowMs ?? Date.now(),
     });
   }
 
@@ -400,14 +407,20 @@ export class OfferQuoteService {
         row.productPriceFen !== first.productPriceFen ||
         row.shippingFen !== first.shippingFen ||
         row.mandatoryFeesFen !== first.mandatoryFeesFen ||
-        row.discountFen !== first.discountFen,
+        row.discountFen !== first.discountFen ||
+        row.variantMatched !== first.variantMatched ||
+        row.conditionMatched !== first.conditionMatched ||
+        row.isPromo !== first.isPromo ||
+        row.promoEndsAt?.getTime() !== first.promoEndsAt?.getTime() ||
+        row.sellerDeadlineAt?.getTime() !== first.sellerDeadlineAt?.getTime(),
     );
   }
 
   private hasStockConflict(rows: OfferObservation[]): boolean {
     if (rows.length <= 1) return false;
     const first = rows[0];
-    return rows.some((row) => row.stockStatus !== first.stockStatus);
+    return rows.some((row) => row.stockStatus !== first.stockStatus ||
+      row.sellerDeadlineAt?.getTime() !== first.sellerDeadlineAt?.getTime());
   }
 
   private toDate(value: Date | string): Date {
