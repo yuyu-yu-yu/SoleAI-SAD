@@ -32,6 +32,7 @@ function product(): Product {
     normalizedTagsJson: '{}',
     rawPayloadJson: '{}',
     tagConfidence: 1,
+    rowVersion: 1,
     createdAt: new Date(),
     updatedAt: new Date(),
   };

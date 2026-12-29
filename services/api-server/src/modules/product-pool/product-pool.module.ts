@@ -7,6 +7,8 @@ import { ProductPoolController } from './controllers/product-pool.controller';
 import { ANN_SEARCH_PORT } from './application/ann-search-port.interface';
 import { AnnSearchService } from './application/ann-search.service';
 import { CANDIDATE_VISUAL_VERIFICATION_ADAPTER } from './application/candidate-visual-verification-adapter.interface';
+import { CatalogRevisionService } from './application/catalog-revision.service';
+import { OfferQuoteService } from './application/offer-quote.service';
 import { EMBEDDING_PROVIDER } from './application/embedding.constants';
 import { EmbeddingProvider } from './application/embedding-provider.interface';
 import { HashEmbeddingProviderService } from './application/hash-embedding-provider.service';
@@ -60,6 +62,8 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
   imports: [CacheModule, AssetsModule, ProductProfileModule],
   controllers: [ProductPoolController],
   providers: [
+    CatalogRevisionService,
+    OfferQuoteService,
     ProductPoolService,
     HashEmbeddingProviderService,
     VolcengineDoubaoEmbeddingProviderService,
@@ -210,6 +214,8 @@ import { VolcengineDoubaoEmbeddingProviderService } from './application/volcengi
     LocalProductSearchProviderService,
   ],
   exports: [
+    CatalogRevisionService,
+    OfferQuoteService,
     ProductPoolService,
     CANDIDATE_VISUAL_VERIFICATION_ADAPTER,
     EMBEDDING_PROVIDER,

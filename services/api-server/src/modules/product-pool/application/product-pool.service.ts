@@ -6,6 +6,7 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, Product } from '@prisma/client';
@@ -20,6 +21,7 @@ import { OBJECT_STORAGE_ADAPTER } from '../../../adapters/storage/storage.consta
 import { EMBEDDING_PROVIDER } from './embedding.constants';
 import { EmbeddingProvider, EmbeddingResult } from './embedding-provider.interface';
 import { ANN_SEARCH_PORT, AnnSearchPort } from './ann-search-port.interface';
+import { CatalogRevisionService } from './catalog-revision.service';
 import {
   PRODUCT_BATCH_VIEW_ADAPTER,
   ProductBatchViewAdapter,
@@ -198,6 +200,8 @@ export class ProductPoolService implements OnApplicationBootstrap {
     private readonly productUpdateAdapter: ProductUpdateAdapter,
     @Inject(PRODUCT_VIEW_ADAPTER)
     private readonly productViewAdapter: ProductViewAdapter,
+    @Optional()
+    private readonly catalogRevision?: CatalogRevisionService,
   ) {}
 
   onApplicationBootstrap() {
@@ -251,8 +255,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
   }
 
   async getStats(): Promise<ProductPoolStatsResponse> {
+    const statsKey = await this.statsCacheKey();
     const cached = await this.safeCacheGet<ProductPoolStatsCacheEntry>(
-      PRODUCT_POOL_STATS_CACHE_KEY,
+      statsKey,
     );
     if (cached) {
       return this.withStatsSnapshotMetadata(cached.payload, {
@@ -264,7 +269,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     const snapshot = await this.readStatsSnapshot();
     if (snapshot) {
       await this.safeCacheSet(
-        PRODUCT_POOL_STATS_CACHE_KEY,
+        statsKey,
         snapshot,
         this.statsCacheTtlSeconds(),
       );
@@ -405,9 +410,10 @@ export class ProductPoolService implements OnApplicationBootstrap {
       const payload = await this.computeStatsCore();
       const generatedAt = new Date().toISOString();
       const cacheEntry: ProductPoolStatsCacheEntry = { payload, generatedAt };
+      const statsKey = await this.statsCacheKey();
       await Promise.all([
         this.safeCacheSet(
-          PRODUCT_POOL_STATS_CACHE_KEY,
+          statsKey,
           cacheEntry,
           this.statsCacheTtlSeconds(),
         ),
@@ -554,9 +560,18 @@ export class ProductPoolService implements OnApplicationBootstrap {
     }
   }
 
+  private async statsCacheKey(): Promise<string> {
+    const prefix = this.config.get<string>('cache.redisPrefix') ?? '';
+    const normPrefix = prefix ? (prefix.endsWith(':') ? prefix : `${prefix}:`) : '';
+    const rev = this.catalogRevision ? await this.catalogRevision.getRevision() : 1;
+    return `${normPrefix}sa:v1:stats:g${rev}`;
+  }
+
   private async invalidateStatsCache(reason: string) {
     try {
+      const statsKey = await this.statsCacheKey();
       await this.cache.delete(PRODUCT_POOL_STATS_CACHE_KEY);
+      await this.cache.delete(statsKey);
     } catch (error) {
       this.logger.warn(
         `cache delete failed key=${PRODUCT_POOL_STATS_CACHE_KEY} reason=${reason} message=${
@@ -826,7 +841,10 @@ export class ProductPoolService implements OnApplicationBootstrap {
 
   async rollbackImportBatch(
     batchId: string,
-    options: { dryRun?: boolean } = {},
+    options: {
+      dryRun?: boolean;
+      faultAfterFirstChange?: boolean;
+    } = {},
   ) {
     const batch = await this.prisma.productImportBatch.findUnique({
       where: { id: batchId },
@@ -850,24 +868,57 @@ export class ProductPoolService implements OnApplicationBootstrap {
     const productIds = [...new Set(changes.map((change) => change.productId))];
     const currentProducts = await this.prisma.product.findMany({
       where: { id: { in: productIds } },
-      select: { id: true, importBatchId: true, title: true },
+      select: { id: true, importBatchId: true, rowVersion: true, title: true },
     });
     const currentById = new Map(
       currentProducts.map((product) => [product.id, product]),
     );
-    const conflicts = changes
-      .filter((change) => {
-        const current = currentById.get(change.productId);
-        return current ? current.importBatchId !== batchId : change.action !== 'created';
-      })
-      .map((change) => ({
-        changeId: change.id,
-        productId: change.productId,
-        action: change.action,
-        reason: currentById.has(change.productId)
-          ? 'PRODUCT_CHANGED_BY_LATER_BATCH'
-          : 'PRODUCT_MISSING',
-      }));
+    const conflicts: Array<{
+      changeId: string;
+      productId: string;
+      action: string;
+      reason: string;
+    }> = [];
+    for (const change of changes) {
+      const current = currentById.get(change.productId);
+      if (!current) {
+        if (change.action !== 'created') {
+          conflicts.push({
+            changeId: change.id,
+            productId: change.productId,
+            action: change.action,
+            reason: 'PRODUCT_MISSING',
+          });
+        }
+        continue;
+      }
+      if (current.importBatchId !== batchId) {
+        conflicts.push({
+          changeId: change.id,
+          productId: change.productId,
+          action: change.action,
+          reason: 'PRODUCT_CHANGED_BY_LATER_BATCH',
+        });
+        continue;
+      }
+      if (change.afterRowVersion === null || change.afterRowVersion === undefined) {
+        conflicts.push({
+          changeId: change.id,
+          productId: change.productId,
+          action: change.action,
+          reason: 'PRODUCT_ROW_VERSION_UNPROVABLE',
+        });
+        continue;
+      }
+      if (current.rowVersion !== change.afterRowVersion) {
+        conflicts.push({
+          changeId: change.id,
+          productId: change.productId,
+          action: change.action,
+          reason: 'PRODUCT_MODIFIED_AFTER_IMPORT',
+        });
+      }
+    }
 
     const preview = {
       batchId,
@@ -889,7 +940,7 @@ export class ProductPoolService implements OnApplicationBootstrap {
     }
     if (conflicts.length > 0) {
       throw new BadRequestException({
-        code: 'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
+        message: 'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
         ...preview,
       });
     }
@@ -899,11 +950,12 @@ export class ProductPoolService implements OnApplicationBootstrap {
       let deletedProductCount = 0;
       let restoredProductCount = 0;
       let restoredEmbeddingCount = 0;
+      let processedChanges = 0;
 
       for (const change of changes) {
         const current = await tx.product.findUnique({
           where: { id: change.productId },
-          select: { id: true, importBatchId: true },
+          select: { id: true, importBatchId: true, rowVersion: true },
         });
 
         if (change.action === 'created') {
@@ -914,7 +966,12 @@ export class ProductPoolService implements OnApplicationBootstrap {
             });
             continue;
           }
-          if (current.importBatchId !== batchId) {
+          if (
+            current.importBatchId !== batchId ||
+            change.afterRowVersion === null ||
+            change.afterRowVersion === undefined ||
+            current.rowVersion !== change.afterRowVersion
+          ) {
             throw new BadRequestException(
               'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
             );
@@ -930,7 +987,13 @@ export class ProductPoolService implements OnApplicationBootstrap {
           });
           deletedProductCount += 1;
         } else {
-          if (!current || current.importBatchId !== batchId) {
+          if (
+            !current ||
+            current.importBatchId !== batchId ||
+            change.afterRowVersion === null ||
+            change.afterRowVersion === undefined ||
+            current.rowVersion !== change.afterRowVersion
+          ) {
             throw new BadRequestException(
               'PRODUCT_IMPORT_BATCH_ROLLBACK_CONFLICT',
             );
@@ -954,7 +1017,10 @@ export class ProductPoolService implements OnApplicationBootstrap {
           });
           await tx.product.update({
             where: { id: change.productId },
-            data: snapshot.productData,
+            data: {
+              ...snapshot.productData,
+              rowVersion: { increment: 1 },
+            },
           });
           for (const embedding of snapshot.embeddings) {
             await tx.productImageEmbedding.create({ data: embedding });
@@ -967,13 +1033,22 @@ export class ProductPoolService implements OnApplicationBootstrap {
           where: { id: change.id },
           data: { rolledBackAt },
         });
+        processedChanges += 1;
+        if (options.faultAfterFirstChange && processedChanges === 1) {
+          throw new InternalServerErrorException('INJECTED_ROLLBACK_INTERRUPTION');
+        }
       }
+
+      const catalogRevision = this.catalogRevision
+        ? await this.catalogRevision.bumpRevision(tx, 'product_import_rolled_back')
+        : null;
 
       const rollbackResult = {
         deletedProductCount,
         restoredProductCount,
         restoredEmbeddingCount,
         rolledBackChangeCount: changes.length,
+        catalogRevision,
       };
       await tx.productTagAudit.deleteMany({
         where: { importBatchId: batchId },
@@ -1091,19 +1166,29 @@ export class ProductPoolService implements OnApplicationBootstrap {
       throw new BadRequestException('PRODUCT_UPDATE_FIELDS_REQUIRED');
     }
 
-    await this.prisma.product.update({
-      where: { id: productId },
-      data,
-    });
-    await this.prisma.productTagAudit.create({
-      data: {
-        id: createId('product_audit'),
-        productId,
-        status: 'manual_product_update',
-        conflictJson: toJsonString({
-          updatedFields: Object.keys(data),
-        }),
-      },
+    // Price/metadata updates preserve existing ProductImageEmbedding rows (no vector recomputation)
+    // and atomically increment both Product.rowVersion and CatalogState.revision in one SQL transaction.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.product.update({
+        where: { id: productId },
+        data: {
+          ...data,
+          rowVersion: { increment: 1 },
+        },
+      });
+      await tx.productTagAudit.create({
+        data: {
+          id: createId('product_audit'),
+          productId,
+          status: 'manual_product_update',
+          conflictJson: toJsonString({
+            updatedFields: Object.keys(data),
+          }),
+        },
+      });
+      if (this.catalogRevision) {
+        await this.catalogRevision.bumpRevision(tx, 'product_updated');
+      }
     });
 
     void this.invalidateStatsCache('product_updated');
@@ -1162,6 +1247,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
       await tx.product.deleteMany({
         where: { id: { in: ids } },
       });
+      if (this.catalogRevision) {
+        await this.catalogRevision.bumpRevision(tx, 'products_deleted');
+      }
     });
 
     void this.invalidateStatsCache('products_deleted');
@@ -1250,6 +1338,9 @@ export class ProductPoolService implements OnApplicationBootstrap {
           where: { id: { in: batchIds } },
         });
       }
+      if ((productIds.length > 0 || batchIds.length > 0) && this.catalogRevision) {
+        await this.catalogRevision.bumpRevision(tx, 'product_import_batch_deleted');
+      }
     });
 
     void this.invalidateStatsCache('product_import_batch_deleted');
@@ -1319,6 +1410,15 @@ export class ProductPoolService implements OnApplicationBootstrap {
           providerInfo.modelName ??= first.modelName ?? null;
           providerInfo.dimension ??= first.dimension;
         }
+        await this.prisma.$transaction(async (tx) => {
+          await tx.product.update({
+            where: { id: product.id },
+            data: { rowVersion: { increment: 1 } },
+          });
+          if (this.catalogRevision) {
+            await this.catalogRevision.bumpRevision(tx, 'product_embeddings_rebuilt');
+          }
+        });
         succeededCount += 1;
       } catch (error) {
         failedCount += 1;
@@ -1630,47 +1730,61 @@ export class ProductPoolService implements OnApplicationBootstrap {
         })
       : [];
     const changeId = createId('product_change');
-    await this.prisma.productImportChange.create({
-      data: this.productImportChangeAdapter.buildChangeCreateData({
-        changeId,
-        batchId,
-        productId,
-        action: existingProduct ? 'updated' : 'created',
-        beforeJson: existingProduct
-          ? this.productImportChangeAdapter.serializeSnapshot(
-              existingProduct,
-              existingEmbeddings,
-            )
-          : '{}',
-      }),
-    });
 
-    if (existingProduct) {
-      await this.prisma.productImageEmbedding.deleteMany({
-        where: { productId: existingProduct.id },
+    // Commit product row, rowVersion, audit, and catalogue revision atomically per product
+    // (external image download, upload, and tagging happened above, outside the SQL transaction).
+    const product = await this.prisma.$transaction(async (tx) => {
+      await tx.productImportChange.create({
+        data: this.productImportChangeAdapter.buildChangeCreateData({
+          changeId,
+          batchId,
+          productId,
+          action: existingProduct ? 'updated' : 'created',
+          beforeJson: existingProduct
+            ? this.productImportChangeAdapter.serializeSnapshot(
+                existingProduct,
+                existingEmbeddings,
+              )
+            : '{}',
+        }),
       });
-    }
 
-    const product = existingProduct
-      ? await this.prisma.product.update({
-          where: { id: existingProduct.id },
-          data: productData,
-        })
-      : await this.prisma.product.create({
-          data: {
-            id: productId,
-            ...productData,
-          },
+      if (existingProduct) {
+        await tx.productImageEmbedding.deleteMany({
+          where: { productId: existingProduct.id },
         });
+      }
 
-    await this.prisma.productTagAudit.create({
-      data: this.productPersistenceAdapter.buildTagAuditCreateData({
-        productId: product.id,
-        batchId,
-        sourceTag,
-        modelTag: modelA,
-        consensus,
-      }),
+      const upserted = existingProduct
+        ? await tx.product.update({
+            where: { id: existingProduct.id },
+            data: {
+              ...productData,
+              rowVersion: { increment: 1 },
+            },
+          })
+        : await tx.product.create({
+            data: {
+              id: productId,
+              ...productData,
+              rowVersion: 1,
+            },
+          });
+
+      await tx.productTagAudit.create({
+        data: this.productPersistenceAdapter.buildTagAuditCreateData({
+          productId: upserted.id,
+          batchId,
+          sourceTag,
+          modelTag: modelA,
+          consensus,
+        }),
+      });
+
+      if (this.catalogRevision) {
+        await this.catalogRevision.bumpRevision(tx, 'product_imported');
+      }
+      return upserted;
     });
 
     if (consensus.accepted) {
@@ -1696,14 +1810,20 @@ export class ProductPoolService implements OnApplicationBootstrap {
       where: { productId: product.id },
     });
     if (importedProduct) {
-      await this.prisma.productImportChange.update({
-        where: { id: changeId },
-        data: {
-          afterJson: this.productImportChangeAdapter.buildAfterJson(
-            importedProduct,
-            importedEmbeddings,
-          ),
-        },
+      await this.prisma.$transaction(async (tx) => {
+        await tx.productImportChange.update({
+          where: { id: changeId },
+          data: {
+            afterJson: this.productImportChangeAdapter.buildAfterJson(
+              importedProduct,
+              importedEmbeddings,
+            ),
+            afterRowVersion: importedProduct.rowVersion,
+          },
+        });
+        if (consensus.accepted && importedEmbeddings.length > 0 && this.catalogRevision) {
+          await this.catalogRevision.bumpRevision(tx, 'product_embeddings_committed');
+        }
       });
     }
 

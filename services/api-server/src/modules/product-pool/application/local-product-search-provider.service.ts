@@ -1,5 +1,6 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { performance } from "node:perf_hooks";
 import { Prisma, Product } from "@prisma/client";
 import {
   ProductProfileResult,
@@ -15,6 +16,9 @@ import { OBJECT_STORAGE_ADAPTER } from "../../../adapters/storage/storage.consta
 import { StorageAdapter } from "../../../adapters/storage/storage-adapter.interface";
 import { CACHE_STORE } from "../../../cache/cache.constants";
 import { stableHash } from "../../../cache/cache-key.util";
+import { A3CacheMode } from "../../../cache/cache.module";
+import { CacheScopeRegistryService } from "../../../cache/cache-scope-registry.service";
+import { RedisTimeoutError } from "../../../cache/implementations/redis-cache.store";
 import { CacheStore } from "../../../cache/interfaces/cache-store.interface";
 import { fromJson } from "../../../common/utils/json";
 import { platformComparisonKey } from "../../../common/platforms/platform-normalization";
@@ -28,6 +32,7 @@ import {
   CANDIDATE_VISUAL_VERIFICATION_ADAPTER,
   CandidateVisualVerificationAdapter,
 } from "./candidate-visual-verification-adapter.interface";
+import { CatalogRevisionService } from "./catalog-revision.service";
 import {
   PRODUCT_SEARCH_RESULT_ADAPTER,
   ProductSearchResultAdapter,
@@ -79,9 +84,71 @@ const SEARCH_RESULTS_TTL_SECONDS = 20 * 60;
 const EMPTY_SEARCH_RESULTS_TTL_SECONDS = 2 * 60;
 const SEARCH_RESULT_POLICY_VERSION =
   "tag_then_ann_v3_match_only_backfill_v1";
+const RANK_CACHE_SCHEMA_VERSION = "sa-rank-v1";
+
+export interface CachedRankingRow {
+  productId: string;
+  styleId: string | null;
+  recallSources: Array<"tag" | "ann">;
+  tagMatchScore: number;
+  annScore: number;
+  rawAnnScore: number;
+  annPassedMinScore: boolean;
+  businessScore: number;
+  initialScore: number;
+  visualVerifyScore: number;
+  finalScore: number;
+  embeddingId: string | null;
+  imageRole: string | null;
+  embeddingKind: string | null;
+  embeddingProvider: string | null;
+  verification: {
+    sameProduct: boolean | null;
+    sameColorway: boolean | null;
+    confidence: number;
+    verificationStatus: CandidateVisualVerificationResult["verificationStatus"];
+    verificationSource: CandidateVisualVerificationResult["verificationSource"];
+  };
+}
+
+export interface CachedRankingPayload {
+  schemaVersion: typeof RANK_CACHE_SCHEMA_VERSION;
+  scope: string;
+  catalogRevision: number | null;
+  rows: CachedRankingRow[];
+}
+
+export interface SearchCacheMetrics {
+  originBuilds: number;
+  cacheHits: number;
+  cacheMisses: number;
+  cacheReadErrors: number;
+  cacheWriteErrors: number;
+  cacheReadTimeouts: number;
+  malformedCacheMisses: number;
+  staleScopeRejected: number;
+  singleFlightCoalesced: number;
+  cacheLookupLatenciesMs: number[];
+  endToEndLatenciesMs: number[];
+  lastCacheKey: string | null;
+  lastCatalogRevision: number | null;
+  lastMode: A3CacheMode;
+}
 
 @Injectable()
 export class LocalProductSearchProviderService implements SearchProvider {
+  private readonly inFlight = new Map<string, Promise<CandidateSeed[]>>();
+  private modeOverride: A3CacheMode | null = null;
+  private beforeCacheWriteHook:
+    | ((ctx: {
+        key: string;
+        scope: string;
+        catalogRevision: number | null;
+        rowCount: number;
+      }) => Promise<void>)
+    | null = null;
+  private metrics: SearchCacheMetrics = this.emptyMetrics();
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ANN_SEARCH_PORT)
@@ -99,7 +166,40 @@ export class LocalProductSearchProviderService implements SearchProvider {
     @Inject(CACHE_STORE)
     private readonly cache: CacheStore,
     private readonly config: ConfigService,
+    @Optional()
+    private readonly catalogRevision?: CatalogRevisionService,
+    @Optional()
+    private readonly scopeRegistry?: CacheScopeRegistryService,
   ) {}
+
+  setCacheModeForTest(mode: A3CacheMode | null) {
+    this.modeOverride = mode;
+  }
+
+  setBeforeCacheWriteHook(
+    hook:
+      | ((ctx: {
+          key: string;
+          scope: string;
+          catalogRevision: number | null;
+          rowCount: number;
+        }) => Promise<void>)
+      | null,
+  ) {
+    this.beforeCacheWriteHook = hook;
+  }
+
+  getSearchCacheMetrics(): SearchCacheMetrics {
+    return {
+      ...this.metrics,
+      cacheLookupLatenciesMs: [...this.metrics.cacheLookupLatenciesMs],
+      endToEndLatenciesMs: [...this.metrics.endToEndLatenciesMs],
+    };
+  }
+
+  resetSearchCacheMetrics() {
+    this.metrics = this.emptyMetrics();
+  }
 
   async searchShoes(input: {
     keywords: string[];
@@ -110,56 +210,217 @@ export class LocalProductSearchProviderService implements SearchProvider {
     assetId?: string;
     embeddingKind?: "visual" | "multimodal";
     limit?: number;
+    scope?: string | null;
+    cropId?: string | null;
+    catalogRevision?: number;
   }): Promise<CandidateSeed[]> {
+    const startedAt = performance.now();
     const searchInput = {
       ...input,
       excludeProductKeys: [],
       limit: input.limit ?? this.globalCandidateLimit(),
     };
-    if (this.shouldBypassSearchResultCache(input)) {
-      return this.searchInternal(searchInput);
+    const mode = this.activeCacheMode();
+    this.metrics.lastMode = mode;
+    if (this.shouldBypassSearchResultCache(input) || mode === "off") {
+      this.metrics.originBuilds += 1;
+      const result = await this.searchInternal(searchInput);
+      this.metrics.endToEndLatenciesMs.push(performance.now() - startedAt);
+      return result;
     }
-    return this.withCandidateCache(
-      this.searchResultsCacheKey("search:shoes", {
-        keywords: input.keywords,
-        filters: input.filters ?? {},
-        profile: input.profile ?? null,
-        embeddingKind:
-          input.embeddingKind ??
-          (input.queryImageUrl ? this.annEmbeddingKind() : "multimodal"),
-        queryEmbedding: input.queryEmbedding,
-        excludeProductKeys: [],
-        limit: this.normalizeResultLimit(searchInput.limit),
-      }),
-      () => this.searchInternal(searchInput),
+
+    const scope = this.resolveScope(input.scope);
+    const rev =
+      mode === "m1" || mode === "r1"
+        ? (input.catalogRevision ?? (await this.readCatalogRevision()))
+        : null;
+    this.metrics.lastCatalogRevision = rev;
+
+    const key = this.searchResultsCacheKey("search:shoes", {
+      mode,
+      scope,
+      catalogRevision: rev,
+      keywords: input.keywords,
+      filters: input.filters ?? {},
+      profile: input.profile ?? null,
+      embeddingKind:
+        input.embeddingKind ??
+        (input.queryImageUrl ? this.annEmbeddingKind() : "multimodal"),
+      queryEmbedding: input.queryEmbedding,
+      excludeProductKeys: [],
+      limit: this.normalizeResultLimit(searchInput.limit),
+      cropId: input.cropId ?? null,
+    });
+    this.metrics.lastCacheKey = key;
+
+    const profile = input.profile ?? this.profileFromKeywords(input.keywords);
+    const effectiveFilters = this.withProfileBrandScope(
+      input.filters ?? {},
+      profile,
     );
+    const categoryScope =
+      this.toString(effectiveFilters.categoryScope) ?? profile.category;
+
+    const result = await this.executeCachedSearch({
+      mode,
+      key,
+      scope,
+      catalogRevision: rev,
+      filters: effectiveFilters,
+      categoryScope,
+      imageSearch: Boolean(
+        input.queryImageUrl || input.assetId || input.embeddingKind === "visual",
+      ),
+      buildVerified: () => this.computeSearchInternalVerified(searchInput),
+    });
+    this.metrics.endToEndLatenciesMs.push(performance.now() - startedAt);
+    return result;
   }
 
   async searchFastAnnShoes(
     input: FastAnnSearchInput,
   ): Promise<CandidateSeed[]> {
+    const startedAt = performance.now();
     const searchInput = {
       ...input,
       excludeProductKeys: input.excludeProductKeys ?? [],
       limit: input.limit ?? this.globalCandidateLimit(),
     };
-    return this.withCandidateCache(
-      this.searchResultsCacheKey("search:fast-ann-shoes", {
-        keywords: input.keywords,
-        filters: input.filters ?? {},
-        profile: input.profile ?? null,
-        embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
-        queryEmbedding: input.queryEmbedding,
-        excludeProductKeys: searchInput.excludeProductKeys,
-        limit: this.normalizeResultLimit(searchInput.limit),
-        category: input.category ?? null,
-      }),
-      () => this.searchAnnOnly(searchInput),
+    const mode = this.activeCacheMode();
+    this.metrics.lastMode = mode;
+    if (mode === "off") {
+      this.metrics.originBuilds += 1;
+      const result = await this.searchAnnOnly(searchInput);
+      this.metrics.endToEndLatenciesMs.push(performance.now() - startedAt);
+      return result;
+    }
+
+    const scope = this.resolveScope(input.scope);
+    const rev =
+      mode === "m1" || mode === "r1"
+        ? (input.catalogRevision ?? (await this.readCatalogRevision()))
+        : null;
+    this.metrics.lastCatalogRevision = rev;
+
+    const key = this.searchResultsCacheKey("search:fast-ann-shoes", {
+      mode,
+      scope,
+      catalogRevision: rev,
+      keywords: input.keywords,
+      filters: input.filters ?? {},
+      profile: input.profile ?? null,
+      embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
+      queryEmbedding: input.queryEmbedding,
+      excludeProductKeys: searchInput.excludeProductKeys,
+      limit: this.normalizeResultLimit(searchInput.limit),
+      category: input.category ?? null,
+      cropId: input.cropId ?? null,
+    });
+    this.metrics.lastCacheKey = key;
+
+    const profile = input.profile ?? this.profileFromKeywords(input.keywords);
+    const effectiveFilters = this.withProfileBrandScope(
+      input.filters ?? {},
+      profile,
     );
+    const categoryScope =
+      input.category ??
+      this.toString(effectiveFilters.categoryScope) ??
+      profile.category;
+
+    const result = await this.executeCachedSearch({
+      mode,
+      key,
+      scope,
+      catalogRevision: rev,
+      filters: effectiveFilters,
+      categoryScope,
+      imageSearch: true,
+      buildVerified: () => this.computeSearchAnnOnlyVerified(searchInput),
+    });
+    this.metrics.endToEndLatenciesMs.push(performance.now() - startedAt);
+    return result;
   }
 
   async searchMoreShoes(input: SearchMoreInput): Promise<CandidateSeed[]> {
     return this.searchInternal(input);
+  }
+
+  private async computeSearchAnnOnlyVerified(
+    input: FastAnnSearchInput,
+  ): Promise<VerifiedCandidate[]> {
+    const resultLimit = this.normalizeResultLimit(input.limit);
+    const excludedKeys = new Set(input.excludeProductKeys ?? []);
+    const recallWindow = this.recallWindow({
+      resultLimit,
+      excludedCount: excludedKeys.size,
+      imageSearch: true,
+    });
+    const profile = input.profile ?? this.profileFromKeywords(input.keywords);
+    const filters = this.withProfileBrandScope(input.filters ?? {}, profile);
+    const categoryScope =
+      input.category ?? this.toString(filters.categoryScope) ?? profile.category;
+    let products = await this.loadVerifiedProducts({
+      filters,
+      category: categoryScope,
+    });
+    if (products.length === 0 && this.isSpecificCategory(categoryScope)) {
+      products = await this.loadVerifiedProducts({ filters, category: null });
+    }
+    if (products.length === 0 || input.queryEmbedding.length === 0) return [];
+
+    const filteredByUser = this.applyUserFilters(products, filters);
+    if (filteredByUser.length === 0) return [];
+
+    let scopedProducts = this.applyCategoryScope(
+      filteredByUser,
+      categoryScope,
+    );
+    if (scopedProducts.length === 0) scopedProducts = filteredByUser;
+    const priceStats = this.computePriceStats(scopedProducts);
+    const annResults = await this.recallByAnn({
+      queryEmbedding: input.queryEmbedding,
+      productIds: scopedProducts.map((product) => product.id),
+      topK: recallWindow,
+      embeddingKind: input.embeddingKind ?? this.annEmbeddingKind(),
+    });
+    const tagResults = this.hasMeaningfulProfile(profile)
+      ? this.recallByTags(scopedProducts, profile, priceStats, recallWindow)
+      : [];
+    const fusedCandidates = this.fuseCandidates({
+      products: scopedProducts,
+      tagResults,
+      annResults,
+      priceStats,
+    })
+      .filter(
+        (candidate) =>
+          !excludedKeys.has(
+            this.fusionKey(candidate.product.id, candidate.styleId),
+          ),
+      )
+      .filter((candidate) =>
+        this.passesProfileCandidate(candidate, profile, filters),
+      )
+      .sort(
+        (a, b) => b.initialScore - a.initialScore || b.annScore - a.annScore,
+      )
+      .slice(0, resultLimit);
+
+    const fastPath = await Promise.all(
+      fusedCandidates.map((candidate) =>
+        this.fastVerify(candidate, "fast_ann_only"),
+      ),
+    );
+
+    return fastPath
+      .filter(
+        (candidate) =>
+          candidate.finalScore >=
+          Math.max(this.imageBackfillMinScore(), this.resultMinScore()),
+      )
+      .sort((a, b) => this.compareVerifiedCandidates(a, b, filters))
+      .slice(0, resultLimit);
   }
 
   private async searchAnnOnly(
@@ -251,6 +512,23 @@ export class LocalProductSearchProviderService implements SearchProvider {
     excludeProductKeys?: string[];
     limit?: number;
   }): Promise<CandidateSeed[]> {
+    const ranked = await this.computeSearchInternalVerified(input);
+    return ranked.map((candidate) =>
+      this.searchResultAdapter.toCandidateSeed(candidate),
+    );
+  }
+
+  private async computeSearchInternalVerified(input: {
+    keywords: string[];
+    filters?: Record<string, unknown>;
+    profile?: ProductProfileResult | null;
+    queryEmbedding?: number[];
+    queryImageUrl?: string | null;
+    assetId?: string;
+    embeddingKind?: "visual" | "multimodal";
+    excludeProductKeys?: string[];
+    limit?: number;
+  }): Promise<VerifiedCandidate[]> {
     const resultLimit = this.normalizeResultLimit(input.limit);
     const excludedKeys = new Set(input.excludeProductKeys ?? []);
     const queryImageUrl =
@@ -377,9 +655,7 @@ export class LocalProductSearchProviderService implements SearchProvider {
       });
     }
 
-    return ranked
-      .slice(0, resultLimit)
-      .map((candidate) => this.searchResultAdapter.toCandidateSeed(candidate));
+    return ranked.slice(0, resultLimit);
   }
 
   private async buildRankedResults(input: {
@@ -1836,6 +2112,9 @@ export class LocalProductSearchProviderService implements SearchProvider {
   private searchResultsCacheKey(
     namespace: "search:shoes" | "search:fast-ann-shoes",
     input: {
+      mode: A3CacheMode;
+      scope: string;
+      catalogRevision: number | null;
       keywords: string[];
       filters: Record<string, unknown>;
       profile: ProductProfileResult | null;
@@ -1844,14 +2123,23 @@ export class LocalProductSearchProviderService implements SearchProvider {
       excludeProductKeys: string[];
       limit: number;
       category?: string | null;
+      cropId?: string | null;
     },
   ) {
-    return `${namespace}:${stableHash({
+    const prefix = this.cacheKeyPrefix();
+    const normalizedFilters = this.normalizeFiltersForKey(input.filters);
+    const digest = stableHash({
+      searchPath: namespace,
       resultPolicyVersion: SEARCH_RESULT_POLICY_VERSION,
       resultMinScore: this.resultMinScore(),
+      annMinScore: this.config.get<number>("ann.minScore") ?? 0.68,
+      annTopK: this.annTopK(),
+      embeddingProvider: this.config.get<string>("embedding.provider") ?? null,
+      embeddingModel: this.config.get<string>("embedding.modelName") ?? null,
       keywords: input.keywords.map((keyword) => keyword.trim()),
-      filters: input.filters,
+      filters: normalizedFilters,
       profile: input.profile,
+      cropId: input.cropId ?? null,
       embeddingKind: input.embeddingKind,
       queryEmbeddingHash: input.queryEmbedding
         ? stableHash(input.queryEmbedding)
@@ -1859,31 +2147,348 @@ export class LocalProductSearchProviderService implements SearchProvider {
       excludeProductKeys: [...new Set(input.excludeProductKeys)].sort(),
       limit: input.limit,
       category: input.category ?? null,
-    })}`;
+    });
+    if (input.mode === "m0") {
+      return `${prefix}${namespace}:${input.scope}:${digest}`;
+    }
+    if (input.mode === "rows") {
+      return `${prefix}sa:v1:rank:${input.scope}:unversioned:${digest}`;
+    }
+    return `${prefix}sa:v1:rank:${input.scope}:g${input.catalogRevision ?? 1}:${digest}`;
   }
 
-  private async withCandidateCache(
-    key: string,
-    buildCandidates: () => Promise<CandidateSeed[]>,
-  ) {
-    const cached = await this.safeGet<CandidateSeed[]>(key);
-    if (cached !== null) return cached;
+  private normalizeFiltersForKey(
+    filters: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const setFields = new Set([
+      "platformsInclude",
+      "platformsExclude",
+      "brandsInclude",
+      "brandsExclude",
+      "colorsInclude",
+      "colorsExclude",
+      "sizesInclude",
+      "excludedProductIds",
+      "excludedCandidateItemIds",
+    ]);
+    const normalized: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(filters)) {
+      if (setFields.has(k) && Array.isArray(v)) {
+        normalized[k] = [
+          ...new Set(
+            v
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim()),
+          ),
+        ].sort();
+      } else if (k === "preferences" && v && typeof v === "object" && !Array.isArray(v)) {
+        const pref = v as Record<string, unknown>;
+        const normPref: Record<string, unknown> = {};
+        for (const [pk, pv] of Object.entries(pref)) {
+          if (
+            ["shopTypes", "brands", "colors", "platforms"].includes(pk) &&
+            Array.isArray(pv)
+          ) {
+            normPref[pk] = [
+              ...new Set(
+                pv
+                  .filter((item): item is string => typeof item === "string")
+                  .map((item) => item.trim()),
+              ),
+            ].sort();
+          } else {
+            normPref[pk] = pv;
+          }
+        }
+        normalized[k] = normPref;
+      } else {
+        normalized[k] = v;
+      }
+    }
+    return normalized;
+  }
 
-    const candidates = await buildCandidates();
-    await this.safeSet(
-      key,
-      candidates,
-      candidates.length === 0
-        ? EMPTY_SEARCH_RESULTS_TTL_SECONDS
-        : SEARCH_RESULTS_TTL_SECONDS,
-    );
-    return candidates;
+  private async executeCachedSearch(input: {
+    mode: A3CacheMode;
+    key: string;
+    scope: string;
+    catalogRevision: number | null;
+    filters: Record<string, unknown>;
+    categoryScope: string | null;
+    imageSearch: boolean;
+    buildVerified: () => Promise<VerifiedCandidate[]>;
+  }): Promise<CandidateSeed[]> {
+    // Scope revocation gate: never serve or write cache for a revoked scope.
+    if (this.scopeRegistry?.isScopeRevoked(input.scope)) {
+      this.metrics.staleScopeRejected += 1;
+      this.metrics.originBuilds += 1;
+      const fresh = await input.buildVerified();
+      return fresh.map((c) => this.searchResultAdapter.toCandidateSeed(c));
+    }
+
+    // 1. Try cache lookup first
+    const lookupStarted = performance.now();
+    const cachedRaw = await this.safeGet<unknown>(input.key);
+    this.metrics.cacheLookupLatenciesMs.push(performance.now() - lookupStarted);
+
+    if (cachedRaw !== null) {
+      if (input.mode === "m0") {
+        if (Array.isArray(cachedRaw)) {
+          this.metrics.cacheHits += 1;
+          return cachedRaw as CandidateSeed[];
+        }
+        this.metrics.malformedCacheMisses += 1;
+      } else {
+        const validated = this.validateRankingPayload(
+          cachedRaw,
+          input.scope,
+          input.catalogRevision,
+        );
+        if (validated) {
+          const rebuilt = await this.rehydrateCachedRows(validated.rows, {
+            filters: input.filters,
+            categoryScope: input.categoryScope,
+            imageSearch: input.imageSearch,
+          });
+          if (rebuilt !== null) {
+            this.metrics.cacheHits += 1;
+            return rebuilt;
+          }
+        } else {
+          this.metrics.malformedCacheMisses += 1;
+        }
+      }
+    }
+
+    this.metrics.cacheMisses += 1;
+
+    // 2. Per-process single-flight coalescing on the same full cache key
+    const existingFlight = this.inFlight.get(input.key);
+    if (existingFlight) {
+      this.metrics.singleFlightCoalesced += 1;
+      return existingFlight;
+    }
+
+    const workPromise = (async () => {
+      this.metrics.originBuilds += 1;
+      const verified = await input.buildVerified();
+      const seeds = verified.map((candidate) =>
+        this.searchResultAdapter.toCandidateSeed(candidate),
+      );
+      const ttl =
+        verified.length === 0
+          ? EMPTY_SEARCH_RESULTS_TTL_SECONDS
+          : SEARCH_RESULTS_TTL_SECONDS;
+
+      if (this.beforeCacheWriteHook) {
+        await this.beforeCacheWriteHook({
+          key: input.key,
+          scope: input.scope,
+          catalogRevision: input.catalogRevision,
+          rowCount: verified.length,
+        });
+      }
+
+      // Reject late cache fill if scope was revoked while origin search was in flight.
+      if (this.scopeRegistry?.isScopeRevoked(input.scope)) {
+        this.metrics.staleScopeRejected += 1;
+        return seeds;
+      }
+
+      if (input.mode === "m0") {
+        await this.safeSet(input.key, seeds, ttl);
+      } else {
+        const payload: CachedRankingPayload = {
+          schemaVersion: RANK_CACHE_SCHEMA_VERSION,
+          scope: input.scope,
+          catalogRevision: input.catalogRevision,
+          rows: verified.map((candidate) => this.projectToCachedRow(candidate)),
+        };
+        await this.safeSet(input.key, payload, ttl);
+      }
+      this.scopeRegistry?.trackKey(input.scope, input.key);
+      return seeds;
+    })();
+
+    this.inFlight.set(input.key, workPromise);
+    try {
+      return await workPromise;
+    } finally {
+      if (this.inFlight.get(input.key) === workPromise) {
+        this.inFlight.delete(input.key);
+      }
+    }
+  }
+
+  private projectToCachedRow(candidate: VerifiedCandidate): CachedRankingRow {
+    // Whitelist projection only: IDs, style, ranking scores, recall sources, verification status.
+    // Explicitly excludes prices, stock, rawPayload, chat text, signed URLs, or checkout info.
+    return {
+      productId: candidate.product.id,
+      styleId: candidate.styleId,
+      recallSources: [...candidate.recallSources],
+      tagMatchScore: candidate.tagMatchScore,
+      annScore: candidate.annScore,
+      rawAnnScore: candidate.rawAnnScore,
+      annPassedMinScore: candidate.annPassedMinScore,
+      businessScore: candidate.businessScore,
+      initialScore: candidate.initialScore,
+      visualVerifyScore: candidate.visualVerifyScore,
+      finalScore: candidate.finalScore,
+      embeddingId: candidate.embeddingId ?? null,
+      imageRole: candidate.imageRole ?? null,
+      embeddingKind: candidate.embeddingKind ?? null,
+      embeddingProvider: candidate.embeddingProvider ?? null,
+      verification: {
+        sameProduct: candidate.verification.sameProduct,
+        sameColorway: candidate.verification.sameColorway,
+        confidence: candidate.verification.confidence,
+        verificationStatus: candidate.verification.verificationStatus,
+        verificationSource: candidate.verification.verificationSource,
+      },
+    };
+  }
+
+  private validateRankingPayload(
+    raw: unknown,
+    expectedScope: string,
+    expectedRevision: number | null,
+  ): CachedRankingPayload | null {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const rec = raw as Record<string, unknown>;
+    if (rec.schemaVersion !== RANK_CACHE_SCHEMA_VERSION) return null;
+    if (rec.scope !== expectedScope) return null;
+    if (expectedRevision !== null && rec.catalogRevision !== expectedRevision) {
+      return null;
+    }
+    if (!Array.isArray(rec.rows)) return null;
+    for (const row of rec.rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+      const r = row as Record<string, unknown>;
+      if (typeof r.productId !== "string" || r.productId.length === 0) {
+        return null;
+      }
+      if (
+        typeof r.finalScore !== "number" ||
+        !Number.isFinite(r.finalScore) ||
+        typeof r.annScore !== "number" ||
+        typeof r.tagMatchScore !== "number" ||
+        !Array.isArray(r.recallSources) ||
+        !r.verification ||
+        typeof r.verification !== "object"
+      ) {
+        return null;
+      }
+    }
+    return rec as unknown as CachedRankingPayload;
+  }
+
+  private async rehydrateCachedRows(
+    rows: CachedRankingRow[],
+    context: {
+      filters: Record<string, unknown>;
+      categoryScope: string | null;
+      imageSearch: boolean;
+    },
+  ): Promise<CandidateSeed[] | null> {
+    if (rows.length === 0) return [];
+    const productIds = [...new Set(rows.map((row) => row.productId))];
+    const products = await this.prisma.product.findMany({
+      where: {
+        id: { in: productIds },
+        tagStatus: "verified",
+      },
+    });
+    const byId = new Map(products.map((product) => [product.id, product]));
+    // If any cached row cannot be resolved to an existing verified Product row, treat as cache miss.
+    if (byId.size !== productIds.length) {
+      return null;
+    }
+
+    // Re-check current price, stock, and user eligibility against fresh DB rows.
+    const eligibleProducts = this.applyUserFilters(products, context.filters);
+    const eligibleIds = new Set(eligibleProducts.map((p) => p.id));
+
+    const seeds: CandidateSeed[] = [];
+    for (const row of rows) {
+      if (!eligibleIds.has(row.productId)) continue;
+      const product = byId.get(row.productId);
+      if (!product) return null;
+      const coverImageUrl = await this.resolveProductImageUrl(product);
+      const verified: VerifiedCandidate = {
+        product,
+        styleId: row.styleId,
+        recallSources: new Set(row.recallSources),
+        tagMatchScore: row.tagMatchScore,
+        annScore: row.annScore,
+        rawAnnScore: row.rawAnnScore,
+        annPassedMinScore: row.annPassedMinScore,
+        businessScore: row.businessScore,
+        initialScore: row.initialScore,
+        embeddingId: row.embeddingId,
+        imageRole: row.imageRole,
+        embeddingKind: row.embeddingKind,
+        embeddingProvider: row.embeddingProvider,
+        visualVerifyScore: row.visualVerifyScore,
+        finalScore: row.finalScore,
+        verification: {
+          ...row.verification,
+          raw: { source: "cache_rehydrated" },
+        },
+        coverImageUrl,
+      };
+      seeds.push(this.searchResultAdapter.toCandidateSeed(verified));
+    }
+    return seeds;
+  }
+
+  private activeCacheMode(): A3CacheMode {
+    if (this.modeOverride) return this.modeOverride;
+    const configured = this.config.get<string>("cache.mode");
+    if (
+      configured === "off" ||
+      configured === "m0" ||
+      configured === "rows" ||
+      configured === "m1" ||
+      configured === "r1"
+    ) {
+      return configured;
+    }
+    return "m1";
+  }
+
+  private cacheKeyPrefix(): string {
+    const prefix = this.config.get<string>("cache.redisPrefix") ?? "";
+    if (!prefix) return "";
+    return prefix.endsWith(":") ? prefix : `${prefix}:`;
+  }
+
+  private resolveScope(explicitScope?: string | null): string {
+    if (this.scopeRegistry) {
+      return (
+        this.scopeRegistry.deriveScope({ explicitScope }) ?? "public_catalog"
+      );
+    }
+    return explicitScope && explicitScope.trim().length > 0
+      ? explicitScope.trim()
+      : "public_catalog";
+  }
+
+  private async readCatalogRevision(): Promise<number> {
+    if (this.catalogRevision) {
+      return this.catalogRevision.getRevision();
+    }
+    return 1;
   }
 
   private async safeGet<T>(key: string): Promise<T | null> {
     try {
       return await this.cache.get<T>(key);
-    } catch {
+    } catch (error) {
+      if (error instanceof RedisTimeoutError) {
+        this.metrics.cacheReadTimeouts += 1;
+      }
+      this.metrics.cacheReadErrors += 1;
       return null;
     }
   }
@@ -1892,7 +2497,27 @@ export class LocalProductSearchProviderService implements SearchProvider {
     try {
       await this.cache.set(key, value, ttlSeconds);
     } catch {
+      this.metrics.cacheWriteErrors += 1;
       // Cache is an acceleration layer; searches must continue without it.
     }
+  }
+
+  private emptyMetrics(): SearchCacheMetrics {
+    return {
+      originBuilds: 0,
+      cacheHits: 0,
+      cacheMisses: 0,
+      cacheReadErrors: 0,
+      cacheWriteErrors: 0,
+      cacheReadTimeouts: 0,
+      malformedCacheMisses: 0,
+      staleScopeRejected: 0,
+      singleFlightCoalesced: 0,
+      cacheLookupLatenciesMs: [],
+      endToEndLatenciesMs: [],
+      lastCacheKey: null,
+      lastCatalogRevision: null,
+      lastMode: "m1",
+    };
   }
 }
