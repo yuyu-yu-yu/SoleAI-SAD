@@ -198,6 +198,9 @@ class ShoppingApiClient {
     return CandidateListResponse.fromJson(data);
   }
 
+  Future<Map<String, dynamic>> checkHandoff(String id) =>
+      _postJson('/api/v1/candidates/${Uri.encodeComponent(id)}/handoff', {});
+
   Future<Map<String, dynamic>> getCandidateDetail(String candidateItemId) {
     return _getJson('/api/v1/candidates/$candidateItemId');
   }

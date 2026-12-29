@@ -1706,6 +1706,8 @@ class RequirementSubmitter {
     return submitInitialRequirement(text);
   }
 
+  Future<Map<String, dynamic>> checkHandoff(String id) => _api.checkHandoff(id);
+
   Future<Map<String, dynamic>?> fetchCandidateDetail(
     String candidateItemId,
   ) async {
@@ -6878,7 +6880,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   late List<DemoCandidate> _candidates;
   List<DemoCandidate> _displayedCandidates = const [];
   final Set<String> _revealedCandidateIds = <String>{};
-  final Map<String, GlobalKey> _candidateKeys = <String, GlobalKey>{};
+  Map<String, GlobalKey> _candidateKeys = <String, GlobalKey>{};
   final Map<String, Map<String, dynamic>> _candidateDetailPayloads =
       <String, Map<String, dynamic>>{};
   final Map<String, FigmaProductDetailData> _candidateDetailData =
@@ -6919,6 +6921,13 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   String? _remoteFailureMessage;
   int _searchRunId = 0;
   int _gridVersion = 0;
+
+  // AnimatedSwitcher retains the outgoing grid during its transition.
+  // A card key must belong to only one mounted generation.
+  void _advanceCandidateGrid() {
+    _gridVersion += 1;
+    _candidateKeys = <String, GlobalKey>{};
+  }
 
   RequirementSubmitter get _submitter =>
       widget.submitter ?? requirementSubmitter;
@@ -7261,7 +7270,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _nextCursor = null;
         _hasMoreCandidates = false;
         _emptyRefineConfirmed = true;
-        _gridVersion += 1;
+        _advanceCandidateGrid();
       } else {
         _emptyRefineConfirmed = false;
         _nextCursor = result.nextCursor;
@@ -7300,7 +7309,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _nextCursor = null;
         _hasMoreCandidates = false;
         _emptyRefineConfirmed = pending.emptyConfirmed;
-        _gridVersion += 1;
+        _advanceCandidateGrid();
       } else {
         _emptyRefineConfirmed = false;
         _nextCursor = pending.nextCursor;
@@ -7367,7 +7376,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _nextCursor = null;
         _hasMoreCandidates = false;
         _searchStage = FigmaResultSearchStage.complete;
-        _gridVersion += 1;
+        _advanceCandidateGrid();
       } else {
         _showCandidatesImmediately(synced.candidates, resetKeys: true);
       }
@@ -7541,6 +7550,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       token: token,
       isMounted: () => mounted,
     );
+    if (!mounted) return;
     final postDecision = _requestGuard.checkTokenStillValid(
       token: token,
       mounted: mounted,
@@ -7762,7 +7772,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           ? FigmaResultSearchStage.loadingMore
           : FigmaResultSearchStage.dealing;
       if (!isMore) {
-        _candidateKeys.clear();
+        _candidateKeys = <String, GlobalKey>{};
         _displayedCandidates = incoming;
         _revealedCandidateIds.clear();
       }
@@ -7808,7 +7818,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       _displayedCandidates = _rankCandidates(_displayedCandidates);
       _searchStage = FigmaResultSearchStage.complete;
       _loadingMoreCandidates = false;
-      _gridVersion += 1;
+      _advanceCandidateGrid();
     });
   }
 
@@ -7857,7 +7867,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
     setState(() {
       _searchStage = FigmaResultSearchStage.reshuffling;
       _revealedCandidateIds.clear();
-      _gridVersion += 1;
+      _advanceCandidateGrid();
     });
   }
 
@@ -7870,7 +7880,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           _displayedCandidates.map((candidate) => candidate.candidateItemId),
         );
       _searchStage = FigmaResultSearchStage.complete;
-      _gridVersion += 1;
+      _advanceCandidateGrid();
     });
   }
 
@@ -8051,6 +8061,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         SnackBar(
           content: Text(failureMessage),
           behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(15, 5, 15, 96),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -8109,6 +8120,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         SnackBar(
           content: Text(resolvedAssistantMessage),
           behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(15, 5, 15, 96),
           duration: const Duration(seconds: 3),
         ),
       );
@@ -8141,7 +8153,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _displayedCandidates = const [];
         _revealedCandidateIds.clear();
         _searchStage = FigmaResultSearchStage.complete;
-        _gridVersion += 1;
+        _advanceCandidateGrid();
       }
     });
     if (remote.candidates.isNotEmpty) {
@@ -8379,7 +8391,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
   }) {
     final ranked = _rankCandidates(candidates);
     if (resetKeys) {
-      _candidateKeys.clear();
+      _candidateKeys = <String, GlobalKey>{};
       _clearCandidateDetailCaches();
     }
     _bindCandidateDetails(ranked);
@@ -8389,7 +8401,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
       ..addAll(ranked.map((candidate) => candidate.candidateItemId));
     _searchStage = FigmaResultSearchStage.complete;
     _loadingMoreCandidates = false;
-    _gridVersion += 1;
+    _advanceCandidateGrid();
   }
 
   void _bindCandidateDetails(Iterable<DemoCandidate> candidates) {
@@ -8481,7 +8493,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         _revealedCandidateIds.add(candidateId);
       }
       _bindCandidateDetails([candidate]);
-      _gridVersion += 1;
+      _advanceCandidateGrid();
     });
     unawaited(
       sessionShoppingCartStore.removeCandidate(
@@ -8506,7 +8518,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
           .where((item) => item.candidateItemId != candidateId)
           .toList(growable: false);
       _revealedCandidateIds.remove(candidateId);
-      _gridVersion += 1;
+      _advanceCandidateGrid();
     });
 
     if (added) {
@@ -8562,6 +8574,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
         : MediaQuery.of(context).padding.top + 16;
     final candidates = _visibleCandidates;
     final gridItemCount = _showLoadingBackCards ? 6 : candidates.length;
+    final gridKeys = _candidateKeys;
     return Scaffold(
       backgroundColor: _SoftCommerceTheme.canvas,
       body: Stack(
@@ -8843,7 +8856,7 @@ class _FigmaResultsPageState extends State<FigmaResultsPage> {
                                     candidate.candidateItemId;
                             final isRevealed = _revealedCandidateIds
                                 .contains(candidate.candidateItemId);
-                            final candidateKey = _candidateKeys.putIfAbsent(
+                            final candidateKey = gridKeys.putIfAbsent(
                               candidate.candidateItemId,
                               GlobalKey.new,
                             );
@@ -11053,6 +11066,8 @@ class FigmaFlipDetailBottomBar extends StatelessWidget {
           Expanded(
             child: ProductAppJumpButton(
               platform: detail.platform,
+              candidateItemId: detail.candidateItemId,
+              checkHandoff: backendEnabled ? requirementSubmitter.checkHandoff : null,
               productId: detail.platformProductId,
               productUrl: detail.productUrl,
               brandId: detail.platformBrandId,
@@ -11627,7 +11642,9 @@ class _FigmaProductDetailPageState extends State<FigmaProductDetailPage> {
 }
 
 class FigmaProductDetailData {
+  final String candidateItemId;
   const FigmaProductDetailData({
+    this.candidateItemId = '',
     required this.title,
     required this.subtitle,
     required this.priceText,
@@ -11778,6 +11795,7 @@ class FigmaProductDetailData {
     ]);
 
     return FigmaProductDetailData(
+      candidateItemId: candidate.candidateItemId,
       title: title,
       subtitle: _detailSubtitle(normalized, candidate),
       priceText: '¥${amount.toStringAsFixed(0)}',
@@ -12945,6 +12963,8 @@ class FigmaDetailBottomBar extends StatelessWidget {
               Expanded(
                 child: ProductAppJumpButton(
                   platform: detail.platform,
+                  candidateItemId: detail.candidateItemId,
+                  checkHandoff: backendEnabled ? requirementSubmitter.checkHandoff : null,
                   productId: detail.platformProductId,
                   productUrl: detail.productUrl,
                   brandId: detail.platformBrandId,

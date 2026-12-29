@@ -45,6 +45,7 @@ void main() {
     test('reuses same in-flight Future for same operationId but allows identical text as new click later', () async {
       final sentOperationIds = <String>[];
       final firstCompleter = Completer<http.Response>();
+      final firstRequestSent = Completer<void>();
       var callCount = 0;
 
       final mockHttp = MockClient((request) async {
@@ -52,6 +53,7 @@ void main() {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
         sentOperationIds.add(body['operationId'] as String);
         if (callCount == 1) {
+          firstRequestSent.complete();
           return firstCompleter.future;
         }
         return http.Response(
@@ -115,6 +117,7 @@ void main() {
         frozenOperation: frozen,
       );
       expect(identical(f1, f2), isTrue);
+      await firstRequestSent.future.timeout(const Duration(seconds: 3));
       expect(callCount, 1);
 
       firstCompleter.complete(
