@@ -295,6 +295,18 @@ export class UserMemoryService {
     const scope = input.scope ?? 'global';
     const schemaVersion = this.schemaRegistry.getSchemaVersion({ blockType: input.blockType, scope });
     const payloadJson = toJsonString(input.payload);
+    if (input.sessionId !== undefined && input.turnIndex !== undefined) {
+      const existingForTurn = await this.prisma.userMemoryProposal.findFirst({
+        where: {
+          userId: input.userId,
+          sessionId: input.sessionId,
+          turnIndex: input.turnIndex,
+          blockType: input.blockType,
+          scope,
+        },
+      });
+      if (existingForTurn) return null;
+    }
     const existingPending = await this.prisma.userMemoryProposal.findFirst({
       where: {
         userId: input.userId,

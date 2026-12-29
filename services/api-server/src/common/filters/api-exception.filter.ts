@@ -73,6 +73,15 @@ export class ApiExceptionFilter implements ExceptionFilter {
   }
 
   private extractDetails(body: Record<string, unknown>) {
+    if (
+      'details' in body &&
+      this.isRecord(body.details) &&
+      Object.keys(body).every((key) =>
+        ['message', 'error', 'statusCode', 'details'].includes(key),
+      )
+    ) {
+      return body.details;
+    }
     const details = { ...body };
     delete details.message;
     delete details.error;

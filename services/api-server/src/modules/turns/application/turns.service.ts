@@ -4,11 +4,25 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHash } from "crypto";
-import { CandidateItem } from "@prisma/client";
+import { CandidateItem, SessionOperationReceipt } from "@prisma/client";
 import { PrismaService } from "../../../persistence/prisma/prisma.service";
+import {
+  assertSessionAccess,
+  buildSessionView,
+  computeOperationFingerprint,
+  isPrismaUniqueConstraintError,
+  parseOperationContext,
+  SessionView,
+  throwCatalogRevisionChanged,
+  throwOperationIdReused,
+  throwStaleView,
+  viewsMatchContext,
+  withSqliteBusyRetry,
+} from "../../../common/http/operation-context.util";
 import { createId } from "../../../common/utils/id";
 import {
   fromJson,
@@ -67,6 +81,7 @@ import {
   SEARCH_QUERY_EMBEDDING_ADAPTER,
   SearchQueryEmbeddingAdapter,
 } from "../../product-pool/application/search-query-embedding-adapter.interface";
+import { CatalogRevisionService } from "../../product-pool/application/catalog-revision.service";
 import { UserMemoryExtractionService } from "../../user-memory/application/user-memory-extraction.service";
 import { CreateTurnDto } from "../dto/create-turn.dto";
 import {
@@ -79,6 +94,24 @@ interface SearchResult {
   fallback: ReturnType<FallbackService["buildFallbackReason"]> | null;
 }
 
+class StaleViewTxSentinel extends Error {
+  constructor() {
+    super("STALE_VIEW_TX");
+  }
+}
+
+class CatalogRevisionStaleTxSentinel extends Error {
+  constructor() {
+    super("CATALOG_REVISION_STALE_TX");
+  }
+}
+
+export interface CreateTurnOptions {
+  userId?: string | null;
+  faultAfterTurnWrite?: boolean;
+  beforeCommitTxHook?: () => Promise<void>;
+}
+
 const SNAPSHOT_REFINE_FIELDS = new Set([
   "sortRule",
   "excludedProductIds",
@@ -87,6 +120,11 @@ const SNAPSHOT_REFINE_FIELDS = new Set([
 
 @Injectable()
 export class TurnsService {
+  private testFaultAfterTurnWrite = false;
+  private testBeforeCommitTxHook:
+    | ((ctx: { sessionId: string; operationId: string; message: string }) => Promise<void>)
+    | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(CONVERSATION_INTENT_ADAPTER)
@@ -106,12 +144,33 @@ export class TurnsService {
     private readonly searchQueryEmbeddingAdapter: SearchQueryEmbeddingAdapter,
     private readonly userMemoryExtraction: UserMemoryExtractionService,
     private readonly config: ConfigService,
+    @Optional()
+    private readonly catalogRevision?: CatalogRevisionService,
   ) {}
 
-  async createTurn(sessionId: string, dto: CreateTurnDto) {
+  setTestHooks(hooks: {
+    faultAfterTurnWrite?: boolean;
+    beforeCommitTxHook?:
+      | ((ctx: { sessionId: string; operationId: string; message: string }) => Promise<void>)
+      | null;
+  }) {
+    if (hooks.faultAfterTurnWrite !== undefined) {
+      this.testFaultAfterTurnWrite = hooks.faultAfterTurnWrite;
+    }
+    if (hooks.beforeCommitTxHook !== undefined) {
+      this.testBeforeCommitTxHook = hooks.beforeCommitTxHook;
+    }
+  }
+
+  async createTurn(
+    sessionId: string,
+    dto: CreateTurnDto,
+    options: CreateTurnOptions = {},
+  ) {
     if (!dto || typeof dto !== "object") {
       throw new BadRequestException("TURN_BODY_REQUIRED");
     }
+    const opCtx = parseOperationContext(dto, { requireOperationId: true });
     dto.message = validateShoppingMessage(dto.message, {
       requiredCode: "TURN_MESSAGE_REQUIRED",
       tooLongCode: "TURN_MESSAGE_TOO_LONG",
@@ -127,9 +186,74 @@ export class TurnsService {
           orderBy: { createdAt: "desc" },
           take: 1,
         },
+        candidateSnapshots: {
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { id: true },
+        },
       },
     });
     if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
+    assertSessionAccess(session, options.userId);
+
+    const currentView = buildSessionView({
+      ...session,
+      activeCandidateSnapshotId:
+        session.activeCandidateSnapshotId ??
+        session.candidateSnapshots[0]?.id ??
+        null,
+    });
+
+    const operationId =
+      opCtx.mode === "strict"
+        ? opCtx.operationId!
+        : createId("legacy_turn_op");
+    const expectedRevision =
+      opCtx.mode === "strict" ? opCtx.expectedRevision : currentView.revision;
+    const expectedCropId =
+      opCtx.mode === "strict" ? opCtx.cropId : currentView.cropId;
+    const expectedSourceSnapshotId =
+      opCtx.mode === "strict"
+        ? opCtx.sourceCandidateSnapshotId
+        : currentView.candidateSnapshotId;
+    const fingerprint = computeOperationFingerprint({
+      operationType: "turn",
+      message: dto.message,
+      filters: dto.filters ?? null,
+      expectedRevision,
+      cropId: expectedCropId,
+      sourceCandidateSnapshotId: expectedSourceSnapshotId,
+    });
+
+    // 1. Check durable operation receipt BEFORE checking current revision so retries
+    //    always replay original outcome even after newer turns have advanced revision.
+    if (opCtx.mode === "strict") {
+      const existingReceipt =
+        await this.prisma.sessionOperationReceipt.findUnique({
+          where: {
+            sessionId_operationId: {
+              sessionId,
+              operationId,
+            },
+          },
+        });
+      if (existingReceipt) {
+        if (existingReceipt.fingerprint !== fingerprint) {
+          throwOperationIdReused();
+        }
+        return this.replayReceipt(sessionId, existingReceipt);
+      }
+
+      if (
+        !viewsMatchContext(currentView, {
+          expectedRevision,
+          cropId: expectedCropId,
+          sourceCandidateSnapshotId: expectedSourceSnapshotId,
+        })
+      ) {
+        throwStaleView(currentView);
+      }
+    }
 
     const nextTurnIndex = session.currentTurnIndex + 1;
     const turnId = createId("turn");
@@ -139,14 +263,10 @@ export class TurnsService {
     const profile = this.candidateSearchContextAdapter.toProfile(
       session.profileSnapshot,
     );
-    await this.conversationContext.createMessage({
-      sessionId,
-      turnIndex: nextTurnIndex,
-      role: "user",
-      content: dto.message,
-      metadata: { source: "turn_api" },
-    });
+    const shouldFaultAfterTurnWrite =
+      options.faultAfterTurnWrite === true || this.testFaultAfterTurnWrite;
 
+    // Pass latestUserMessage explicitly to buildContext WITHOUT writing any pre-tx DB row!
     const context = await this.conversationContext.buildContext({
       sessionId,
       turnIndex: nextTurnIndex,
@@ -187,71 +307,18 @@ export class TurnsService {
       stateChangingTurn = false;
     }
 
+    // ---- Branch 1: Non-state-changing turn ----
     if (!stateChangingTurn) {
-      await this.prisma.$transaction(async (tx) => {
-        await tx.sessionTurn.create({
-          data: {
-            id: turnId,
-            sessionId,
-            turnIndex: nextTurnIndex,
-            message: dto.message,
-            parsedFilterJson: toJsonString({
-              ...parsedTurn,
-              effectiveFilter: currentFilter,
-              stateChangingTurn: false,
-            }),
-          },
-        });
-
-        await tx.conversationMessage.create({
-          data: {
-            id: createId("conv_msg"),
-            sessionId,
-            turnIndex: nextTurnIndex,
-            role: "assistant",
-            content: parsedTurn.assistantMessage,
-            metadataJson: toJsonString({
-              intent: parsedTurn.intent,
-              confidence: parsedTurn.confidence,
-              promptVersion: context.prompt.version,
-              schemaVersion: context.profileSchema.version,
-              outputSchemaVersion: context.outputSchema.version,
-              stateChangingTurn: false,
-            }),
-          },
-        });
-
-        await tx.querySession.update({
-          where: { id: sessionId },
-          data: {
-            currentTurnIndex: nextTurnIndex,
-          },
-        });
-      });
-
-      const summary = await this.conversationContext.maybeUpdateSummary({
+      const committedRevision = expectedRevision + 1;
+      const committedView: SessionView = {
         sessionId,
-        turnIndex: nextTurnIndex,
-        effectiveFilter: currentFilter,
-        promptVersion: context.prompt.version,
-        schemaVersion: context.profileSchema.version,
-        outputSchemaVersion: context.outputSchema.version,
-      });
-      const memoryProposals = session.userId
-        ? await this.userMemoryExtraction.createProposalsFromTurn({
-            userId: session.userId,
-            sessionId,
-            turnIndex: nextTurnIndex,
-            message: dto.message,
-          })
-        : [];
-
-      const updatedCandidates =
-        await this.candidatesService.getCurrentCandidates(sessionId);
-      const updatedSuggestions =
-        await this.suggestionsService.getSuggestions(sessionId);
-
-      return {
+        revision: committedRevision,
+        cropId: expectedCropId,
+        candidateSnapshotId: expectedSourceSnapshotId,
+      };
+      const baseResponsePayload = {
+        view: committedView,
+        operationId,
         turn: {
           turnId,
           turnIndex: nextTurnIndex,
@@ -271,16 +338,12 @@ export class TurnsService {
           promptVersion: context.prompt.version,
           schemaVersion: context.profileSchema.version,
           outputSchemaVersion: context.outputSchema.version,
-          summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
-          recentMessageCount: context.recentMessages.length,
+          summaryCoveredTurnIndex: null as number | null,
+          recentMessageCount: context.recentMessages.length + 1,
           userMemoryContextIncluded:
             context.userMemoryContext !== null &&
             context.userMemoryContext !== undefined,
           stateChangingTurn: false,
-        },
-        memoryProposals: {
-          createdCount: memoryProposals.length,
-          items: memoryProposals,
         },
         session: {
           sessionId,
@@ -288,9 +351,149 @@ export class TurnsService {
           stage: session.stage,
           degraded: session.degraded,
         },
+        fallback: null,
+      };
+
+      if (options.beforeCommitTxHook) await options.beforeCommitTxHook();
+      if (this.testBeforeCommitTxHook) {
+        await this.testBeforeCommitTxHook({
+          sessionId,
+          operationId,
+          message: dto.message,
+        });
+      }
+
+      const replayOrCommitted = await this.commitTurnAtomically({
+        sessionId,
+        operationId,
+        fingerprint,
+        strictMode: opCtx.mode === "strict",
+        expectedRevision,
+        expectedCropId,
+        expectedSourceSnapshotId,
+        txWork: async (tx) => {
+          const updated = await tx.querySession.updateMany({
+            where: {
+              id: sessionId,
+              revision: expectedRevision,
+              activeCropId: expectedCropId,
+              activeCandidateSnapshotId: expectedSourceSnapshotId,
+            },
+            data: {
+              revision: { increment: 1 },
+              currentTurnIndex: nextTurnIndex,
+            },
+          });
+          if (updated.count !== 1) {
+            throw new StaleViewTxSentinel();
+          }
+
+          await tx.sessionTurn.create({
+            data: {
+              id: turnId,
+              sessionId,
+              turnIndex: nextTurnIndex,
+              message: dto.message,
+              parsedFilterJson: toJsonString({
+                ...parsedTurn,
+                effectiveFilter: currentFilter,
+                stateChangingTurn: false,
+              }),
+            },
+          });
+
+          await tx.conversationMessage.create({
+            data: {
+              id: createId("conv_msg"),
+              sessionId,
+              turnIndex: nextTurnIndex,
+              role: "user",
+              content: dto.message,
+              metadataJson: toJsonString({ source: "turn_api" }),
+            },
+          });
+
+          if (shouldFaultAfterTurnWrite) {
+            throw new InternalServerErrorException("INJECTED_TURN_WRITE_FAULT");
+          }
+
+          await tx.conversationMessage.create({
+            data: {
+              id: createId("conv_msg"),
+              sessionId,
+              turnIndex: nextTurnIndex,
+              role: "assistant",
+              content: parsedTurn.assistantMessage,
+              metadataJson: toJsonString({
+                intent: parsedTurn.intent,
+                confidence: parsedTurn.confidence,
+                promptVersion: context.prompt.version,
+                schemaVersion: context.profileSchema.version,
+                outputSchemaVersion: context.outputSchema.version,
+                stateChangingTurn: false,
+              }),
+            },
+          });
+
+          await tx.sessionOperationReceipt.create({
+            data: {
+              id: createId("op_rcpt"),
+              sessionId,
+              operationId,
+              operationType: "turn",
+              fingerprint,
+              turnId,
+              turnIndex: nextTurnIndex,
+              committedRevision,
+              cropId: expectedCropId,
+              candidateSnapshotId: expectedSourceSnapshotId,
+              responseJson: toJsonString(baseResponsePayload),
+            },
+          });
+        },
+      });
+      if (replayOrCommitted.replayed) return replayOrCommitted.response;
+
+      const summary = await this.conversationContext.maybeUpdateSummary({
+        sessionId,
+        turnIndex: nextTurnIndex,
+        effectiveFilter: currentFilter,
+        promptVersion: context.prompt.version,
+        schemaVersion: context.profileSchema.version,
+        outputSchemaVersion: context.outputSchema.version,
+      });
+      const memoryProposals = session.userId
+        ? await this.userMemoryExtraction.createProposalsFromTurn({
+            userId: session.userId,
+            sessionId,
+            turnIndex: nextTurnIndex,
+            message: dto.message,
+          })
+        : [];
+
+      const updatedCandidates =
+        await this.candidatesService.getCandidatesBySnapshotId(
+          sessionId,
+          expectedSourceSnapshotId,
+          committedView,
+          currentFilter,
+        );
+      const updatedSuggestions =
+        await this.suggestionsService.getSuggestions(sessionId);
+
+      return {
+        ...baseResponsePayload,
+        replayed: false,
+        conversationState: {
+          ...baseResponsePayload.conversationState,
+          summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+        },
+        memoryProposals: {
+          createdCount: memoryProposals.length,
+          items: memoryProposals,
+        },
         candidates: updatedCandidates,
         suggestions: updatedSuggestions,
-        fallback: null,
       };
     }
 
@@ -300,6 +503,8 @@ export class TurnsService {
       outputSchemaVersion: context.outputSchema.version,
     });
     this.applyExplicitTurnFilters(filterMerge, dto.filters);
+
+    // ---- Branch 2: Snapshot-refine turn ----
     if (this.isSnapshotRefineTurn(parsedTurn)) {
       const snapshotRefineResult = await this.createSnapshotRefineTurn({
         sessionId,
@@ -310,9 +515,19 @@ export class TurnsService {
         context,
         parsedTurn,
         filterMerge,
+        operationId,
+        fingerprint,
+        strictMode: opCtx.mode === "strict",
+        expectedRevision,
+        expectedCropId,
+        expectedSourceSnapshotId,
+        shouldFaultAfterTurnWrite,
+        beforeCommitTxHook: options.beforeCommitTxHook,
       });
       if (snapshotRefineResult) return snapshotRefineResult;
     }
+
+    // ---- Branch 3: Full re-search turn (with catalogue revision g check, max 1 retry) ----
     const latestPreprocess = session.queryImagePreprocessSnapshots[0] ?? null;
     const sessionAssetIsText = this.isTextQueryAsset(session.imageAsset);
     this.applyCategoryChangeToFilter(
@@ -338,7 +553,8 @@ export class TurnsService {
       this.isTextQueryPreprocessSnapshot(latestPreprocess) ||
       sessionAssetIsText;
     const canReuseExistingQueryEmbedding =
-      !profile || normalizeProductCategory(profile.category) === searchProfile.category;
+      !profile ||
+      normalizeProductCategory(profile.category) === searchProfile.category;
     const existingQueryEmbedding = canReuseExistingQueryEmbedding
       ? this.candidateSearchContextAdapter.toQueryEmbedding(latestPreprocess)
       : [];
@@ -354,270 +570,492 @@ export class TurnsService {
       existingQueryEmbedding.length > 0
         ? existingQueryEmbedding
         : generatedQueryEmbedding;
-    const searchResult = await this.searchShoesWithFallback({
-      keywords: searchKeywords,
-      filters: filterMerge.effectiveFilter,
-      profile: searchProfile,
-      assetId: latestPreprocessIsText ? undefined : session.assetId,
-      queryEmbedding: queryEmbedding.length > 0 ? queryEmbedding : undefined,
-      embeddingKind:
-        existingQueryEmbedding.length > 0
-          ? latestPreprocessIsText
-            ? "multimodal"
-            : "visual"
-          : undefined,
-    });
-    const { candidates, fallback } = searchResult;
-    const assistantMessage = this.buildPostSearchAssistantMessage({
-      message: searchRequestMessage,
-      parsedTurn,
-      candidates,
-      fallback,
-      effectiveFilter: filterMerge.effectiveFilter,
-      filterDiff: filterMerge.filterDiff,
-      profileDiff,
-    });
-    const finalParsedTurn = {
-      ...parsedTurn,
-      assistantMessage,
-      filterDiff: filterMerge.filterDiff,
-      profileDiff,
-      rejectedOperations: filterMerge.rejectedOperations,
-    };
-    const candidateSnapshotId = createId("cand_snap");
-    let preprocessSnapshotId = canReuseExistingQueryEmbedding
-      ? (latestPreprocess?.id ?? null)
-      : null;
 
-    await this.prisma.$transaction(async (tx) => {
-      if (!preprocessSnapshotId && queryEmbedding.length > 0) {
-        preprocessSnapshotId = createId("query_pre");
-        await tx.queryImagePreprocessSnapshot.create({
-          data: {
-            id: preprocessSnapshotId,
-            sessionId,
-            assetId: session.assetId,
-            selectedBoxJson: "{}",
-            detectedBoxesJson: "[]",
-            selectionSource: "text_turn",
-            status: "ready",
-            embeddingProvider: "search_query_adapter",
-            embeddingModel: "text_query_turn",
-            embeddingDimension: queryEmbedding.length,
-            embeddingVectorHash: this.hashVector(queryEmbedding),
-            embeddingVectorJson: toJsonString(queryEmbedding),
-            cropImageRefJson: "{}",
-            rawJson: toJsonString({
-              source: "turn_text_query",
-              message: dto.message,
-              keywords: searchKeywords,
-              profile: searchProfile,
-            }),
-          },
-        });
-      }
+    const committedRevision = expectedRevision + 1;
+    const nextCropId = expectedCropId;
 
-      await tx.sessionTurn.create({
-        data: {
-          id: turnId,
-          sessionId,
+    for (let catalogAttempt = 0; catalogAttempt < 2; catalogAttempt += 1) {
+      const catalogRevBeforeSearch = this.catalogRevision
+        ? await this.catalogRevision.getRevision()
+        : null;
+      const searchResult = await this.searchShoesWithFallback({
+        keywords: searchKeywords,
+        filters: filterMerge.effectiveFilter,
+        profile: searchProfile,
+        assetId: latestPreprocessIsText ? undefined : session.assetId,
+        queryEmbedding: queryEmbedding.length > 0 ? queryEmbedding : undefined,
+        embeddingKind:
+          existingQueryEmbedding.length > 0
+            ? latestPreprocessIsText
+              ? "multimodal"
+              : "visual"
+            : undefined,
+        cropId: expectedCropId,
+        catalogRevision: catalogRevBeforeSearch ?? undefined,
+      });
+      const { candidates, fallback } = searchResult;
+      const assistantMessage = this.buildPostSearchAssistantMessage({
+        message: searchRequestMessage,
+        parsedTurn,
+        candidates,
+        fallback,
+        effectiveFilter: filterMerge.effectiveFilter,
+        filterDiff: filterMerge.filterDiff,
+        profileDiff,
+      });
+      const finalParsedTurn = {
+        ...parsedTurn,
+        assistantMessage,
+        filterDiff: filterMerge.filterDiff,
+        profileDiff,
+        rejectedOperations: filterMerge.rejectedOperations,
+      };
+      const candidateSnapshotId = createId("cand_snap");
+      let preprocessSnapshotId = canReuseExistingQueryEmbedding
+        ? (latestPreprocess?.id ?? null)
+        : null;
+      const committedView: SessionView = {
+        sessionId,
+        revision: committedRevision,
+        cropId: nextCropId,
+        candidateSnapshotId,
+      };
+      const baseResponsePayload = {
+        view: committedView,
+        operationId,
+        turn: {
+          turnId,
           turnIndex: nextTurnIndex,
           message: dto.message,
-          parsedFilterJson: toJsonString({
-            ...finalParsedTurn,
-            effectiveFilter: filterMerge.effectiveFilter,
-          }),
+          parsedFilter: finalParsedTurn,
         },
-      });
-
-      await tx.filterSnapshot.create({
-        data: {
-          id: createId("filter_snap"),
-          ...this.filterState.toSnapshotData({
-            sessionId,
-            turnIndex: nextTurnIndex,
-            effectiveFilter: filterMerge.effectiveFilter,
-            rawJson: filterMerge.rawJson,
-          }),
+        assistantMessage,
+        effectiveFilter: filterMerge.effectiveFilter,
+        filterDiff: filterMerge.filterDiff,
+        profileDiff,
+        filterSources: filterMerge.filterSources,
+        rejectedOperations: filterMerge.rejectedOperations,
+        conversationState: {
+          promptVersion: context.prompt.version,
+          schemaVersion: context.profileSchema.version,
+          outputSchemaVersion: context.outputSchema.version,
+          summaryCoveredTurnIndex: null as number | null,
+          recentMessageCount: context.recentMessages.length + 1,
+          userMemoryContextIncluded:
+            context.userMemoryContext !== null &&
+            context.userMemoryContext !== undefined,
+          stateChangingTurn: true,
         },
-      });
-
-      await tx.candidateSnapshot.create({
-        data: {
-          id: candidateSnapshotId,
+        session: {
           sessionId,
-          turnIndex: nextTurnIndex,
-          degraded: fallback !== null,
-          appliedFilterJson: toJsonString({
-            ...filterMerge.rawJson,
-            fallbackReason: fallback?.reason ?? null,
-          }),
-          items: {
-            create: candidates.map((item, index) =>
-              this.candidateItemAdapter.toCandidateItemData({
-                item,
-                rank: index + 1,
-                pageIndex: Math.floor(index / this.initialReturnLimit()),
-              }),
-            ),
-          },
-        },
-      });
-
-      await tx.conversationMessage.create({
-        data: {
-          id: createId("conv_msg"),
-          sessionId,
-          turnIndex: nextTurnIndex,
-          role: "assistant",
-          content: assistantMessage,
-          metadataJson: toJsonString({
-            intent: parsedTurn.intent,
-            confidence: parsedTurn.confidence,
-            promptVersion: context.prompt.version,
-            schemaVersion: context.profileSchema.version,
-            outputSchemaVersion: context.outputSchema.version,
-            droppedFields: filterMerge.droppedFields,
-            fallbackReason: fallback?.reason ?? null,
-          }),
-        },
-      });
-
-      await tx.querySession.update({
-        where: { id: sessionId },
-        data: {
-          currentTurnIndex: nextTurnIndex,
           status: fallback ? "degraded_ready" : "ready",
           stage: "candidate_ready",
-          categoryHint: searchProfile.category,
           degraded: fallback !== null,
         },
-      });
-      await tx.productProfileSnapshot.upsert({
-        where: { sessionId },
-        create: {
-          id: createId("profile_snap"),
-          sessionId,
-          category: searchProfile.category,
-          brand: searchProfile.brand,
-          size: searchProfile.size,
-          color: searchProfile.color,
-          keywordsJson: toJsonArrayString(searchProfile.keywords),
-          styleTagsJson: toJsonArrayString(searchProfile.styleTags),
-          sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
-          confidence: searchProfile.confidence,
-          rawJson: toJsonString({
-            ...searchProfile.raw,
-            modelLine: searchProfile.modelLine ?? null,
-            colorFamily: searchProfile.colorFamily ?? null,
-            colorway: searchProfile.colorway ?? null,
-            shoeType: searchProfile.shoeType ?? null,
-          }),
-        },
-        update: {
-          category: searchProfile.category,
-          brand: searchProfile.brand,
-          size: searchProfile.size,
-          color: searchProfile.color,
-          keywordsJson: toJsonArrayString(searchProfile.keywords),
-          styleTagsJson: toJsonArrayString(searchProfile.styleTags),
-          sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
-          confidence: searchProfile.confidence,
-          rawJson: toJsonString({
-            ...searchProfile.raw,
-            modelLine: searchProfile.modelLine ?? null,
-            colorFamily: searchProfile.colorFamily ?? null,
-            colorway: searchProfile.colorway ?? null,
-            shoeType: searchProfile.shoeType ?? null,
-          }),
-        },
-      });
+        fallback,
+      };
 
-      if (fallback) {
-        await tx.fallbackSnapshot.create({
-          data: {
-            id: createId("fallback_snap"),
+      if (catalogAttempt === 0) {
+        if (options.beforeCommitTxHook) await options.beforeCommitTxHook();
+        if (this.testBeforeCommitTxHook) {
+          await this.testBeforeCommitTxHook({
             sessionId,
-            reason: fallback.reason,
-            payloadJson: toJsonString(fallback),
+            operationId,
+            message: dto.message,
+          });
+        }
+      }
+
+      try {
+        const replayOrCommitted = await this.commitTurnAtomically({
+          sessionId,
+          operationId,
+          fingerprint,
+          strictMode: opCtx.mode === "strict",
+          expectedRevision,
+          expectedCropId,
+          expectedSourceSnapshotId,
+          txWork: async (tx) => {
+            const updated = await tx.querySession.updateMany({
+              where: {
+                id: sessionId,
+                revision: expectedRevision,
+                activeCropId: expectedCropId,
+                activeCandidateSnapshotId: expectedSourceSnapshotId,
+              },
+              data: {
+                revision: { increment: 1 },
+                currentTurnIndex: nextTurnIndex,
+                activeCandidateSnapshotId: candidateSnapshotId,
+                status: fallback ? "degraded_ready" : "ready",
+                stage: "candidate_ready",
+                categoryHint: searchProfile.category,
+                degraded: fallback !== null,
+              },
+            });
+            if (updated.count !== 1) {
+              throw new StaleViewTxSentinel();
+            }
+
+            if (catalogRevBeforeSearch !== null && this.catalogRevision) {
+              const currentCatalogRev =
+                await this.catalogRevision.getRevision(tx);
+              if (currentCatalogRev !== catalogRevBeforeSearch) {
+                throw new CatalogRevisionStaleTxSentinel();
+              }
+            }
+
+            if (!preprocessSnapshotId && queryEmbedding.length > 0) {
+              preprocessSnapshotId = createId("query_pre");
+              await tx.queryImagePreprocessSnapshot.create({
+                data: {
+                  id: preprocessSnapshotId,
+                  sessionId,
+                  assetId: session.assetId,
+                  selectedBoxJson: "{}",
+                  detectedBoxesJson: "[]",
+                  selectionSource: "text_turn",
+                  status: "ready",
+                  embeddingProvider: "search_query_adapter",
+                  embeddingModel: "text_query_turn",
+                  embeddingDimension: queryEmbedding.length,
+                  embeddingVectorHash: this.hashVector(queryEmbedding),
+                  embeddingVectorJson: toJsonString(queryEmbedding),
+                  cropImageRefJson: "{}",
+                  rawJson: toJsonString({
+                    source: "turn_text_query",
+                    message: dto.message,
+                    keywords: searchKeywords,
+                    profile: searchProfile,
+                  }),
+                },
+              });
+            }
+
+            await tx.sessionTurn.create({
+              data: {
+                id: turnId,
+                sessionId,
+                turnIndex: nextTurnIndex,
+                message: dto.message,
+                parsedFilterJson: toJsonString({
+                  ...finalParsedTurn,
+                  effectiveFilter: filterMerge.effectiveFilter,
+                }),
+              },
+            });
+
+            await tx.conversationMessage.create({
+              data: {
+                id: createId("conv_msg"),
+                sessionId,
+                turnIndex: nextTurnIndex,
+                role: "user",
+                content: dto.message,
+                metadataJson: toJsonString({ source: "turn_api" }),
+              },
+            });
+
+            await tx.filterSnapshot.create({
+              data: {
+                id: createId("filter_snap"),
+                ...this.filterState.toSnapshotData({
+                  sessionId,
+                  turnIndex: nextTurnIndex,
+                  effectiveFilter: filterMerge.effectiveFilter,
+                  rawJson: filterMerge.rawJson,
+                }),
+              },
+            });
+
+            if (shouldFaultAfterTurnWrite) {
+              throw new InternalServerErrorException(
+                "INJECTED_TURN_WRITE_FAULT",
+              );
+            }
+
+            await tx.candidateSnapshot.create({
+              data: {
+                id: candidateSnapshotId,
+                sessionId,
+                turnIndex: nextTurnIndex,
+                degraded: fallback !== null,
+                appliedFilterJson: toJsonString({
+                  ...filterMerge.rawJson,
+                  catalogRevision: catalogRevBeforeSearch,
+                  fallbackReason: fallback?.reason ?? null,
+                }),
+                items: {
+                  create: candidates.map((item, index) =>
+                    this.candidateItemAdapter.toCandidateItemData({
+                      item,
+                      rank: index + 1,
+                      pageIndex: Math.floor(index / this.initialReturnLimit()),
+                    }),
+                  ),
+                },
+              },
+            });
+
+            await tx.conversationMessage.create({
+              data: {
+                id: createId("conv_msg"),
+                sessionId,
+                turnIndex: nextTurnIndex,
+                role: "assistant",
+                content: assistantMessage,
+                metadataJson: toJsonString({
+                  intent: parsedTurn.intent,
+                  confidence: parsedTurn.confidence,
+                  promptVersion: context.prompt.version,
+                  schemaVersion: context.profileSchema.version,
+                  outputSchemaVersion: context.outputSchema.version,
+                  droppedFields: filterMerge.droppedFields,
+                  fallbackReason: fallback?.reason ?? null,
+                }),
+              },
+            });
+
+            await tx.productProfileSnapshot.upsert({
+              where: { sessionId },
+              create: {
+                id: createId("profile_snap"),
+                sessionId,
+                category: searchProfile.category,
+                brand: searchProfile.brand,
+                size: searchProfile.size,
+                color: searchProfile.color,
+                keywordsJson: toJsonArrayString(searchProfile.keywords),
+                styleTagsJson: toJsonArrayString(searchProfile.styleTags),
+                sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
+                confidence: searchProfile.confidence,
+                rawJson: toJsonString({
+                  ...searchProfile.raw,
+                  modelLine: searchProfile.modelLine ?? null,
+                  colorFamily: searchProfile.colorFamily ?? null,
+                  colorway: searchProfile.colorway ?? null,
+                  shoeType: searchProfile.shoeType ?? null,
+                }),
+              },
+              update: {
+                category: searchProfile.category,
+                brand: searchProfile.brand,
+                size: searchProfile.size,
+                color: searchProfile.color,
+                keywordsJson: toJsonArrayString(searchProfile.keywords),
+                styleTagsJson: toJsonArrayString(searchProfile.styleTags),
+                sceneTagsJson: toJsonArrayString(searchProfile.sceneTags),
+                confidence: searchProfile.confidence,
+                rawJson: toJsonString({
+                  ...searchProfile.raw,
+                  modelLine: searchProfile.modelLine ?? null,
+                  colorFamily: searchProfile.colorFamily ?? null,
+                  colorway: searchProfile.colorway ?? null,
+                  shoeType: searchProfile.shoeType ?? null,
+                }),
+              },
+            });
+
+            if (fallback) {
+              await tx.fallbackSnapshot.create({
+                data: {
+                  id: createId("fallback_snap"),
+                  sessionId,
+                  reason: fallback.reason,
+                  payloadJson: toJsonString(fallback),
+                },
+              });
+            }
+
+            await tx.sessionOperationReceipt.create({
+              data: {
+                id: createId("op_rcpt"),
+                sessionId,
+                operationId,
+                operationType: "turn",
+                fingerprint,
+                turnId,
+                turnIndex: nextTurnIndex,
+                committedRevision,
+                cropId: nextCropId,
+                candidateSnapshotId,
+                responseJson: toJsonString(baseResponsePayload),
+              },
+            });
           },
         });
-      }
-    });
 
-    if (preprocessSnapshotId) {
-      await this.candidatesService.createPaginationCursorForSnapshot({
-        sessionId,
-        candidateSnapshotId,
-        preprocessSnapshotId,
-        filter: filterMerge.rawJson,
-        offset: this.initialConsumedOffset(candidates.length),
-        limit: this.initialReturnLimit(),
-        totalCandidates: candidates.length,
-        fallbackSearchAllowed: this.searchMoreFallbackAllowed(queryEmbedding),
-        sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
-      });
-    }
+        if (replayOrCommitted.replayed) return replayOrCommitted.response;
 
-    const summary = await this.conversationContext.maybeUpdateSummary({
-      sessionId,
-      turnIndex: nextTurnIndex,
-      effectiveFilter: filterMerge.effectiveFilter,
-      promptVersion: context.prompt.version,
-      schemaVersion: context.profileSchema.version,
-      outputSchemaVersion: context.outputSchema.version,
-    });
-    const memoryProposals = session.userId
-      ? await this.userMemoryExtraction.createProposalsFromTurn({
-          userId: session.userId,
+        if (preprocessSnapshotId) {
+          await this.candidatesService.createPaginationCursorForSnapshot({
+            sessionId,
+            candidateSnapshotId,
+            preprocessSnapshotId,
+            filter: filterMerge.rawJson,
+            offset: this.initialConsumedOffset(candidates.length),
+            limit: this.initialReturnLimit(),
+            totalCandidates: candidates.length,
+            fallbackSearchAllowed:
+              this.searchMoreFallbackAllowed(queryEmbedding),
+            sortRule: this.toString(filterMerge.effectiveFilter.sortRule),
+          });
+        }
+
+        const summary = await this.conversationContext.maybeUpdateSummary({
           sessionId,
           turnIndex: nextTurnIndex,
-          message: dto.message,
-        })
-      : [];
+          effectiveFilter: filterMerge.effectiveFilter,
+          promptVersion: context.prompt.version,
+          schemaVersion: context.profileSchema.version,
+          outputSchemaVersion: context.outputSchema.version,
+        });
+        const memoryProposals = session.userId
+          ? await this.userMemoryExtraction.createProposalsFromTurn({
+              userId: session.userId,
+              sessionId,
+              turnIndex: nextTurnIndex,
+              message: dto.message,
+            })
+          : [];
 
-    const updatedCandidates =
-      await this.candidatesService.getCurrentCandidates(sessionId);
-    const updatedSuggestions =
-      await this.suggestionsService.getSuggestions(sessionId);
+        const updatedCandidates =
+          await this.candidatesService.getCandidatesBySnapshotId(
+            sessionId,
+            candidateSnapshotId,
+            committedView,
+            filterMerge.effectiveFilter,
+          );
+        const updatedSuggestions =
+          await this.suggestionsService.getSuggestions(sessionId);
+
+        return {
+          ...baseResponsePayload,
+          replayed: false,
+          conversationState: {
+            ...baseResponsePayload.conversationState,
+            summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
+          },
+          memoryProposals: {
+            createdCount: memoryProposals.length,
+            items: memoryProposals,
+          },
+          candidates: updatedCandidates,
+          suggestions: updatedSuggestions,
+        };
+      } catch (error) {
+        if (error instanceof CatalogRevisionStaleTxSentinel) {
+          if (catalogAttempt === 0) continue;
+          throwCatalogRevisionChanged();
+        }
+        throw error;
+      }
+    }
+
+    throwCatalogRevisionChanged();
+  }
+
+  private async commitTurnAtomically(input: {
+    sessionId: string;
+    operationId: string;
+    fingerprint: string;
+    strictMode: boolean;
+    expectedRevision: number;
+    expectedCropId: string | null;
+    expectedSourceSnapshotId: string | null;
+    txWork: (tx: Parameters<Parameters<PrismaService["$transaction"]>[0]>[0]) => Promise<void>;
+  }): Promise<{ replayed: false } | { replayed: true; response: Record<string, unknown> }> {
+    try {
+      await withSqliteBusyRetry(() =>
+        this.prisma.$transaction((tx) => input.txWork(tx)),
+      );
+      return { replayed: false };
+    } catch (error) {
+      if (
+        error instanceof StaleViewTxSentinel ||
+        isPrismaUniqueConstraintError(error)
+      ) {
+        // Re-check receipt for the SAME operationId (handles concurrent identical delivery B2!).
+        if (input.strictMode) {
+          const receipt = await this.prisma.sessionOperationReceipt.findUnique({
+            where: {
+              sessionId_operationId: {
+                sessionId: input.sessionId,
+                operationId: input.operationId,
+              },
+            },
+          });
+          if (receipt) {
+            if (receipt.fingerprint !== input.fingerprint) {
+              throwOperationIdReused();
+            }
+            return {
+              replayed: true,
+              response: await this.replayReceipt(input.sessionId, receipt),
+            };
+          }
+        }
+        const latestSession = await this.prisma.querySession.findUnique({
+          where: { id: input.sessionId },
+          include: {
+            candidateSnapshots: {
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              select: { id: true },
+            },
+          },
+        });
+        if (!latestSession) throw new NotFoundException("SESSION_NOT_FOUND");
+        throwStaleView(
+          buildSessionView({
+            ...latestSession,
+            activeCandidateSnapshotId:
+              latestSession.activeCandidateSnapshotId ??
+              latestSession.candidateSnapshots[0]?.id ??
+              null,
+          }),
+        );
+      }
+      throw error;
+    }
+  }
+
+  private async replayReceipt(
+    sessionId: string,
+    receipt: SessionOperationReceipt,
+  ): Promise<Record<string, unknown>> {
+    const stored = fromJson<Record<string, unknown>>(receipt.responseJson, {});
+    const replayView: SessionView = {
+      sessionId,
+      revision: receipt.committedRevision,
+      cropId: receipt.cropId ?? null,
+      candidateSnapshotId: receipt.candidateSnapshotId ?? null,
+    };
+    const effectiveFilter =
+      stored.effectiveFilter && typeof stored.effectiveFilter === "object"
+        ? (stored.effectiveFilter as Record<string, unknown>)
+        : {};
+    // Reconstruct candidates strictly from the original receipt's candidateSnapshotId,
+    // NEVER calling getCurrentCandidates (which could reflect a later turn!).
+    const candidates = await this.candidatesService.getCandidatesBySnapshotId(
+      sessionId,
+      receipt.candidateSnapshotId ?? null,
+      replayView,
+      effectiveFilter,
+    );
+    const suggestions = await this.suggestionsService.getSuggestions(sessionId);
 
     return {
-      turn: {
-        turnId,
-        turnIndex: nextTurnIndex,
-        message: dto.message,
-        parsedFilter: finalParsedTurn,
-      },
-      assistantMessage,
-      effectiveFilter: filterMerge.effectiveFilter,
-      filterDiff: filterMerge.filterDiff,
-      profileDiff,
-      filterSources: filterMerge.filterSources,
-      rejectedOperations: filterMerge.rejectedOperations,
-      conversationState: {
-        promptVersion: context.prompt.version,
-        schemaVersion: context.profileSchema.version,
-        outputSchemaVersion: context.outputSchema.version,
-        summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
-        recentMessageCount: context.recentMessages.length,
-        userMemoryContextIncluded:
-          context.userMemoryContext !== null &&
-          context.userMemoryContext !== undefined,
-        stateChangingTurn: true,
-      },
+      ...stored,
+      view: replayView,
+      operationId: receipt.operationId,
+      replayed: true,
       memoryProposals: {
-        createdCount: memoryProposals.length,
-        items: memoryProposals,
+        createdCount: 0,
+        items: [],
       },
-      session: {
-        sessionId,
-        status: fallback ? "degraded_ready" : "ready",
-        stage: "candidate_ready",
-        degraded: fallback !== null,
-      },
-      candidates: updatedCandidates,
-      suggestions: updatedSuggestions,
-      fallback,
+      candidates,
+      suggestions,
     };
   }
 
@@ -702,12 +1140,28 @@ export class TurnsService {
     context: Awaited<ReturnType<ConversationContextService["buildContext"]>>;
     parsedTurn: ConversationTurnParseResult;
     filterMerge: FilterMergeResult;
+    operationId: string;
+    fingerprint: string;
+    strictMode: boolean;
+    expectedRevision: number;
+    expectedCropId: string | null;
+    expectedSourceSnapshotId: string | null;
+    shouldFaultAfterTurnWrite: boolean;
+    beforeCommitTxHook?: () => Promise<void>;
   }) {
-    const sourceSnapshot = await this.prisma.candidateSnapshot.findFirst({
-      where: { sessionId: input.sessionId },
-      orderBy: { createdAt: "desc" },
-      include: { items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] } },
-    });
+    const sourceSnapshot = input.expectedSourceSnapshotId
+      ? await this.prisma.candidateSnapshot.findFirst({
+          where: {
+            id: input.expectedSourceSnapshotId,
+            sessionId: input.sessionId,
+          },
+          include: { items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] } },
+        })
+      : await this.prisma.candidateSnapshot.findFirst({
+          where: { sessionId: input.sessionId },
+          orderBy: { createdAt: "desc" },
+          include: { items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] } },
+        });
     if (!sourceSnapshot || sourceSnapshot.items.length === 0) return null;
 
     const sourceCursor = await this.prisma.candidatePaginationCursor.findFirst({
@@ -762,91 +1216,193 @@ export class TurnsService {
     const preprocess = input.session.queryImagePreprocessSnapshots[0] ?? null;
     const queryEmbedding =
       this.candidateSearchContextAdapter.toQueryEmbedding(preprocess);
+    const committedRevision = input.expectedRevision + 1;
+    const committedView: SessionView = {
+      sessionId: input.sessionId,
+      revision: committedRevision,
+      cropId: input.expectedCropId,
+      candidateSnapshotId,
+    };
+    const baseResponsePayload = {
+      view: committedView,
+      operationId: input.operationId,
+      turn: {
+        turnId: input.turnId,
+        turnIndex: input.nextTurnIndex,
+        message: input.message,
+        parsedFilter: finalParsedTurn,
+      },
+      assistantMessage,
+      effectiveFilter: input.filterMerge.effectiveFilter,
+      filterDiff: input.filterMerge.filterDiff,
+      profileDiff: null,
+      filterSources: input.filterMerge.filterSources,
+      rejectedOperations: input.filterMerge.rejectedOperations,
+      conversationState: {
+        promptVersion: input.context.prompt.version,
+        schemaVersion: input.context.profileSchema.version,
+        outputSchemaVersion: input.context.outputSchema.version,
+        summaryCoveredTurnIndex: null as number | null,
+        recentMessageCount: input.context.recentMessages.length + 1,
+        userMemoryContextIncluded:
+          input.context.userMemoryContext !== null &&
+          input.context.userMemoryContext !== undefined,
+        stateChangingTurn: true,
+        snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
+      },
+      session: {
+        sessionId: input.sessionId,
+        status: sourceSnapshot.degraded ? "degraded_ready" : "ready",
+        stage: "candidate_ready",
+        degraded: sourceSnapshot.degraded,
+      },
+      fallback: null,
+    };
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.sessionTurn.create({
-        data: {
-          id: input.turnId,
-          sessionId: input.sessionId,
-          turnIndex: input.nextTurnIndex,
-          message: input.message,
-          parsedFilterJson: toJsonString({
-            ...finalParsedTurn,
-            effectiveFilter: input.filterMerge.effectiveFilter,
-            stateChangingTurn: true,
-            snapshotRefine: true,
-            snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
-          }),
-        },
+    if (input.beforeCommitTxHook) await input.beforeCommitTxHook();
+    if (this.testBeforeCommitTxHook) {
+      await this.testBeforeCommitTxHook({
+        sessionId: input.sessionId,
+        operationId: input.operationId,
+        message: input.message,
       });
+    }
 
-      await tx.filterSnapshot.create({
-        data: {
-          id: createId("filter_snap"),
-          ...this.filterState.toSnapshotData({
+    const replayOrCommitted = await this.commitTurnAtomically({
+      sessionId: input.sessionId,
+      operationId: input.operationId,
+      fingerprint: input.fingerprint,
+      strictMode: input.strictMode,
+      expectedRevision: input.expectedRevision,
+      expectedCropId: input.expectedCropId,
+      expectedSourceSnapshotId: input.expectedSourceSnapshotId,
+      txWork: async (tx) => {
+        const updated = await tx.querySession.updateMany({
+          where: {
+            id: input.sessionId,
+            revision: input.expectedRevision,
+            activeCropId: input.expectedCropId,
+            activeCandidateSnapshotId: input.expectedSourceSnapshotId,
+          },
+          data: {
+            revision: { increment: 1 },
+            currentTurnIndex: input.nextTurnIndex,
+            activeCandidateSnapshotId: candidateSnapshotId,
+            status: sourceSnapshot.degraded ? "degraded_ready" : "ready",
+            stage: "candidate_ready",
+            degraded: sourceSnapshot.degraded,
+          },
+        });
+        if (updated.count !== 1) {
+          throw new StaleViewTxSentinel();
+        }
+
+        await tx.sessionTurn.create({
+          data: {
+            id: input.turnId,
             sessionId: input.sessionId,
             turnIndex: input.nextTurnIndex,
-            effectiveFilter: input.filterMerge.effectiveFilter,
-            rawJson: input.filterMerge.rawJson,
-          }),
-        },
-      });
-
-      await tx.candidateSnapshot.create({
-        data: {
-          id: candidateSnapshotId,
-          sessionId: input.sessionId,
-          turnIndex: input.nextTurnIndex,
-          degraded: sourceSnapshot.degraded,
-          appliedFilterJson: toJsonString({
-            ...input.filterMerge.rawJson,
-            snapshotRefine: true,
-            snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
-            sourceCandidateSnapshotId: sourceSnapshot.id,
-          }),
-          items: {
-            create: sortedItems.map((item, index) =>
-              this.cloneCandidateItemForSnapshot(
-                item,
-                index + 1,
-                Math.floor(index / this.initialReturnLimit()),
-              ),
-            ),
+            message: input.message,
+            parsedFilterJson: toJsonString({
+              ...finalParsedTurn,
+              effectiveFilter: input.filterMerge.effectiveFilter,
+              stateChangingTurn: true,
+              snapshotRefine: true,
+              snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
+            }),
           },
-        },
-      });
+        });
 
-      await tx.conversationMessage.create({
-        data: {
-          id: createId("conv_msg"),
-          sessionId: input.sessionId,
-          turnIndex: input.nextTurnIndex,
-          role: "assistant",
-          content: assistantMessage,
-          metadataJson: toJsonString({
-            intent: input.parsedTurn.intent,
-            confidence: input.parsedTurn.confidence,
-            promptVersion: input.context.prompt.version,
-            schemaVersion: input.context.profileSchema.version,
-            outputSchemaVersion: input.context.outputSchema.version,
-            droppedFields: input.filterMerge.droppedFields,
-            stateChangingTurn: true,
-            snapshotRefine: true,
-            snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
-          }),
-        },
-      });
+        await tx.conversationMessage.create({
+          data: {
+            id: createId("conv_msg"),
+            sessionId: input.sessionId,
+            turnIndex: input.nextTurnIndex,
+            role: "user",
+            content: input.message,
+            metadataJson: toJsonString({ source: "turn_api" }),
+          },
+        });
 
-      await tx.querySession.update({
-        where: { id: input.sessionId },
-        data: {
-          currentTurnIndex: input.nextTurnIndex,
-          status: sourceSnapshot.degraded ? "degraded_ready" : "ready",
-          stage: "candidate_ready",
-          degraded: sourceSnapshot.degraded,
-        },
-      });
+        await tx.filterSnapshot.create({
+          data: {
+            id: createId("filter_snap"),
+            ...this.filterState.toSnapshotData({
+              sessionId: input.sessionId,
+              turnIndex: input.nextTurnIndex,
+              effectiveFilter: input.filterMerge.effectiveFilter,
+              rawJson: input.filterMerge.rawJson,
+            }),
+          },
+        });
+
+        if (input.shouldFaultAfterTurnWrite) {
+          throw new InternalServerErrorException("INJECTED_TURN_WRITE_FAULT");
+        }
+
+        await tx.candidateSnapshot.create({
+          data: {
+            id: candidateSnapshotId,
+            sessionId: input.sessionId,
+            turnIndex: input.nextTurnIndex,
+            degraded: sourceSnapshot.degraded,
+            appliedFilterJson: toJsonString({
+              ...input.filterMerge.rawJson,
+              snapshotRefine: true,
+              snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
+              sourceCandidateSnapshotId: sourceSnapshot.id,
+            }),
+            items: {
+              create: sortedItems.map((item, index) =>
+                this.cloneCandidateItemForSnapshot(
+                  item,
+                  index + 1,
+                  Math.floor(index / this.initialReturnLimit()),
+                ),
+              ),
+            },
+          },
+        });
+
+        await tx.conversationMessage.create({
+          data: {
+            id: createId("conv_msg"),
+            sessionId: input.sessionId,
+            turnIndex: input.nextTurnIndex,
+            role: "assistant",
+            content: assistantMessage,
+            metadataJson: toJsonString({
+              intent: input.parsedTurn.intent,
+              confidence: input.parsedTurn.confidence,
+              promptVersion: input.context.prompt.version,
+              schemaVersion: input.context.profileSchema.version,
+              outputSchemaVersion: input.context.outputSchema.version,
+              droppedFields: input.filterMerge.droppedFields,
+              stateChangingTurn: true,
+              snapshotRefine: true,
+              snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
+            }),
+          },
+        });
+
+        await tx.sessionOperationReceipt.create({
+          data: {
+            id: createId("op_rcpt"),
+            sessionId: input.sessionId,
+            operationId: input.operationId,
+            operationType: "turn",
+            fingerprint: input.fingerprint,
+            turnId: input.turnId,
+            turnIndex: input.nextTurnIndex,
+            committedRevision,
+            cropId: input.expectedCropId,
+            candidateSnapshotId,
+            responseJson: toJsonString(baseResponsePayload),
+          },
+        });
+      },
     });
+    if (replayOrCommitted.replayed) return replayOrCommitted.response;
 
     await this.candidatesService.createPaginationCursorForSnapshot({
       sessionId: input.sessionId,
@@ -876,51 +1432,30 @@ export class TurnsService {
           message: input.message,
         })
       : [];
-    const updatedCandidates = await this.candidatesService.getCurrentCandidates(
-      input.sessionId,
-    );
+    const updatedCandidates =
+      await this.candidatesService.getCandidatesBySnapshotId(
+        input.sessionId,
+        candidateSnapshotId,
+        committedView,
+        input.filterMerge.effectiveFilter,
+      );
     const updatedSuggestions = await this.suggestionsService.getSuggestions(
       input.sessionId,
     );
 
     return {
-      turn: {
-        turnId: input.turnId,
-        turnIndex: input.nextTurnIndex,
-        message: input.message,
-        parsedFilter: finalParsedTurn,
-      },
-      assistantMessage,
-      effectiveFilter: input.filterMerge.effectiveFilter,
-      filterDiff: input.filterMerge.filterDiff,
-      profileDiff: null,
-      filterSources: input.filterMerge.filterSources,
-      rejectedOperations: input.filterMerge.rejectedOperations,
+      ...baseResponsePayload,
+      replayed: false,
       conversationState: {
-        promptVersion: input.context.prompt.version,
-        schemaVersion: input.context.profileSchema.version,
-        outputSchemaVersion: input.context.outputSchema.version,
+        ...baseResponsePayload.conversationState,
         summaryCoveredTurnIndex: summary?.coveredTurnIndex ?? null,
-        recentMessageCount: input.context.recentMessages.length,
-        userMemoryContextIncluded:
-          input.context.userMemoryContext !== null &&
-          input.context.userMemoryContext !== undefined,
-        stateChangingTurn: true,
-        snapshotOnlySort: this.isSnapshotOnlySortTurn(input.parsedTurn),
       },
       memoryProposals: {
         createdCount: memoryProposals.length,
         items: memoryProposals,
       },
-      session: {
-        sessionId: input.sessionId,
-        status: sourceSnapshot.degraded ? "degraded_ready" : "ready",
-        stage: "candidate_ready",
-        degraded: sourceSnapshot.degraded,
-      },
       candidates: updatedCandidates,
       suggestions: updatedSuggestions,
-      fallback: null,
     };
   }
 
@@ -1260,6 +1795,9 @@ export class TurnsService {
     queryEmbedding?: number[];
     embeddingKind?: "visual" | "multimodal";
     limit?: number;
+    scope?: string | null;
+    cropId?: string | null;
+    catalogRevision?: number;
   }): Promise<SearchResult> {
     try {
       const limit = input.limit ?? this.searchPrefetchLimit();
@@ -1277,6 +1815,9 @@ export class TurnsService {
               assetId: input.assetId,
               embeddingKind: "visual",
               limit,
+              scope: input.scope,
+              cropId: input.cropId,
+              catalogRevision: input.catalogRevision,
             })
           : await this.searchProvider.searchShoes({
               ...input,

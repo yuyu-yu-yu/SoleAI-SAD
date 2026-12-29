@@ -169,6 +169,10 @@ export class ConversationContextService {
       orderBy: [{ coveredTurnIndex: 'desc' }, { createdAt: 'desc' }],
     });
     const coveredTurnIndex = latestSummary?.coveredTurnIndex ?? 0;
+    // Deduplicate summary creation per turnIndex so retries never emit duplicate summaries.
+    if (coveredTurnIndex >= input.turnIndex) {
+      return latestSummary;
+    }
     const messages = await this.prisma.conversationMessage.findMany({
       where: {
         sessionId: input.sessionId,

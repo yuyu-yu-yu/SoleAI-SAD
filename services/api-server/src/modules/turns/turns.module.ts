@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
 import { ProductProfileModule } from '../product-profile/product-profile.module';
 import { ProductPoolModule } from '../product-pool/product-pool.module';
 import { SearchModule } from '../search/search.module';
@@ -14,6 +15,7 @@ import { TurnsController } from './controllers/turns.controller';
 
 @Module({
   imports: [
+    AuthModule,
     ProductProfileModule,
     ProductPoolModule,
     SearchModule,
