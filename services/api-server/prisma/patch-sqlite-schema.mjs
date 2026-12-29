@@ -4,6 +4,7 @@ const prisma = new PrismaClient();
 
 try {
   await ensureQuerySessionUserId();
+  await ensureQuerySessionViewColumns();
   await ensureProductImageEmbeddingMetadata();
   await ensureQueryImagePreprocessSnapshot();
   await ensureQueryImagePreprocessPaginationColumns();
@@ -11,8 +12,14 @@ try {
   await ensureCandidatePaginationCursor();
   await ensureSessionCartItem();
   await ensureProductImportChange();
+  await ensureProductRowVersionColumns();
+  await ensureCatalogState();
+  await ensureSessionOperationReceipt();
+  await ensureOfferObservation();
   await ensureProductPoolStatsSnapshot();
   await normalizeProductCategoryScope();
+  await backfillQuerySessionPointers();
+  await ensureUniqueSessionTurnIndex();
   await ensureIndexes();
 } finally {
   await prisma.$disconnect();
@@ -68,6 +75,12 @@ async function ensureIndexes() {
     'CREATE INDEX IF NOT EXISTS "SessionCartItem_candidateItemId_idx" ON "SessionCartItem"("candidateItemId")',
     'CREATE INDEX IF NOT EXISTS "ProductImportChange_batchId_createdAt_idx" ON "ProductImportChange"("batchId", "createdAt")',
     'CREATE INDEX IF NOT EXISTS "ProductImportChange_productId_idx" ON "ProductImportChange"("productId")',
+    'CREATE UNIQUE INDEX IF NOT EXISTS "SessionOperationReceipt_sessionId_operationId_key" ON "SessionOperationReceipt"("sessionId", "operationId")',
+    'CREATE INDEX IF NOT EXISTS "SessionOperationReceipt_sessionId_createdAt_idx" ON "SessionOperationReceipt"("sessionId", "createdAt")',
+    'CREATE UNIQUE INDEX IF NOT EXISTS "OfferObservation_source_eventId_key" ON "OfferObservation"("source", "eventId")',
+    'CREATE INDEX IF NOT EXISTS "OfferObservation_productId_sellerId_skuId_currency_deliveryContext_idx" ON "OfferObservation"("productId", "sellerId", "skuId", "currency", "deliveryContext")',
+    'CREATE INDEX IF NOT EXISTS "OfferObservation_observedPriceAt_idx" ON "OfferObservation"("observedPriceAt")',
+    'CREATE INDEX IF NOT EXISTS "OfferObservation_observedStockAt_idx" ON "OfferObservation"("observedStockAt")',
   ];
   for (const statement of statements) {
     await prisma.$executeRawUnsafe(statement);
@@ -251,6 +264,158 @@ async function ensureProductImageEmbeddingMetadata() {
       await prisma.$executeRawUnsafe(statement);
     }
   }
+}
+
+async function ensureQuerySessionViewColumns() {
+  if (!(await tableExists('QuerySession'))) return;
+  const columns = await prisma.$queryRawUnsafe('PRAGMA table_info("QuerySession")');
+  const names = Array.isArray(columns) ? new Set(columns.map((column) => column.name)) : new Set();
+  const statements = [
+    ['revision', 'ALTER TABLE "QuerySession" ADD COLUMN "revision" INTEGER NOT NULL DEFAULT 0'],
+    ['activeCropId', 'ALTER TABLE "QuerySession" ADD COLUMN "activeCropId" TEXT'],
+    ['activeCandidateSnapshotId', 'ALTER TABLE "QuerySession" ADD COLUMN "activeCandidateSnapshotId" TEXT'],
+  ];
+  for (const [name, statement] of statements) {
+    if (!names.has(name)) {
+      await prisma.$executeRawUnsafe(statement);
+    }
+  }
+}
+
+async function ensureProductRowVersionColumns() {
+  if (await tableExists('Product')) {
+    const columns = await prisma.$queryRawUnsafe('PRAGMA table_info("Product")');
+    const names = Array.isArray(columns) ? new Set(columns.map((column) => column.name)) : new Set();
+    if (!names.has('rowVersion')) {
+      await prisma.$executeRawUnsafe('ALTER TABLE "Product" ADD COLUMN "rowVersion" INTEGER NOT NULL DEFAULT 1');
+    }
+  }
+  if (await tableExists('ProductImportChange')) {
+    const columns = await prisma.$queryRawUnsafe('PRAGMA table_info("ProductImportChange")');
+    const names = Array.isArray(columns) ? new Set(columns.map((column) => column.name)) : new Set();
+    if (!names.has('afterRowVersion')) {
+      await prisma.$executeRawUnsafe('ALTER TABLE "ProductImportChange" ADD COLUMN "afterRowVersion" INTEGER');
+    }
+  }
+}
+
+async function ensureCatalogState() {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CatalogState" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "revision" INTEGER NOT NULL DEFAULT 1,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    INSERT OR IGNORE INTO "CatalogState" ("id", "revision", "updatedAt")
+    VALUES ('default', 1, CURRENT_TIMESTAMP)
+  `);
+}
+
+async function ensureSessionOperationReceipt() {
+  if (await tableExists('SessionOperationReceipt')) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "SessionOperationReceipt" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "sessionId" TEXT NOT NULL,
+      "operationId" TEXT NOT NULL,
+      "operationType" TEXT NOT NULL DEFAULT 'turn',
+      "fingerprint" TEXT NOT NULL,
+      "turnId" TEXT,
+      "turnIndex" INTEGER,
+      "committedRevision" INTEGER NOT NULL,
+      "cropId" TEXT,
+      "candidateSnapshotId" TEXT,
+      "responseJson" TEXT NOT NULL DEFAULT '{}',
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "SessionOperationReceipt_sessionId_fkey"
+        FOREIGN KEY ("sessionId") REFERENCES "QuerySession" ("id")
+        ON DELETE CASCADE ON UPDATE CASCADE
+    )
+  `);
+}
+
+async function ensureOfferObservation() {
+  if (await tableExists('OfferObservation')) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "OfferObservation" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "productId" TEXT NOT NULL,
+      "sellerId" TEXT NOT NULL,
+      "skuId" TEXT NOT NULL,
+      "currency" TEXT NOT NULL DEFAULT 'CNY',
+      "deliveryContext" TEXT NOT NULL,
+      "source" TEXT NOT NULL,
+      "eventId" TEXT NOT NULL,
+      "productPriceFen" INTEGER NOT NULL,
+      "shippingFen" INTEGER,
+      "mandatoryFeesFen" INTEGER NOT NULL DEFAULT 0,
+      "discountFen" INTEGER NOT NULL DEFAULT 0,
+      "stockStatus" TEXT NOT NULL,
+      "variantMatched" BOOLEAN NOT NULL DEFAULT true,
+      "conditionMatched" BOOLEAN NOT NULL DEFAULT true,
+      "isPromo" BOOLEAN NOT NULL DEFAULT false,
+      "observedPriceAt" DATETIME NOT NULL,
+      "observedStockAt" DATETIME NOT NULL,
+      "promoEndsAt" DATETIME,
+      "sellerDeadlineAt" DATETIME,
+      "collectedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+async function backfillQuerySessionPointers() {
+  if (!(await tableExists('QuerySession'))) return;
+  if (await tableExists('QueryImagePreprocessSnapshot')) {
+    await prisma.$executeRawUnsafe(`
+      UPDATE "QuerySession"
+      SET "activeCropId" = (
+        SELECT q."id"
+        FROM "QueryImagePreprocessSnapshot" q
+        WHERE q."sessionId" = "QuerySession"."id"
+        ORDER BY q."createdAt" DESC, q."rowid" DESC
+        LIMIT 1
+      )
+      WHERE "activeCropId" IS NULL
+    `);
+  }
+  if (await tableExists('CandidateSnapshot')) {
+    await prisma.$executeRawUnsafe(`
+      UPDATE "QuerySession"
+      SET "activeCandidateSnapshotId" = (
+        SELECT c."id"
+        FROM "CandidateSnapshot" c
+        WHERE c."sessionId" = "QuerySession"."id"
+        ORDER BY c."createdAt" DESC, c."rowid" DESC
+        LIMIT 1
+      )
+      WHERE "activeCandidateSnapshotId" IS NULL
+    `);
+  }
+}
+
+async function ensureUniqueSessionTurnIndex() {
+  if (!(await tableExists('SessionTurn'))) return;
+  const duplicates = await prisma.$queryRawUnsafe(`
+    SELECT "sessionId", "turnIndex", COUNT(*) AS "count"
+    FROM "SessionTurn"
+    GROUP BY "sessionId", "turnIndex"
+    HAVING COUNT(*) > 1
+  `);
+  if (Array.isArray(duplicates) && duplicates.length > 0) {
+    const summary = duplicates
+      .map((row) => `sessionId=${row.sessionId},turnIndex=${row.turnIndex},count=${Number(row.count)}`)
+      .join('; ');
+    console.error(
+      `[patch-sqlite-schema] Refusing destructive migration: duplicate SessionTurn (sessionId, turnIndex) rows detected: ${summary}`,
+    );
+    throw new Error(`MIGRATION_ABORTED_DUPLICATE_SESSION_TURNS:${summary}`);
+  }
+  await prisma.$executeRawUnsafe('DROP INDEX IF EXISTS "SessionTurn_sessionId_turnIndex_idx"');
+  await prisma.$executeRawUnsafe(
+    'CREATE UNIQUE INDEX IF NOT EXISTS "SessionTurn_sessionId_turnIndex_key" ON "SessionTurn"("sessionId", "turnIndex")',
+  );
 }
 
 async function tableExists(tableName) {

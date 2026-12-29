@@ -51,30 +51,34 @@ model UserCredential {
 }
 
 model QuerySession {
-  id                 String                   @id
-  assetId            String
-  userId             String?
-  status             String
-  stage              String
-  entrySource        String
-  categoryHint       String?
-  currentTurnIndex   Int                      @default(0)
-  degraded           Boolean                  @default(false)
-  startedAt          DateTime                 @default(now())
-  lastActiveAt       DateTime                 @updatedAt
-  imageAsset         ImageAsset               @relation(fields: [assetId], references: [id])
-  user               User?                    @relation(fields: [userId], references: [id])
-  profileSnapshot    ProductProfileSnapshot?
-  turns              SessionTurn[]
-  filterSnapshots    FilterSnapshot[]
-  candidateSnapshots CandidateSnapshot[]
-  fallbackSnapshots  FallbackSnapshot[]
-  conversationMessages ConversationMessage[]
-  conversationSummaries ConversationSummary[]
-  memoryProposals      UserMemoryProposal[]
+  id                        String                   @id
+  assetId                   String
+  userId                    String?
+  status                    String
+  stage                     String
+  entrySource               String
+  categoryHint              String?
+  currentTurnIndex          Int                      @default(0)
+  revision                  Int                      @default(0)
+  activeCropId              String?
+  activeCandidateSnapshotId String?
+  degraded                  Boolean                  @default(false)
+  startedAt                 DateTime                 @default(now())
+  lastActiveAt              DateTime                 @updatedAt
+  imageAsset                ImageAsset               @relation(fields: [assetId], references: [id])
+  user                      User?                    @relation(fields: [userId], references: [id])
+  profileSnapshot           ProductProfileSnapshot?
+  turns                     SessionTurn[]
+  filterSnapshots           FilterSnapshot[]
+  candidateSnapshots        CandidateSnapshot[]
+  fallbackSnapshots         FallbackSnapshot[]
+  conversationMessages      ConversationMessage[]
+  conversationSummaries     ConversationSummary[]
+  memoryProposals           UserMemoryProposal[]
   queryImagePreprocessSnapshots QueryImagePreprocessSnapshot[]
   candidatePaginationCursors CandidatePaginationCursor[]
-  cartItems          SessionCartItem[]
+  cartItems                 SessionCartItem[]
+  operationReceipts         SessionOperationReceipt[]
 
   @@index([userId])
 }
@@ -130,7 +134,26 @@ model SessionTurn {
   createdAt        DateTime     @default(now())
   session          QuerySession @relation(fields: [sessionId], references: [id])
 
-  @@index([sessionId, turnIndex])
+  @@unique([sessionId, turnIndex])
+}
+
+model SessionOperationReceipt {
+  id                  String       @id
+  sessionId           String
+  operationId         String
+  operationType       String       @default("turn")
+  fingerprint         String
+  turnId              String?
+  turnIndex           Int?
+  committedRevision   Int
+  cropId              String?
+  candidateSnapshotId String?
+  responseJson        String       @default("{}")
+  createdAt           DateTime     @default(now())
+  session             QuerySession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, operationId])
+  @@index([sessionId, createdAt])
 }
 
 model ConversationMessage {
@@ -359,16 +382,23 @@ model ProductPoolStatsSnapshot {
   updatedAt   DateTime @updatedAt
 }
 
+model CatalogState {
+  id        String   @id
+  revision  Int      @default(1)
+  updatedAt DateTime @updatedAt
+}
+
 model ProductImportChange {
-  id           String             @id
-  batchId      String
-  productId    String
-  action       String
-  beforeJson   String             @default("{}")
-  afterJson    String             @default("{}")
-  rolledBackAt DateTime?
-  createdAt    DateTime           @default(now())
-  batch        ProductImportBatch @relation(fields: [batchId], references: [id])
+  id              String             @id
+  batchId         String
+  productId       String
+  action          String
+  beforeJson      String             @default("{}")
+  afterJson       String             @default("{}")
+  afterRowVersion Int?
+  rolledBackAt    DateTime?
+  createdAt       DateTime           @default(now())
+  batch           ProductImportBatch @relation(fields: [batchId], references: [id])
 
   @@index([batchId, createdAt])
   @@index([productId])
@@ -401,6 +431,7 @@ model Product {
   normalizedTagsJson String                  @default("{}")
   rawPayloadJson     String                  @default("{}")
   tagConfidence      Float?
+  rowVersion         Int                     @default(1)
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
   importBatch        ProductImportBatch?     @relation(fields: [importBatchId], references: [id])
@@ -416,6 +447,35 @@ model Product {
   @@index([category])
   @@index([brand, category])
   @@index([modelLine])
+}
+
+model OfferObservation {
+  id               String    @id
+  productId        String
+  sellerId         String
+  skuId            String
+  currency         String    @default("CNY")
+  deliveryContext  String
+  source           String
+  eventId          String
+  productPriceFen  Int
+  shippingFen      Int?
+  mandatoryFeesFen Int       @default(0)
+  discountFen      Int       @default(0)
+  stockStatus      String
+  variantMatched   Boolean   @default(true)
+  conditionMatched Boolean   @default(true)
+  isPromo          Boolean   @default(false)
+  observedPriceAt  DateTime
+  observedStockAt  DateTime
+  promoEndsAt      DateTime?
+  sellerDeadlineAt DateTime?
+  collectedAt      DateTime  @default(now())
+
+  @@unique([source, eventId])
+  @@index([productId, sellerId, skuId, currency, deliveryContext])
+  @@index([observedPriceAt])
+  @@index([observedStockAt])
 }
 
 model ProductTagAudit {
