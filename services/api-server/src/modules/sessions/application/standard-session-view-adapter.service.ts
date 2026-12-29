@@ -26,13 +26,22 @@ export class StandardSessionViewAdapterService implements SessionViewAdapter {
       ? fromJson<Record<string, unknown>>(activeFilter.rawJson, {})
       : {};
     const candidateSnapshot = session.candidateSnapshots[0] ?? null;
+    const view = {
+      sessionId: session.id,
+      revision: typeof session.revision === "number" ? session.revision : 0,
+      cropId: session.activeCropId ?? null,
+      candidateSnapshotId:
+        session.activeCandidateSnapshotId ?? candidateSnapshot?.id ?? null,
+    };
 
     return {
+      view,
       session: {
         sessionId: session.id,
         status: session.status,
         stage: session.stage,
         currentTurnIndex: session.currentTurnIndex,
+        revision: view.revision,
         entrySource: session.entrySource,
         userId: session.userId,
         startedAt: session.startedAt.toISOString(),

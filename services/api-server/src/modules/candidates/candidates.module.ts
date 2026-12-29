@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
+import { ProductPoolModule } from '../product-pool/product-pool.module';
 import { SearchModule } from '../search/search.module';
 import { TrendOutfitModule } from '../trend-outfit/trend-outfit.module';
 import { CANDIDATE_CURSOR_ADAPTER } from './application/candidate-cursor-adapter.interface';
@@ -13,7 +15,7 @@ import { StandardCandidateViewAdapterService } from './application/standard-cand
 import { CandidatesController } from './controllers/candidates.controller';
 
 @Module({
-  imports: [SearchModule, TrendOutfitModule],
+  imports: [AuthModule, ProductPoolModule, SearchModule, TrendOutfitModule],
   controllers: [CandidatesController],
   providers: [
     CandidatesService,

@@ -12,4 +12,7 @@ export class UpdateProductProfileDto {
   sceneTags?: string[];
   keywords?: string[];
   confidence?: number;
+  expectedRevision?: number;
+  cropId?: string | null;
+  sourceCandidateSnapshotId?: string | null;
 }

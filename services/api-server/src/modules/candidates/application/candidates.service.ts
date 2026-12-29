@@ -1,7 +1,17 @@
-import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { Inject, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { CandidateItem } from "@prisma/client";
+import {
+  assertSessionAccess,
+  buildSessionView,
+  SessionView,
+} from "../../../common/http/operation-context.util";
 import { createId } from "../../../common/utils/id";
+import {
+  OfferComparisonDecision,
+  OfferQuoteService,
+  OfferScopeKey,
+} from "../../product-pool/application/offer-quote.service";
 import {
   SEARCH_PROVIDER,
   SearchProvider,
@@ -45,7 +55,17 @@ export class CandidatesService {
     private readonly candidateViewAdapter: CandidateViewAdapter,
     private readonly config: ConfigService,
     private readonly trendOutfitService: TrendOutfitService,
+    @Optional()
+    private readonly offerQuoteService?: OfferQuoteService,
   ) {}
+
+  async evaluateOfferComparison(
+    keys: OfferScopeKey[],
+    options: { context?: "browse" | "handoff"; nowMs?: number } = {},
+  ): Promise<OfferComparisonDecision | null> {
+    if (!this.offerQuoteService) return null;
+    return this.offerQuoteService.compareOffers(keys, options);
+  }
 
   emptyCandidateSet(appliedFilter: Record<string, unknown>) {
     return {
@@ -62,15 +82,61 @@ export class CandidatesService {
     };
   }
 
-  async getCurrentCandidates(sessionId: string) {
+  async getCurrentCandidates(
+    sessionId: string,
+    options: { userId?: string | null } = {},
+  ) {
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
     });
     if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
+    assertSessionAccess(session, options.userId);
 
+    const snapshot = session.activeCandidateSnapshotId
+      ? await this.prisma.candidateSnapshot.findFirst({
+          where: { id: session.activeCandidateSnapshotId, sessionId },
+          include: {
+            _count: { select: { items: true } },
+            items: {
+              orderBy: [{ rank: "asc" }, { amount: "asc" }],
+              take: this.initialReturnLimit(),
+            },
+          },
+        })
+      : await this.prisma.candidateSnapshot.findFirst({
+          where: { sessionId },
+          orderBy: { createdAt: "desc" },
+          include: {
+            _count: { select: { items: true } },
+            items: {
+              orderBy: [{ rank: "asc" }, { amount: "asc" }],
+              take: this.initialReturnLimit(),
+            },
+          },
+        });
+    if (!snapshot) throw new NotFoundException("CANDIDATE_SNAPSHOT_NOT_FOUND");
+
+    const view = buildSessionView({
+      ...session,
+      activeCandidateSnapshotId: session.activeCandidateSnapshotId ?? snapshot.id,
+    });
+    return this.formatCandidateSnapshotResponse(sessionId, snapshot, view);
+  }
+
+  async getCandidatesBySnapshotId(
+    sessionId: string,
+    candidateSnapshotId: string | null,
+    view: SessionView,
+    fallbackAppliedFilter: Record<string, unknown> = {},
+  ) {
+    if (!candidateSnapshotId) {
+      return {
+        view,
+        ...this.emptyCandidateSet(fallbackAppliedFilter),
+      };
+    }
     const snapshot = await this.prisma.candidateSnapshot.findFirst({
-      where: { sessionId },
-      orderBy: { createdAt: "desc" },
+      where: { id: candidateSnapshotId, sessionId },
       include: {
         _count: { select: { items: true } },
         items: {
@@ -79,8 +145,25 @@ export class CandidatesService {
         },
       },
     });
-    if (!snapshot) throw new NotFoundException("CANDIDATE_SNAPSHOT_NOT_FOUND");
+    if (!snapshot) {
+      return {
+        view,
+        ...this.emptyCandidateSet(fallbackAppliedFilter),
+      };
+    }
+    return this.formatCandidateSnapshotResponse(sessionId, snapshot, view);
+  }
 
+  private async formatCandidateSnapshotResponse(
+    sessionId: string,
+    snapshot: {
+      id: string;
+      degraded: boolean;
+      appliedFilterJson: string;
+      items: CandidateItem[];
+    },
+    view: SessionView,
+  ) {
     const fallbackSnapshot = snapshot.degraded
       ? await this.prisma.fallbackSnapshot.findFirst({
           where: { sessionId },
@@ -100,6 +183,7 @@ export class CandidatesService {
     );
 
     return {
+      view,
       candidateSnapshotId: snapshot.id,
       degraded: snapshot.degraded,
       appliedFilter,
@@ -120,9 +204,18 @@ export class CandidatesService {
     };
   }
 
-  async getMoreCandidates(sessionId: string, dto: MoreCandidatesDto) {
+  async getMoreCandidates(
+    sessionId: string,
+    dto: MoreCandidatesDto,
+    options: { userId?: string | null } = {},
+  ) {
     const limit = this.candidateCursorAdapter.normalizeLimit(dto.limit);
-    const context = await this.buildMoreContext(sessionId, dto.cursor, limit);
+    const context = await this.buildMoreContext(
+      sessionId,
+      dto.cursor,
+      limit,
+      options.userId,
+    );
     const previousOffset = Math.max(0, context.cursor.offset);
     if (
       context.cursor.exhausted &&
@@ -261,18 +354,23 @@ export class CandidatesService {
     });
   }
 
-  async getCandidateDetail(candidateItemId: string) {
+  async getCandidateDetail(
+    candidateItemId: string,
+    options: { userId?: string | null } = {},
+  ) {
     const item = await this.prisma.candidateItem.findUnique({
       where: { id: candidateItemId },
       include: {
         snapshot: {
           include: {
+            session: { select: { id: true, userId: true } },
             items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] },
           },
         },
       },
     });
     if (!item) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
+    assertSessionAccess(item.snapshot.session, options.userId);
 
     const priceRank =
       item.snapshot.items.findIndex((candidate) => candidate.id === item.id) +
@@ -284,15 +382,19 @@ export class CandidatesService {
     );
   }
 
-  async getSessionCart(sessionId: string) {
+  async getSessionCart(
+    sessionId: string,
+    options: { userId?: string | null } = {},
+  ) {
     const session = this.toString(sessionId);
     if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
 
     const exists = await this.prisma.querySession.findUnique({
       where: { id: session },
-      select: { id: true },
+      select: { id: true, userId: true },
     });
     if (!exists) throw new NotFoundException("SESSION_NOT_FOUND");
+    assertSessionAccess(exists, options.userId);
 
     const cartItems = await this.prisma.sessionCartItem.findMany({
       where: { sessionId: session },
@@ -329,11 +431,19 @@ export class CandidatesService {
     sessionId: string,
     candidateItemId: string,
     dto: ShortlistCandidateDto = {},
+    options: { userId?: string | null } = {},
   ) {
     const session = this.toString(sessionId);
     const candidate = this.toString(candidateItemId);
     if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
     if (!candidate) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
+
+    const sessionRecord = await this.prisma.querySession.findUnique({
+      where: { id: session },
+      select: { id: true, userId: true },
+    });
+    if (!sessionRecord) throw new NotFoundException("SESSION_NOT_FOUND");
+    assertSessionAccess(sessionRecord, options.userId);
 
     const item = await this.prisma.candidateItem.findFirst({
       where: {
@@ -392,11 +502,22 @@ export class CandidatesService {
     };
   }
 
-  async removeFromSessionCart(sessionId: string, candidateItemId: string) {
+  async removeFromSessionCart(
+    sessionId: string,
+    candidateItemId: string,
+    options: { userId?: string | null } = {},
+  ) {
     const session = this.toString(sessionId);
     const candidate = this.toString(candidateItemId);
     if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
     if (!candidate) throw new NotFoundException("CANDIDATE_ITEM_NOT_FOUND");
+
+    const sessionRecord = await this.prisma.querySession.findUnique({
+      where: { id: session },
+      select: { id: true, userId: true },
+    });
+    if (!sessionRecord) throw new NotFoundException("SESSION_NOT_FOUND");
+    assertSessionAccess(sessionRecord, options.userId);
 
     const deleted = await this.prisma.sessionCartItem.deleteMany({
       where: {
@@ -417,6 +538,7 @@ export class CandidatesService {
     sessionId: string,
     cursorId: string | undefined,
     limit: number,
+    userId?: string | null,
   ) {
     const session = await this.prisma.querySession.findUnique({
       where: { id: sessionId },
@@ -435,8 +557,14 @@ export class CandidatesService {
       },
     });
     if (!session) throw new NotFoundException("SESSION_NOT_FOUND");
+    assertSessionAccess(session, userId);
 
-    const snapshot = session.candidateSnapshots[0];
+    const snapshot = session.activeCandidateSnapshotId
+      ? (await this.prisma.candidateSnapshot.findFirst({
+          where: { id: session.activeCandidateSnapshotId, sessionId },
+          include: { items: { orderBy: [{ rank: "asc" }, { amount: "asc" }] } },
+        })) ?? session.candidateSnapshots[0]
+      : session.candidateSnapshots[0];
     if (!snapshot) throw new NotFoundException("CANDIDATE_SNAPSHOT_NOT_FOUND");
 
     const preprocess = session.queryImagePreprocessSnapshots[0] ?? null;

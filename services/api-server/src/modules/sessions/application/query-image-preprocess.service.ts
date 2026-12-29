@@ -33,6 +33,7 @@ interface CropAndEmbedResult {
 }
 
 interface CropReadyEvent {
+  cropId?: string;
   queryImageUrl: string;
   cropImageRef: Record<string, unknown>;
   selectedBox: NormalizedSubjectBox;
@@ -176,17 +177,20 @@ export class QueryImagePreprocessService {
     onCropReady?: CropReadyCallback;
     raw: Record<string, unknown>;
   }) {
+    const snapshotId = createId('query_pre');
     const crop = await this.cropAndEmbed(
       input.asset,
       input.selectedBox,
       input.profile,
-      input.onCropReady,
+      input.onCropReady
+        ? (event) => input.onCropReady!({ ...event, cropId: snapshotId })
+        : undefined,
       input.embeddingKind,
     );
     const metadata = this.asRecord(crop.raw.imageMetadata);
     const snapshot = await this.prisma.queryImagePreprocessSnapshot.create({
       data: {
-        id: createId('query_pre'),
+        id: snapshotId,
         sessionId: input.sessionId,
         assetId: input.asset.id,
         selectedBoxJson: toJsonString(input.selectedBox),

@@ -11,4 +11,7 @@ export interface UpdateSubjectSelectionDto {
   assetId?: string;
   box: NormalizedSubjectBoxDto;
   selectionSource?: 'user_adjusted' | 'manual' | 'auto';
+  expectedRevision?: number;
+  cropId?: string | null;
+  sourceCandidateSnapshotId?: string | null;
 }

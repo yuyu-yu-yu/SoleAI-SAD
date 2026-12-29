@@ -56,17 +56,29 @@ export class SessionsController {
   }
 
   @Get(":sessionId")
-  async getSession(@Param("sessionId") sessionId: string) {
-    return ok(await this.sessionsService.getSession(sessionId));
+  async getSession(
+    @Param("sessionId") sessionId: string,
+    @Headers("authorization") authorization?: string,
+  ) {
+    const user = await this.auth.getUserFromAuthorization(authorization);
+    return ok(
+      await this.sessionsService.getSession(sessionId, {
+        userId: user?.userId ?? null,
+      }),
+    );
   }
 
   @Post(":sessionId/subject-selection")
   async updateSubjectSelection(
     @Param("sessionId") sessionId: string,
     @Body() dto: UpdateSubjectSelectionDto,
+    @Headers("authorization") authorization?: string,
   ) {
+    const user = await this.auth.getUserFromAuthorization(authorization);
     return ok(
-      await this.sessionsService.updateSubjectSelection(sessionId, dto),
+      await this.sessionsService.updateSubjectSelection(sessionId, dto, {
+        userId: user?.userId ?? null,
+      }),
     );
   }
 
@@ -74,13 +86,28 @@ export class SessionsController {
   async updateProductProfile(
     @Param("sessionId") sessionId: string,
     @Body() dto: UpdateProductProfileDto,
+    @Headers("authorization") authorization?: string,
   ) {
-    return ok(await this.sessionsService.updateProductProfile(sessionId, dto));
+    const user = await this.auth.getUserFromAuthorization(authorization);
+    return ok(
+      await this.sessionsService.updateProductProfile(sessionId, dto, {
+        userId: user?.userId ?? null,
+      }),
+    );
   }
 
   @Post(":sessionId/candidates/refine")
-  async refineCandidates(@Param("sessionId") sessionId: string) {
-    return ok(await this.sessionsService.refineCandidates(sessionId));
+  async refineCandidates(
+    @Param("sessionId") sessionId: string,
+    @Body() body?: Record<string, unknown>,
+    @Headers("authorization") authorization?: string,
+  ) {
+    const user = await this.auth.getUserFromAuthorization(authorization);
+    return ok(
+      await this.sessionsService.refineCandidates(sessionId, body, {
+        userId: user?.userId ?? null,
+      }),
+    );
   }
 
   @Sse(":sessionId/search-events")
