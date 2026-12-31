@@ -4,7 +4,7 @@
 
 SoleAI 面向全品类商品的识图搜索、多轮对话筛选与跨平台比价（本阶段以鞋类作为代表性高混淆演示与评测品类）。用户拍下目标商品，修正识别出的品牌或框选区域，再说“不要二手，200 元以内”，系统在保留上一轮条件的同时缩小候选范围；选定规格和店铺后，区分列表标价与实际到手价。
 
-[学期记录与源码对照](docs/semester.md) · [A3 技术设计与实验方案](docs/a3-plan.md) · [实验记录模板](docs/experiment-record.md)
+[复验与运行指南](docs/sid-review.md) · [数据库迁移与回滚说明](docs/a3-fang/migration-guide.md)
 
 **A3 联合复验**　已合并目录版本、Redis 共享缓存、会话并发控制、重试回执、迟到识别保护和跳转前报价重核。合并版通过 162 条服务端单测、3 条 HTTP 测试和 42 条 Flutter 测试。真实 NestJS、SQLite、Redis 和 Flutter 测试客户端已在本地联调，商家侧使用本机 HTTP 测试服务。见[复验步骤、数据和范围](docs/sid-review.md)。
 

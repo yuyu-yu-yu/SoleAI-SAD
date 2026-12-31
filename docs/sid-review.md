@@ -1,6 +1,6 @@
 # SoleAI SID · Part III reproduction guide
 
-This snapshot combines course baseline `fae9691`, two independent returns and the integration changes. The June revision linked in the README identifies the earlier prototype. The accompanying report evaluates the source in this directory. The original plans in `docs/a3-plan.md` and the two contributor guides describe earlier stages. Use the report and the attached evidence for the measured outcomes.
+This snapshot combines course baseline `fae9691`, two independent returns and the integration changes. The June revision linked in the README identifies the earlier prototype. The accompanying report evaluates the source in this directory. Use the report and the attached evidence for the measured outcomes.
 
 ## Reproduce the controlled study
 
@@ -89,7 +89,7 @@ The 50 negative controls include 40 membership errors and ten Rows key-isolation
 
 Run python3 scripts/test-verifier.py on a copy of the evidence directory to inject the three negative controls. The verifier checks selected properties. It does not establish statistical significance, relevance on new photos or phone performance.
 
-The original hand-off hashes in return-manifest.json describe the two returns before integration. The separate SHA256SUMS covers the actual delivered files. The old budget, crop, dialogue and publication traces are historical controls. The matched replay uses the same two image-search interleavings before and after the fix. Run python3 ../evidence/replay.py . from this clean source directory after npm and Prisma setup. In the matched replay the local seller is available. A successful recheck can restore a valid price. The publication suite also withholds the seller response to test the unresolved case. The synthetic Q6 control is archived in before/C1-Q6.json. Check C1-036 in the current runs for the visual retry.
+The archive `SHA256SUMS` covers all delivered files. The old budget, crop, dialogue and publication traces are historical controls. The matched replay uses the same two image-search interleavings before and after the fix. Run python3 ../evidence/replay.py . from this clean source directory after npm and Prisma setup. In the matched replay the local seller is available. A successful recheck can restore a valid price. The publication suite also withholds the seller response to test the unresolved case. The synthetic Q6 control is archived in before/C1-Q6.json. Check C1-036 in the current runs for the visual retry.
 
 ## Reproducible review scenarios
 
