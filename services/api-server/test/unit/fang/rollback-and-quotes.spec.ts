@@ -178,8 +178,8 @@ describe('Fang rollback rowVersion guard, price-only embedding reuse, and quote 
             normalizedTagsJson: '{}',
             rawPayloadJson: '{}',
             tagConfidence: 0.95,
-            createdAt: '2026-10-01T00:00:00.000Z',
-            updatedAt: '2026-10-01T00:00:00.000Z',
+            createdAt: '2026-10-08T10:49:24.000Z',
+            updatedAt: '2026-10-18T22:30:07.000Z',
           },
           embeddings: [
             {
@@ -198,7 +198,7 @@ describe('Fang rollback rowVersion guard, price-only embedding reuse, and quote 
               vectorHash: 'vh_before',
               qualityScore: 0.95,
               preprocessJson: '{}',
-              createdAt: '2026-10-01T00:00:00.000Z',
+              createdAt: '2026-10-18T15:31:56.000Z',
             },
           ],
         }),
