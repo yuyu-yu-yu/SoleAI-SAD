@@ -421,7 +421,7 @@ function parseArgs(argv) {
 function printUsage() {
   console.log(`
 Usage:
-  node scripts/import-product-pool.mjs --file samples/product-pool/generated/taobao_real_shoes_20260604-first80-verified.json
+  node scripts/import-product-pool.mjs --file samples/product-pool/generated/taobao_real_shoes_20260924-first80-verified.json
   node scripts/import-product-pool.mjs --file samples/product-pool/generated/fake-shoe-product-pool-50.json --dry-run
   node scripts/import-product-pool.mjs --file input.json --base-url http://localhost:3000 --out normalized.json
   node scripts/import-product-pool.mjs --file input.json --base-url https://apiserver.zeabur.app --env-file .env

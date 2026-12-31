@@ -256,7 +256,7 @@ function nonEmptyString(value) {
 function printUsage() {
   console.log(`
 Usage:
-  node scripts/split-product-pool-by-platform.mjs --file samples/product-pool/generated/collected_all_20260606-full.json --per-platform-limit 1000
+  node scripts/split-product-pool-by-platform.mjs --file samples/product-pool/generated/collected_all_20260926-full.json --per-platform-limit 1000
   node scripts/split-product-pool-by-platform.mjs --file input.json --platforms suning,vipshop,xianyu --group-size 1000 --batch-size 50 --out-root output-dir --clean
 `);
 }

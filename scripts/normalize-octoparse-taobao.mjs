@@ -487,7 +487,7 @@ function parseArgs(argv) {
 function printUsage() {
   console.log(`
 Usage:
-  node scripts/normalize-octoparse-taobao.mjs --file crawler-output.jsonl --batch-source taobao_adidas_20260602
+  node scripts/normalize-octoparse-taobao.mjs --file crawler-output.jsonl --batch-source taobao_adidas_20260922
   node scripts/normalize-octoparse-taobao.mjs --file octoparse.json --brand-hint adidas --limit 50
 
 Input:

@@ -37,8 +37,8 @@ function makeProduct(overrides: Partial<Product> & { id: string }): Product {
     normalizedTagsJson: '{}',
     rawPayloadJson: JSON.stringify({ fulfillment: { freeShipping: true } }),
     tagConfidence: 1,
-    createdAt: new Date('2026-06-24T00:00:00.000Z'),
-    updatedAt: new Date('2026-06-24T00:00:00.000Z'),
+    createdAt: new Date('2026-10-20T00:00:00.000Z'),
+    updatedAt: new Date('2026-10-20T00:00:00.000Z'),
     ...overrides,
   };
 }
