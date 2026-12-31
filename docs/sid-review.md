@@ -91,14 +91,14 @@ Run python3 scripts/test-verifier.py on a copy of the evidence directory to inje
 
 The original hand-off hashes in return-manifest.json describe the two returns before integration. The separate SHA256SUMS covers the actual delivered files. The old budget, crop, dialogue and publication traces are historical controls. The matched replay uses the same two image-search interleavings before and after the fix. Run python3 ../evidence/replay.py . from this clean source directory after npm and Prisma setup. In the matched replay the local seller is available. A successful recheck can restore a valid price. The publication suite also withholds the seller response to test the unresolved case. The synthetic Q6 control is archived in before/C1-Q6.json. Check C1-036 in the current runs for the visual retry.
 
-## AI-assisted review record
+## Reproducible review scenarios
 
-These are paraphrases of the review tasks. They are included so a reviewer can repeat the checks.
+To inspect the four core Part III invariants beyond the aggregate summary, a reviewer can trace these scripted scenarios directly in `scripts/` and `services/api-server/scripts/a3-check/`:
 
-1. Send two changes from one revision, retry the old operation after a newer turn and inspect the displayed and stored filters. Repeat using the original Chinese messages.
-2. Pause a recognition callback after it reads state. Change the crop, edit the brand and release both successful and failed callbacks in separate runs. Inspect the active region and state.
-3. Start the hand-off with the result returned by search. Match the selected variant, force a timeout and replay one event. Inspect stored observations and the amount returned to the client.
-4. Compare the whole search time with the Redis command time on the same keys. Keep the old-policy controls and the incomplete device cases visible.
+1. **Concurrent turn edits & natural-language bounds**: submit two conflicting filter updates from the same revision, retry an older `operationId` after a newer turn, and verify both displayed and persisted SQLite filters using the raw Chinese messages (not pre-parsed JSON).
+2. **Late recognition callbacks**: pause a recognition task after its initial read, switch the active crop and edit the brand, then release both successful and failed callbacks in separate runs to verify the active selection remains intact.
+3. **Variant-scoped quote hand-off**: initiate seller verification directly from a search candidate ID, test equal-timestamp field conflicts, force a timeout, and replay a duplicate seller event to confirm idempotent observation storage.
+4. **End-to-end vs. cache-lookup timing**: compare total search service P95 against Redis lookup P95 across the same 200 cross-process reads while keeping baseline negative controls visible.
 
-One review instruction in the original Chinese was “代码改完以后重新跑实验，再根据实际结果去改报告，最后再从老师的视角完整审一遍。” The team's criteria included preserving explicit constraints and separating first-display timing from later refinement. The agents executed the scripted probes and the report review. The technical review prompts above are reconstructions. The executable study and verifier are in `scripts/`. Model prompt templates are under `services/api-server/src/prompts/conversation/`. The report was compiled with Tectonic and inspected as rendered PDF pages. Page 17 separates fixed local test responses from course-wide AI use and human work.
+Executable harnesses and the result checker live under `scripts/`, and conversation prompt templates under `services/api-server/src/prompts/conversation/`. See Sections 6 and 8 of the Part III report for the team's reflection on agentic development, verification harnesses, and AI tool trade-offs.
 
