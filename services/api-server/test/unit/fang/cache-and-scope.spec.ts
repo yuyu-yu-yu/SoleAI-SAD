@@ -50,8 +50,8 @@ function makeProduct(overrides: Partial<Product> = {}): Product {
     }),
     tagConfidence: 0.95,
     rowVersion: 1,
-    createdAt: new Date('2026-01-01T00:00:00Z'),
-    updatedAt: new Date('2026-01-01T00:00:00Z'),
+    createdAt: new Date('2026-10-01T00:00:00Z'),
+    updatedAt: new Date('2026-10-01T00:00:00Z'),
     ...overrides,
   };
 }
