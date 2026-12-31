@@ -18,7 +18,7 @@ void main() {
   final turns = examples['turns'] as Map<String, dynamic>;
   final refinement = examples['refinement'] as Map<String, dynamic>;
 
-  group('SID-A3 v1 HTTP contract over loopback HttpServer', () {
+  group('SAD-A3 v1 HTTP contract over loopback HttpServer', () {
     late HttpServer server;
     late List<Map<String, dynamic>> capturedRequests;
     late FutureOr<void> Function(HttpRequest request, Map<String, dynamic> body)

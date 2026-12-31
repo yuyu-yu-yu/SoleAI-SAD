@@ -1,5 +1,5 @@
 {
-  "version": "SID-A3-v1",
+  "version": "SAD-A3-v1",
   "scope": "Synthetic contract projections only. Order of eligible products in this fixture is fixed by ranking signals. Compare membership for B1.",
   "turns": {
     "path": "/api/v1/sessions/s-a3/turns",

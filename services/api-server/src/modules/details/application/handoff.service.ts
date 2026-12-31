@@ -51,7 +51,7 @@ export class SellerGateway {
         typeof value.variantMatched!=='boolean'||typeof value.conditionMatched!=='boolean') {
       throw new Error('INVALID_SELLER_RESPONSE');
     }
-    return {...key,source:'sid_seller_v1',eventId,productPriceFen,shippingFen,
+    return {...key,source:'sad_seller_v1',eventId,productPriceFen,shippingFen,
       mandatoryFeesFen,discountFen,stockStatus,observedPriceAt,observedStockAt,
       isPromo,promoEndsAt:date(promoEndsAt)?promoEndsAt:null,
       sellerDeadlineAt:date(sellerDeadlineAt)?sellerDeadlineAt:null,

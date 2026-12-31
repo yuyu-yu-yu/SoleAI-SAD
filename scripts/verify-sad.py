@@ -22,7 +22,7 @@ c = lines('C/runs.jsonl')
 for rows in [ab,c]:
     require(len(set(row['runId'] for row in rows)) == len(rows), 'duplicate run ID')
 require(len(ab)==396 and len(c)==61, 'case set changed')
-manifest=json.loads(Path(__file__).with_name('sid-cases.json').read_text())
+manifest=json.loads(Path(__file__).with_name('sad-cases.json').read_text())
 require({r['runId']:[r['case'],r.get('policy')] for r in ab+c}==manifest['cases'],'unexpected case set')
 nodes=read('node-loop.json')['results']
 require(sorted(r['check'] for r in nodes)==sorted(manifest['node']) and

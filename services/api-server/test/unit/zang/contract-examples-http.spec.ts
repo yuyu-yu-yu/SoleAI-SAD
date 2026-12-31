@@ -92,7 +92,7 @@ function startLoopbackDouble(examples: ExampleFixtures): Promise<{
   });
 }
 
-describe('SID-A3 v1 loopback HTTP contract verification (examples.json)', () => {
+describe('SAD-A3 v1 loopback HTTP contract verification (examples.json)', () => {
   const examples = loadExamples();
 
   it('verifies turns A, B(409 STALE_VIEW), B2, retryAfterB2 no-rollback, changedPayload(409), busy(503), partial(400)', async () => {

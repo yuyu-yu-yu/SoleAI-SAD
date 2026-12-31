@@ -1,6 +1,6 @@
 import 'dart:math';
 
-/// Immutable session/snapshot identity exchanged over SID-A3 v1 HTTP boundaries.
+/// Immutable session/snapshot identity exchanged over SAD-A3 v1 HTTP boundaries.
 ///
 /// Legacy servers omit `data.view`; in that case the client holds `null` and
 /// degrades explicitly to local-generation protection without guessing revisions.
@@ -128,7 +128,7 @@ class FrozenTurnOperation {
 
   bool get usesProtocolV1 => expectedView != null;
 
-  /// Returns a fresh serializable JSON map matching SID-A3 v1 when
+  /// Returns a fresh serializable JSON map matching SAD-A3 v1 when
   /// [expectedView] is present, or legacy payload when talking to an old server.
   Map<String, dynamic> toRequestBody() {
     final body = <String, dynamic>{
@@ -345,7 +345,7 @@ class ClientRequestGuard {
   }
 
   /// Validates the two-step refine sequence (`POST /candidates/refine` ->
-  /// `GET /candidates`) against SID-A3 v1 rules:
+  /// `GET /candidates`) against SAD-A3 v1 rules:
   /// 1. `refineView` must preserve sessionId, revision, cropId from origin `S`.
   /// 2. `candidatesView` must exactly equal `refineView` (blocks `S3r -> S4` race).
   /// 3. `candidatesSnapshotId` must equal `refineSnapshotId`.

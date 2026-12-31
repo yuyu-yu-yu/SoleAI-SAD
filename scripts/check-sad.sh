@@ -2,7 +2,7 @@
 # Use a new local directory, a disposable SQLite database and a private Redis instance.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-out="${1:-$root/artifacts/sid-$(date +%Y%m%d-%H%M%S)}"
+out="${1:-$root/artifacts/sad-$(date +%Y%m%d-%H%M%S)}"
 if [ -e "$out" ]; then echo "Choose a new output directory" >&2; exit 2; fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
@@ -57,5 +57,5 @@ cd "$root/apps/mobile-flutter"
 flutter test --no-pub -r expanded --dart-define=LOCAL_A3_API="$url" tool/check_local.dart > "$out/client.log" 2>&1
 sqlite3 -readonly -json "$database" "select productId,count(*) as events from OfferObservation group by productId" > "$out/observations.json"
 sqlite3 -readonly -json "$database" "select s.sessionId,s.turnIndex,json_extract(s.appliedFilterJson,'$.priceMin') as priceMin,json_extract(s.appliedFilterJson,'$.priceMax') as priceMax,json_extract(s.appliedFilterJson,'$.platformsExclude') as excluded,group_concat(i.title) as offers from CandidateSnapshot s left join CandidateItem i on i.snapshotId=s.id where s.sessionId in ('s-dart','s-race') group by s.id order by s.sessionId,s.turnIndex" > "$out/database.json"
-python3 "$root/scripts/verify-sid.py" "$out"
+python3 "$root/scripts/verify-sad.py" "$out"
 python3 "$root/scripts/test-verifier.py" "$out" > "$out/verifier-negative.log"

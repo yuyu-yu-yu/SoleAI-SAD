@@ -42,7 +42,7 @@ function createTempDb(): string {
   return dbPath;
 }
 
-describe('SID-A3 v1 HTTP Contract & Concurrency Verification', () => {
+describe('SAD-A3 v1 HTTP Contract & Concurrency Verification', () => {
   let dbPath: string;
   let app: INestApplication;
   let prisma: PrismaService;

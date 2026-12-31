@@ -25,7 +25,7 @@ export async function checkPublication(ctx: {
     console.log("AUDIT " + JSON.stringify({ scenario, ...extra }));
   const now = Date.now() - 5000;
   const common = {
-    source: "sid_seller_v1",
+    source: "sad_seller_v1",
     productPriceFen: 18400,
     shippingFen: 1000,
     stockStatus: "in_stock" as const,

@@ -1,4 +1,4 @@
-# SoleAI SID · Part III reproduction guide
+# SoleAI SAD · Part III reproduction guide
 
 This snapshot combines course baseline `fae9691`, two independent returns and the integration changes. The June revision linked in the README identifies the earlier prototype. The accompanying report evaluates the source in this directory. Use the report and the attached evidence for the measured outcomes.
 
@@ -6,23 +6,23 @@ This snapshot combines course baseline `fae9691`, two independent returns and th
 
 Use a fresh unpacked copy, without `.env` files, exported provider credentials or a configured seller. We used macOS arm64, Node.js 22.23.2, npm, Flutter 3.44.0 with Dart 3.12.0, SQLite 3.51, Python 3, Bash and Docker. Have the Docker engine running. Installation uses the package registries and may fetch the Redis image. The experiment uses local ports and fixed model responses. No seller or model account is needed.
 
-Run from the SoleAI-SID root containing package.json.
+Run from the SoleAI-SAD root containing package.json.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 (cd apps/mobile-flutter && flutter pub get)
 docker image inspect redis:7.4.11-alpine >/dev/null || docker pull redis:7.4.11-alpine
-bash scripts/check-sid.sh
+bash scripts/check-sad.sh
 ```
 
-Results go to a fresh `artifacts/sid-*` directory. An optional first argument sets a new directory. The runner generates the Prisma client and builds the API. It runs Jest, a NestJS HTTP suite and Flutter analysis and tests, then C and A/B, the HTTP client checks and a Flutter test client against the running Nest service. The script stops its temporary API and Redis containers and drops its disposable database on exit. See the first failing log if it exits early. Production data and credentials are unnecessary. Keep the supplied evidence intact when repeating the study.
+Results go to a fresh `artifacts/sad-*` directory. An optional first argument sets a new directory. The runner generates the Prisma client and builds the API. It runs Jest, a NestJS HTTP suite and Flutter analysis and tests, then C and A/B, the HTTP client checks and a Flutter test client against the running Nest service. The script stops its temporary API and Redis containers and drops its disposable database on exit. See the first failing log if it exits early. Production data and credentials are unnecessary. Keep the supplied evidence intact when repeating the study.
 
 The original archive also supports a check without installing application dependencies. From the directory with the PDF, use `shasum -a 256 -c SHA256SUMS` to verify the files. To recompute the summary without overwriting the evidence, use the following commands.
 
 ```sh
 dest=$(mktemp -d)
 cp -R evidence "$dest/"
-python3 SoleAI-SID/scripts/verify-sid.py "$dest/evidence"
+python3 SoleAI-SAD/scripts/verify-sad.py "$dest/evidence"
 cmp evidence/verified.json "$dest/evidence/verified.json"
 ```
 

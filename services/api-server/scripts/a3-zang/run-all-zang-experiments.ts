@@ -1,5 +1,5 @@
 /**
- * One-command reproducible runner for all Zang SID-A3 experiments (C1, C2, C3,
+ * One-command reproducible runner for all Zang SAD-A3 experiments (C1, C2, C3,
  * plus HTTP contract & Flutter/device honesty status).
  *
  * Usage from code/:

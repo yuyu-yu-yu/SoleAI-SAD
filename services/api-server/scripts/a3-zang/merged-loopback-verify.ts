@@ -1,5 +1,5 @@
 /**
- * Post-merge loopback integration check for SID-A3 v1 HTTP contract.
+ * Post-merge loopback integration check for SAD-A3 v1 HTTP contract.
  *
  * Strictly connects ONLY to an explicitly provided loopback base URL
  * (`127.0.0.1` or `localhost`). Never starts or copies Fang's production backend,
@@ -96,7 +96,7 @@ async function main() {
           target: base,
           results,
           nextStep:
-            'Pass --session-id <id> (and --token <jwt> if auth enabled) against the merged Fang+Zang backend to run live SID-A3 v1 view/STALE_VIEW/replay/refine checks.',
+            'Pass --session-id <id> (and --token <jwt> if auth enabled) against the merged Fang+Zang backend to run live SAD-A3 v1 view/STALE_VIEW/replay/refine checks.',
         },
         null,
         2,
