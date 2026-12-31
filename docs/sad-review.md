@@ -1,6 +1,6 @@
 # SoleAI SAD · Part III reproduction guide
 
-This snapshot combines course baseline `fae9691`, two independent returns and the integration changes. The June revision linked in the README identifies the earlier prototype. The accompanying report evaluates the source in this directory. Use the report and the attached evidence for the measured outcomes.
+This snapshot contains the prototype, the design refinements and the integration changes. The accompanying report evaluates the source in this directory. Use the report and the attached evidence for the measured outcomes.
 
 ## Reproduce the controlled study
 
@@ -98,7 +98,7 @@ To inspect the four core Part III invariants beyond the aggregate summary, a rev
 1. **Concurrent turn edits & natural-language bounds**: submit two conflicting filter updates from the same revision, retry an older `operationId` after a newer turn, and verify both displayed and persisted SQLite filters using the raw Chinese messages (not pre-parsed JSON).
 2. **Late recognition callbacks**: pause a recognition task after its initial read, switch the active crop and edit the brand, then release both successful and failed callbacks in separate runs to verify the active selection remains intact.
 3. **Variant-scoped quote hand-off**: initiate seller verification directly from a search candidate ID, test equal-timestamp field conflicts, force a timeout, and replay a duplicate seller event to confirm idempotent observation storage.
-4. **End-to-end vs. cache-lookup timing**: compare total search service P95 against Redis lookup P95 across the same 200 cross-process reads while keeping baseline negative controls visible.
+4. **End-to-end vs. cache-lookup timing**: compare total search service P95 against Redis lookup P95 across the same 200 cross-process reads while keeping the negative controls visible.
 
 Executable harnesses and the result checker live under `scripts/`, and conversation prompt templates under `services/api-server/src/prompts/conversation/`. See Sections 6 and 8 of the Part III report for the team's reflection on agentic development, verification harnesses, and AI tool trade-offs.
 
